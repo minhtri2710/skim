@@ -97,7 +97,7 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   path: (a) => ["query", "path", String(a.from), String(a.to)],
   slice: (a) => ["slice", String(a.target), `--${a.mode}`, a.effects === true && "--effects"],
   blast: (a) => ["blast", a.base !== undefined && `--base=${a.base}`, a.head !== undefined && `--head=${a.head}`],
-  check: (a) => ["check", a.rule !== undefined && `--rule=${a.rule}`, a.newSince !== undefined && `--new-since=${a.newSince}`],
+  check: (a) => ["check", a.all === true && "--all", a.rule !== undefined && `--rule=${a.rule}`, a.newSince !== undefined && `--new-since=${a.newSince}`],
   guide: () => ["guide"],
   show: (a) => ["show", String(a.targets)],
   discover: (a) => ["discover", String(a.query), a.in !== undefined && `--in=${a.in}`, a.regex === true && "--regex", a.scope !== undefined && `--scope=${a.scope}`],

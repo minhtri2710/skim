@@ -9,7 +9,7 @@ import { discover, type DiscoverIn } from "./nav/discover.ts";
 import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
-import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, openErrors, Session, slice, symbolSearch, triage, type SliceMode } from "./ops.ts";
 import { GRAPH_LEVELS, graphPacket, renderGraph, type GraphLevel } from "./graph/graph.ts";
 import { renderMarkdown } from "./output/markdown.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
@@ -32,7 +32,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "audit", "ci", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "mcp", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -71,11 +71,17 @@ Commands:
                                                  untracked) against HEAD; --staged: the git index against HEAD;
                                                  --all: the working tree against the blast base (exit as blast, at
                                                  least 1 with an introduced error finding; 3 failure)
-  check [--format text|json|markdown|sarif] [--rule id] [--hide-rejected] [--new-since <ref>]
-                                                 Run architecture and idempotency rules (exit 0 no error finding,
-                                                 1 error findings, 3 failure); --new-since reports only findings absent
-                                                 at <ref>; with decision.enabled in .skim-rules.yaml a decision model
-                                                 judges each finding (key: env SKIM_DECISION_API_KEY)
+  check [--format text|json|markdown|sarif] [--rule id] [--hide-rejected] [--new-since <ref>] [--all]
+        [--owner <owner>] [--min-risk n]         Run every rule; open findings sorted by risk (0-100), each with its
+                                                 owner (CODEOWNERS, else git blame); --all adds triaged findings; exit
+                                                 0 no open error finding, 1 open error findings, 3 failure;
+                                                 --new-since reports only findings absent at <ref>; with
+                                                 decision.enabled in .skim-rules.yaml a decision model judges each
+                                                 finding (key: env SKIM_DECISION_API_KEY)
+  triage <id-prefix> <status> [--note text] [--by name]
+                                                 Record a decision on a finding in .skim-triage.yaml (commit it);
+                                                 status: false-positive, accepted-risk, wont-fix, fixed, or open to
+                                                 remove the entry
   audit [--refresh]                              Known vulnerabilities of locked packages (package-lock, bun.lock, yarn,
                                                  pnpm, requirements.txt, poetry, go.sum, Cargo, Gemfile) from OSV, with
                                                  reachability; uses the network (SKIM_OSV_URL overrides the endpoint);
@@ -140,7 +146,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -269,6 +275,13 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     case "check":
       noArgs(args, 0);
       return runCheck(args, session);
+    case "triage": {
+      noArgs(args, 2);
+      const [prefix, status] = args.positionals as [string | undefined, string | undefined];
+      if (prefix === undefined || status === undefined) throw new UsageError("triage needs <id-prefix> <status>");
+      const by = stringFlag(args, "by");
+      return triage(session, { prefix, status, note: stringFlag(args, "note") ?? "", ...(by !== undefined ? { by } : {}) }).then((p) => emit(args, p));
+    }
     case "audit": {
       noArgs(args, 0);
       return audit(session, args.flags.has("refresh")).then((p) => emit(args, p, p.data.findings.some((f) => f.severity === "error") ? 1 : 0));
@@ -337,16 +350,20 @@ async function runCheck(args: ParsedArgs, session: Session): Promise<number> {
   const format = formatFlag(args, ["text", "json", "markdown", "sarif"]);
   const rule = stringFlag(args, "rule");
   const newSince = stringFlag(args, "new-since");
+  const owner = stringFlag(args, "owner");
+  const minRisk = stringFlag(args, "min-risk");
+  if (minRisk !== undefined && !/^\d+$/.test(minRisk)) throw new UsageError("--min-risk must be an integer 0-100");
   const packet = await check(session, {
     hideRejected: args.flags.has("hide-rejected"),
+    all: args.flags.has("all"),
     ...(rule !== undefined ? { rule } : {}),
     ...(newSince !== undefined ? { newSince } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    ...(minRisk !== undefined ? { minRisk: Number(minRisk) } : {}),
   });
-  const findings = packet.data.findings;
-  const code = findings.some((f) => f.severity === "error") ? 1 : 0;
+  const code = openErrors(packet.data.findings).length > 0 ? 1 : 0;
   if (format === "sarif") {
-    const verdicts = new Map(findings.flatMap((f) => (f.verdict ? [[f.id, f.verdict] as const] : [])));
-    process.stdout.write(`${JSON.stringify(toSarif(findings, verdicts, pkg.version), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(toSarif(packet.data.findings, pkg.version), null, 2)}\n`);
     return code;
   }
   return emit(args, packet, code, format);

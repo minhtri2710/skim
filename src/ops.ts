@@ -1,6 +1,6 @@
 import type { BlastReport } from "./blast/blast.ts";
 import { defaultBase, revParse, type Revision } from "./blast/git.ts";
-import { currentVerdict, decideFindings, type VerdictState } from "./decide/decide.ts";
+import { decideFindings } from "./decide/decide.ts";
 import { GUIDE } from "./guide.ts";
 import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
 import type { FindingFact, Provenance, SymbolFact } from "./model.ts";
@@ -10,7 +10,9 @@ import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Se
 import { analyzeChange, baseFindings, diffFindings } from "./review/change.ts";
 import { runAudit } from "./scan/audit.ts";
 import { TERRAFORM_CAVEAT } from "./scan/iac.ts";
+import { assess, type AssessedFinding } from "./rules/assess.ts";
 import { runChecks } from "./rules/check.ts";
+import { loadTriage, saveTriage, TRIAGE_FILE, TRIAGE_STATUSES, type TriageEntry, type TriageStatus } from "./rules/triage.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
 import type { IntraSlice } from "./slice/intra.ts";
@@ -416,8 +418,24 @@ function blastPacket(report: BlastReport): Packet<BlastReport> {
 // ---------------------------------------------------------------- check
 
 interface CheckData {
-  findings: (FindingFact & { verdict: VerdictState })[];
-  hidden: number;
+  findings: AssessedFinding[];
+  hidden: { rejected: number; triaged: number; filtered: number };
+}
+
+export interface CheckOptions {
+  rule?: string;
+  hideRejected: boolean;
+  newSince?: string;
+  /** Also show triaged findings, with their status. */
+  all?: boolean;
+  /** Only findings this owner (exact, case-insensitive: "@org/team", "alice@example.com", a blame author) owns. */
+  owner?: string;
+  minRisk?: number;
+}
+
+/** Findings that fail a gate: errors without a triage decision. */
+export function openErrors(findings: readonly AssessedFinding[]): AssessedFinding[] {
+  return findings.filter((f) => f.severity === "error" && f.triage === null);
 }
 
 interface PathStep {
@@ -430,17 +448,20 @@ interface PathStep {
  * first. With newSince, only findings the revision did not have are reported (its findings come from the cached
  * revision index that blast builds).
  */
-export async function check(session: Session, opts: { rule?: string; hideRejected: boolean; newSince?: string }): Promise<Packet<CheckData>> {
+export async function check(session: Session, opts: CheckOptions): Promise<Packet<CheckData>> {
   const { decision } = session.workspace.config;
   const current = await runChecks(session.workspace, session.store);
   const since = opts.newSince === undefined ? undefined : revParse(session.root, opts.newSince);
   const scoped = since === undefined ? current : diffFindings(await baseFindings(session, since), current).introduced;
-  const all = scoped.filter((f) => matchesRule(f, opts.rule)).sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const all = scoped.filter((f) => matchesRule(f, opts.rule));
   if (decision.enabled) await decideFindings(all, session.store, session.workspace, session.source, decision);
   // with the decision model off, stored verdicts are ignored too: the output is static only
-  const withVerdicts = all.map((f) => ({ ...f, verdict: decision.enabled ? currentVerdict(f, session.store, session.workspace, session.source) : null }));
+  const assessed = assess(all, { ws: session.workspace, store: session.store, graph: session.graph, source: session.source, decisionEnabled: decision.enabled });
+  const owner = opts.owner?.toLowerCase();
+  const selected = assessed.filter((f) => (owner === undefined || (f.owner?.owners ?? []).some((o) => o.toLowerCase() === owner)) && f.risk >= (opts.minRisk ?? 0));
   // a stale verdict judged different evidence, so it never hides a finding
-  const shown = withVerdicts.filter((f) => !(opts.hideRejected && f.verdict?.verdict === "rejected" && !f.verdict.stale));
+  const unrejected = selected.filter((f) => !(opts.hideRejected && f.verdict?.verdict === "rejected" && !f.verdict.stale));
+  const shown = opts.all === true ? unrejected : unrejected.filter((f) => f.triage === null);
   const evidence: EvidenceSource[] = [{ source: "rule", confidence: 1 }];
   const next: NextStep[] = [];
   const sections: Section[] = shown.map((f) => {
@@ -455,20 +476,26 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
       const v = f.verdict;
       lines.push(`decision: ${v.verdict} P(real)=${v.probability.toFixed(2)} by ${v.model}${v.stale ? " (stale: judged different evidence)" : ""}`);
     }
+    const owner = f.owner ? `${f.owner.owners.join(" ")} (${f.owner.source === "codeowners" ? f.owner.detail : `git blame, ${f.owner.detail}`})` : "none";
+    lines.push(`risk: ${f.risk} (${f.reachable ? "reachable from an entry point" : "not reached from an entry point"}); owner: ${owner}`);
+    if (f.triage) lines.push(`triage: ${f.triage.status}${f.triage.by ? ` by ${f.triage.by}` : ""}${f.triage.note ? `: ${f.triage.note}` : ""}`);
     lines.push(`id: ${f.id}`);
     if (e.entryPoint) next.push({ tool: "slice", args: { target: e.entryPoint.target, mode: "forward", effects: true } });
     else if (e.members) next.push({ tool: "outline", args: { file: e.members[0]! } });
     // reading a secret's line would print the value the finding redacts
     else if (f.ruleId.startsWith("secrets:")) {}
     else next.push({ tool: "context", args: { target: lineTarget(f.location.file, f.location.startLine) } });
-    return { title: `${f.severity} ${f.ruleId} ${lineTarget(f.location.file, f.location.startLine)}`, lines };
+    return { title: `${f.severity} ${f.ruleId} ${lineTarget(f.location.file, f.location.startLine)}${f.triage ? ` [${f.triage.status}]` : ""}`, lines };
   });
   const counts = (["error", "warning", "note"] as const).map((s) => `${shown.filter((f) => f.severity === s).length} ${s}`);
-  const hidden = withVerdicts.length - shown.length;
+  const hidden = { rejected: selected.length - unrejected.length, triaged: unrejected.length - shown.length, filtered: assessed.length - selected.length };
   const caveats = [STATIC_CAVEAT];
   if (decision.enabled) caveats.push("verdicts are probabilities from a decision model over static evidence");
   else if (opts.hideRejected) caveats.push("hide-rejected has no effect: the decision model is off (decision.enabled in .skim-rules.yaml)");
-  if (hidden > 0) caveats.push(`${hidden} finding(s) hidden as rejected by the decision model`);
+  if (hidden.rejected > 0) caveats.push(`${hidden.rejected} finding(s) hidden as rejected by the decision model`);
+  if (hidden.triaged > 0) caveats.push(`${hidden.triaged} triaged finding(s) hidden (${TRIAGE_FILE}); --all shows them`);
+  if (hidden.filtered > 0) caveats.push(`${hidden.filtered} finding(s) outside the owner or risk filter`);
+  caveats.push("risk = severity weight x reachability from entry points (1, else 0.5) x confidence (decision P(real) when judged); a ranking, not a probability");
   if (shown.some((f) => f.ruleId.startsWith("iac:tf-"))) caveats.push(TERRAFORM_CAVEAT);
   if (shown.some((f) => f.ruleId.startsWith("secrets:"))) caveats.push("secret values are redacted to their first 4 characters and length");
   if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
@@ -479,6 +506,50 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
     caveats,
     next,
     data: { findings: shown, hidden },
+  };
+}
+
+// ---------------------------------------------------------------- triage
+
+interface TriageData {
+  id: string;
+  ruleId: string;
+  status: TriageStatus | "open";
+  file: string;
+}
+
+/**
+ * Records a triage decision for the single current finding whose id starts with prefix in .skim-triage.yaml
+ * (status "open" removes it). The only command that writes a project file.
+ */
+export async function triage(session: Session, opts: { prefix: string; status: string; note: string; by?: string }): Promise<Packet<TriageData>> {
+  if (!(TRIAGE_STATUSES as readonly string[]).includes(opts.status) && opts.status !== "open") {
+    throw new TargetError(`unknown triage status "${opts.status}"; use ${[...TRIAGE_STATUSES, "open"].join(", ")}`);
+  }
+  const entries = loadTriage(session.root);
+  const prefix = opts.prefix.toLowerCase();
+  const current = await runChecks(session.workspace, session.store);
+  // triaged findings that no longer exist can still be reopened
+  const ids = [...new Set([...current.map((f) => f.id), ...entries.keys()])].filter((id) => id.startsWith(prefix));
+  if (prefix.length < 4 || ids.length !== 1) {
+    throw new TargetError(prefix.length < 4 ? "give at least 4 characters of the finding id" : ids.length === 0 ? `no finding id starts with ${prefix}; skim check --all lists them` : `${ids.length} finding ids start with ${prefix}; give more characters`);
+  }
+  const id = ids[0]!;
+  const finding = current.find((f) => f.id === id);
+  if (opts.status === "open") entries.delete(id);
+  else {
+    const entry: TriageEntry = { id, status: opts.status as TriageStatus, note: opts.note, ...(opts.by !== undefined ? { by: opts.by } : {}) };
+    entries.set(id, entry);
+  }
+  saveTriage(session.root, entries.values());
+  const where = finding ? `${finding.ruleId} ${lineTarget(finding.location.file, finding.location.startLine)}` : "a finding that no longer exists";
+  return {
+    title: `triage: ${id.slice(0, 12)} ${opts.status === "open" ? "reopened" : `marked ${opts.status}`}`,
+    sections: [{ title: "Finding", lines: [where, `id: ${id}`, `written to ${TRIAGE_FILE}; commit it to share the decision`] }],
+    evidence: [{ source: "rule", confidence: 1 }],
+    caveats: [],
+    next: [{ tool: "check", args: { all: true } }],
+    data: { id, ruleId: finding?.ruleId ?? "", status: opts.status as TriageStatus | "open", file: TRIAGE_FILE },
   };
 }
 

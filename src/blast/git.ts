@@ -7,7 +7,7 @@ import { runChecks } from "../rules/check.ts";
 import { openDatabase, SKIM_DIR, type Store } from "../store/db.ts";
 import { loadWorkspace, type Workspace } from "../workspace/workspace.ts";
 
-class GitError extends Error {}
+export class GitError extends Error {}
 
 export function git(cwd: string, args: readonly string[]): string {
   const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });

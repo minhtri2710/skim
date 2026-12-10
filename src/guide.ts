@@ -60,6 +60,12 @@ Which tool for which question (CLI command / MCP tool):
       and rule findings the change introduces or resolves
   Rule violations?                    skim check                     / skim_check
   Only findings my change added?      skim check --new-since=<ref>   / skim_check newSince=<ref>
+  What should I fix first, and who?   skim check [--owner @team] [--min-risk 50]
+      open findings by risk 0-100 (severity x reachable from an entry point x confidence), with
+      the owner from CODEOWNERS or git blame
+  Not a real problem?                 skim triage <id-prefix> false-positive|accepted-risk|wont-fix|fixed
+      --note "why"; writes .skim-triage.yaml (commit it); check hides it and it no longer fails
+      the exit code; check --all shows it
   Gate a pull request?                skim ci [--base=<ref>] [--sarif=<path>]  (CLI only)
       blast + check --new-since base; SARIF file, $GITHUB_STEP_SUMMARY markdown, max exit code
   PR comment or summary text?         --format=markdown on blast, review, check

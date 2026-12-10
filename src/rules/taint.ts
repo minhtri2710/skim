@@ -32,7 +32,7 @@ function roots(sf: ts.SourceFile): (ts.SignatureDeclaration & { body: ts.Node })
 }
 
 /** The innermost symbol whose range holds a line; the module when none does. */
-function symbolAt(symbols: readonly SymbolFact[], line: number): SymbolFact | undefined {
+export function symbolAt(symbols: readonly SymbolFact[], line: number): SymbolFact | undefined {
   let best: SymbolFact | undefined;
   for (const s of symbols) {
     if (s.range.startLine > line || s.range.endLine < line) continue;

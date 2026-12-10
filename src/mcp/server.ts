@@ -202,17 +202,28 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     "skim_check",
     {
       title: "Rule findings",
-      description: "Run architecture (forbidden imports, layers, cycles) and idempotency rules; findings include evidence paths. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
+      description:
+        "Run every rule (architecture, idempotency, taint, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
       inputSchema: {
         rule: z.string().optional().describe('rule id or family, e.g. "idempotency" or "forbidden:ui-not-to-db"'),
         hideRejected: z.boolean().default(false),
         newSince: z.string().optional().describe("git ref: report only findings that did not exist at this revision"),
+        all: z.boolean().default(false).describe("also show triaged findings with their status"),
+        owner: z.string().optional().describe('only findings of this owner, e.g. "@org/team" or a git author name'),
+        minRisk: z.number().int().min(0).max(100).optional(),
         budget: BUDGET,
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    read((a: { rule?: string | undefined; hideRejected: boolean; newSince?: string | undefined; budget?: number | undefined }) =>
-      check(session, { hideRejected: a.hideRejected, ...(a.rule !== undefined ? { rule: a.rule } : {}), ...(a.newSince !== undefined ? { newSince: a.newSince } : {}) }),
+    read((a: { rule?: string | undefined; hideRejected: boolean; newSince?: string | undefined; all: boolean; owner?: string | undefined; minRisk?: number | undefined; budget?: number | undefined }) =>
+      check(session, {
+        hideRejected: a.hideRejected,
+        all: a.all,
+        ...(a.rule !== undefined ? { rule: a.rule } : {}),
+        ...(a.newSince !== undefined ? { newSince: a.newSince } : {}),
+        ...(a.owner !== undefined ? { owner: a.owner } : {}),
+        ...(a.minRisk !== undefined ? { minRisk: a.minRisk } : {}),
+      }),
     ),
   );
   server.registerTool(

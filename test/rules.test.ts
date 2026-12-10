@@ -73,7 +73,7 @@ describe("rules on the fixture", async () => {
   });
 
   test("SARIF 2.1.0 output is valid JSON with one result per finding", async () => {
-    const sarif = JSON.parse(JSON.stringify(toSarif(findings, new Map(), "0.0.0"))) as {
+    const sarif = JSON.parse(JSON.stringify(toSarif(findings, "0.0.0"))) as {
       version: string;
       runs: { tool: { driver: { rules: { id: string }[] } }; results: { ruleId: string; ruleIndex: number; level: string }[] }[];
     };
