@@ -79,6 +79,11 @@ export const RULES = {
     title: "Topic without a producer or consumer",
     description: "A queue topic is published but never consumed in the workspace, or consumed but never published; another system may be on the other end.",
   },
+  pattern: {
+    title: "Structural pattern match",
+    description:
+      "Code matches a structural pattern: a rule of the built-in pack (hard-coded JWT keys, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell=True) or a pattern in .skim-rules.yaml.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

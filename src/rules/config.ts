@@ -16,6 +16,19 @@ const regex = z.string().refine((s) => {
   }
 }, "invalid regular expression");
 
+/** A regex of a pattern rule's where clause; a leading (?i) makes it case-insensitive. */
+export function whereRegex(s: string): RegExp {
+  return s.startsWith("(?i)") ? new RegExp(s.slice(4), "i") : new RegExp(s);
+}
+const caseRegex = z.string().refine((s) => {
+  try {
+    whereRegex(s);
+    return true;
+  } catch {
+    return false;
+  }
+}, "invalid regular expression");
+
 const severity = z.enum(["error", "warning", "note"]);
 
 const ruleName = z.string().regex(/^[\w.-]+$/, "use letters, digits, '.', '_' or '-'");
@@ -109,6 +122,49 @@ const taintRule = z
   .strict();
 
 const probability = z.number().min(0).max(1);
+
+/** Languages a structural pattern can be written in: TS/JS through the compiler, the rest through tree-sitter. */
+export const PATTERN_LANGUAGES = ["typescript", "javascript", "python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash"] as const;
+
+/** A code snippet, or a combination: any (one matches), all (every positive one matches the same code, no not matches it). */
+export type PatternFormula = string | { any: PatternFormula[] } | { all: (PatternFormula | { not: PatternFormula })[] };
+const formula: z.ZodType<PatternFormula> = z.lazy(() =>
+  z.union([
+    z.string().min(1),
+    z.object({ any: z.array(formula).min(1) }).strict(),
+    z.object({ all: z.array(z.union([formula, z.object({ not: formula }).strict()])).min(1) }).strict(),
+  ]),
+);
+const metavar = z.string().regex(/^\$?[A-Z_][A-Z0-9_]*$/, "a metavariable such as X or $X");
+const patternRuleObject = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase letters, digits and '-'"),
+    language: z.enum(PATTERN_LANGUAGES),
+    severity: severity.default("warning"),
+    /** $X in the message is replaced by the code bound to X. */
+    message: z.string().min(1),
+    pattern: z.string().min(1).optional(),
+    any: z.array(formula).min(1).optional(),
+    all: z.array(z.union([formula, z.object({ not: formula }).strict()])).min(1).optional(),
+    /** The match must lie inside code matching this formula (its bindings join the match's). */
+    inside: formula.optional(),
+    /** The match must not lie inside code matching this formula. */
+    notInside: formula.optional(),
+    /** Constraints on bound metavariables: regex over the bound code, type over its inferred type. */
+    where: z
+      .record(metavar, z.object({ regex: caseRegex.optional(), type: caseRegex.optional() }).strict().refine((w) => w.regex !== undefined || w.type !== undefined, "set regex and/or type"))
+      .default({}),
+    /** Metavariables whose code is shown redacted in messages and evidence (secrets). */
+    redact: z.array(metavar).default([]),
+    confidence: probability.default(1),
+  })
+  .strict();
+const onePattern = (r: { pattern?: unknown; any?: unknown; all?: unknown }) => [r.pattern, r.any, r.all].filter((x) => x !== undefined).length === 1;
+const ONE_PATTERN = "set exactly one of pattern, any or all";
+const patternRule = patternRuleObject.refine(onePattern, ONE_PATTERN);
+/** The built-in pack's rules: ids under builtin/. */
+export const builtinPatternRule = patternRuleObject.extend({ id: z.string().regex(/^builtin\/[a-z0-9-]+$/) }).refine(onePattern, ONE_PATTERN);
+export type PatternRule = z.infer<typeof patternRule>;
 
 /** Opt-in System One decision model (Jev /v1/systemone API); disabled by default, so skim stays static and offline. */
 const decision = z
@@ -221,6 +277,13 @@ const RulesConfigSchema = z
     /** Dockerfile, docker-compose, Kubernetes and Terraform checks. */
     iac: z.object({ enabled: z.boolean().default(true) }).strict().prefault({}),
     entryPoints: z.array(entryPointRule).default([]),
+    /** Structural pattern rules (findings pattern:<id>), matched against parsed code. */
+    patterns: z
+      .array(patternRule)
+      .default([])
+      .refine((rs) => new Set(rs.map((r) => `${r.id}\0${r.language}`)).size === rs.length, "pattern rule ids must be unique per language"),
+    /** The built-in pattern pack (pattern:builtin/...): hard-coded JWT secrets, disabled TLS checks, weak password hashes, ... */
+    builtinPatterns: z.boolean().default(true),
     /** Cross-service rules over linked services (see skim.workspace.yaml services). */
     sharedDatabase: toggle("warning"),
     unownedService: toggle("warning"),

@@ -92,6 +92,10 @@ Which tool for which question (CLI command / MCP tool):
       HTML or deserializers, across calls (TS/JS through the compiler, confidence 0.9; Python, Go,
       Java along scope or lsp call edges of confidence >= 0.75, confidence the weakest edge used);
       add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false;
+      pattern:builtin/<rule>: hard-coded JWT keys, disabled TLS verification, md5/sha1 password
+      hashes, Math.random/random tokens, SQL built from strings, shell=True (builtinPatterns: false
+      turns the pack off); pattern:<id>: your structural patterns under patterns: in
+      .skim-rules.yaml (code snippets with $X, $$$X, any/all/not, inside/notInside, where regex/type);
       secrets:<kind> (provider keys, private keys, JWTs, high-entropy password literals, committed
       .env; values redacted; secrets.allow for test values) and iac:<check> for Dockerfile,
       docker-compose, Kubernetes and Terraform (heuristic)

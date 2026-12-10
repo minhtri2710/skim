@@ -6,6 +6,7 @@ import type { Workspace } from "../workspace/workspace.ts";
 import { allowedFindings, cycleFindings, forbiddenFindings, layerFindings, orphanFindings, reachableFindings } from "./arch.ts";
 import { idempotencyFindings } from "./idempotency.ts";
 import { packageFindings } from "./packages.ts";
+import { patternFindings } from "./pattern.ts";
 import { taintFindings } from "./taint.ts";
 import { scanFindings } from "../scan/run.ts";
 import { vulnFindings } from "../scan/audit.ts";
@@ -30,6 +31,7 @@ export async function runChecks(ws: Workspace, store: Store, cacheRoot: string =
     ...packageFindings(store, ws, config),
     ...idempotencyFindings(graph, source, config),
     ...taint,
+    ...(await patternFindings(ws, store, source, config)),
     ...scanFindings(ws),
     ...vulnFindings(ws, store, graph, cacheRoot),
     ...serviceFindings(ws, store, config),

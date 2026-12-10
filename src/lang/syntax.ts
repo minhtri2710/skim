@@ -258,6 +258,26 @@ export class SyntaxProject {
     return p;
   }
 
+  /**
+   * Type of the expression spanning [start, end) (tree-sitter indexes) in a file, as the scope resolver infers it:
+   * a project class by its qualified name, an external type as module.Type (or the module for a value of unknown
+   * type); null when nothing is inferred.
+   */
+  typeAt(file: string, start: number, end: number): string | null {
+    const p = this.file(file);
+    const tree = this.grammars.parse(p.lang, readFileSync(this.absPath(file), "utf8"));
+    try {
+      const n = tree.rootNode.namedDescendantForIndex(start, end);
+      const e = n && n.startIndex === start && n.endIndex === end ? exprOf(p.lang, n, SPECS[p.lang].selfNames) : null;
+      const v = e ? this.typeOf(p, e, 0) : null;
+      if (v?.k === "class") return v.ref.def.qualified;
+      if (v?.k === "ext") return v.type === null ? v.module : `${v.module}.${v.type}`;
+      return null;
+    } finally {
+      tree.delete();
+    }
+  }
+
   /** Project files a file depends on: resolved imports plus same-package files (Go, Java). */
   dependencies(file: string): string[] {
     const p = this.file(file);
