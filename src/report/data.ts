@@ -12,8 +12,9 @@ import { displayTarget, lineTarget } from "../slice/target.ts";
 export interface ReportData {
   /** HEAD commit sha of the workspace root, or null outside git. */
   commit: string | null;
-  projects: { name: string; files: number; symbols: number; languages: { language: string; files: number; depth: string }[] }[];
-  services: { name: string; dir: string; manifest: string }[];
+  projects: { name: string; owner: string; files: number; symbols: number; languages: { language: string; files: number; depth: string }[] }[];
+  /** owner, system and lifecycle from the service's catalog-info.yaml Component ("" when not declared). */
+  services: { name: string; dir: string; manifest: string; owner: string; system: string; lifecycle: string }[];
   /** Service-level links: HTTP calls to routes and publishes to consumers, one per call site. */
   links: { kind: "calls-route" | "publishes-to"; fromService: string; toService: string; from: string; to: string; detail: string; at: string }[];
   modules: { nodes: { id: string; label: string }[]; edges: { from: string; to: string }[] };
@@ -46,6 +47,7 @@ export async function reportData(session: Session, base: string | undefined): Pr
   }
   const projects = overview(session, "").data.projects.map((p) => ({
     name: p.name,
+    owner: p.owner,
     files: p.files,
     symbols: symbolsPerProject.get(p.name) ?? 0,
     languages: p.languages.map((l) => ({ language: l.language, files: l.files, depth: l.depth })),
@@ -99,7 +101,7 @@ export async function reportData(session: Session, base: string | undefined): Pr
   return {
     commit: tryGit(ws.root, ["rev-parse", "--verify", "--quiet", "HEAD"]),
     projects,
-    services: services.map((s) => ({ name: s.name, dir: s.dir, manifest: s.manifest })),
+    services: services.map((s) => ({ name: s.name, dir: s.dir, manifest: s.manifest, owner: s.component?.owner ?? "", system: s.component?.system ?? "", lifecycle: s.component?.lifecycle ?? "" })),
     links,
     modules: { nodes: g.nodes.map((n) => ({ id: n.id, label: n.label })), edges: g.edges.map((e) => ({ from: e.from, to: e.to })) },
     findings,

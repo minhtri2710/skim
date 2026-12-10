@@ -1,0 +1,1 @@
+Backstage catalog discovery: two projects whose catalog-info.yaml Components name and own their services. checkout (orders/) consumes payments-api, which payments-service (payments/) provides with a $text definition; checkout provides orders-api with an inline definition.

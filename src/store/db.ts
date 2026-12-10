@@ -128,11 +128,21 @@ interface EntryPointRow extends ProvenanceRow {
   detail: string;
 }
 
+interface ComponentRow extends ProvenanceRow {
+  service: string;
+  owner: string;
+  system: string;
+  lifecycle: string;
+  provides_apis: string;
+  consumes_apis: string;
+}
+
 interface RouteRow extends ProvenanceRow {
   service: string;
   method: string;
   path: string;
   handler_id: string;
+  api: string;
   deprecated: number;
   schema_hash: string;
 }
@@ -211,6 +221,7 @@ function toRoute(r: RouteRow): RouteFact {
     method: r.method,
     path: r.path,
     handlerId: r.handler_id,
+    api: r.api,
     deprecated: r.deprecated === 1,
     schemaHash: r.schema_hash,
     provenance: toProvenance(r),
@@ -256,6 +267,7 @@ const DUMP_ORDER: Record<TableName, string> = {
   effects: EFFECT_ORDER,
   entry_points: ENTRY_ORDER,
   services: "ORDER BY name",
+  components: "ORDER BY service",
   routes: ROUTE_ORDER,
   findings: "ORDER BY id",
   verdicts: "ORDER BY finding_id",
@@ -480,13 +492,32 @@ export class Store {
   replaceLinks(services: readonly ServiceFact[], routes: readonly RouteFact[], links: readonly EdgeFact[]): void {
     this.db.run("DELETE FROM edges WHERE kind IN ('calls-route', 'publishes-to')");
     this.db.run("DELETE FROM routes");
+    this.db.run("DELETE FROM components");
     this.db.run("DELETE FROM services");
-    for (const s of services) this.db.query("INSERT INTO services (name, dir, manifest) VALUES ($name, $dir, $manifest)").run({ name: s.name, dir: s.dir, manifest: s.manifest });
+    for (const s of services) {
+      this.db.query("INSERT INTO services (name, dir, manifest) VALUES ($name, $dir, $manifest)").run({ name: s.name, dir: s.dir, manifest: s.manifest });
+      const c = s.component;
+      if (c === null) continue;
+      this.db
+        .query(
+          `INSERT INTO components (service, owner, system, lifecycle, provides_apis, consumes_apis, ${PROV_COLS})
+           VALUES ($service, $owner, $system, $lifecycle, $provides_apis, $consumes_apis, ${PROV_VALS})`,
+        )
+        .run({
+          service: s.name,
+          owner: c.owner,
+          system: c.system,
+          lifecycle: c.lifecycle,
+          provides_apis: JSON.stringify(c.providesApis),
+          consumes_apis: JSON.stringify(c.consumesApis),
+          ...provenanceParams(c.provenance),
+        });
+    }
     for (const r of routes) {
       this.db
         .query(
-          `INSERT INTO routes (service, method, path, handler_id, deprecated, schema_hash, ${PROV_COLS})
-           VALUES ($service, $method, $path, $handler_id, $deprecated, $schema_hash, ${PROV_VALS})
+          `INSERT INTO routes (service, method, path, handler_id, api, deprecated, schema_hash, ${PROV_COLS})
+           VALUES ($service, $method, $path, $handler_id, $api, $deprecated, $schema_hash, ${PROV_VALS})
            ON CONFLICT (service, method, path, prov_file, prov_start_line) DO NOTHING`,
         )
         .run({
@@ -494,6 +525,7 @@ export class Store {
           method: r.method,
           path: r.path,
           handler_id: r.handlerId,
+          api: r.api,
           deprecated: r.deprecated ? 1 : 0,
           schema_hash: r.schemaHash,
           ...provenanceParams(r.provenance),
@@ -503,7 +535,19 @@ export class Store {
   }
 
   listServices(): ServiceFact[] {
-    return this.db.query<ServiceFact, []>("SELECT name, dir, manifest FROM services ORDER BY name").all();
+    const components = new Map(this.db.query<ComponentRow, []>("SELECT * FROM components").all().map((r) => [r.service, r]));
+    return this.db
+      .query<{ name: string; dir: string; manifest: string }, []>("SELECT name, dir, manifest FROM services ORDER BY name")
+      .all()
+      .map((s) => {
+        const c = components.get(s.name);
+        return {
+          ...s,
+          component: c
+            ? { owner: c.owner, system: c.system, lifecycle: c.lifecycle, providesApis: JSON.parse(c.provides_apis) as string[], consumesApis: JSON.parse(c.consumes_apis) as string[], provenance: toProvenance(c) }
+            : null,
+        };
+      });
   }
 
   listRoutes(): RouteFact[] {

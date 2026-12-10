@@ -1,0 +1,3 @@
+projects:
+  - { name: orders, path: orders }
+  - { name: payments, path: payments }

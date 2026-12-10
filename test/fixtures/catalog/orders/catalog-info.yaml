@@ -1,0 +1,27 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: checkout
+spec:
+  type: service
+  owner: group:orders-team
+  system: shop
+  lifecycle: production
+  providesApis: [orders-api]
+  consumesApis: [api:default/payments-api]
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: orders-api
+spec:
+  type: openapi
+  owner: group:orders-team
+  definition: |
+    openapi: 3.0.3
+    info: { title: orders, version: "1" }
+    paths:
+      /orders:
+        post:
+          responses:
+            "201": { description: created }

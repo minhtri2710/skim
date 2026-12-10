@@ -41,12 +41,18 @@ function basePath(doc: { [k: string]: Json }): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
 }
 
+/** Where a document comes from: the Backstage API entity it defines ("" for none) and the file line before its first line. */
+interface SpecOrigin {
+  api: string;
+  lineOffset: number;
+}
+
 /**
  * Routes an OpenAPI 3 or Swagger 2 document declares, with provenance "declaration": method, normalized path
  * (with the base path), the deprecated flag and a hash of the operation's contract (parameters, request body
  * and responses with their schemas, prose excluded). Throws naming the file when it is not valid YAML/JSON.
  */
-export function declaredRoutes(file: string, text: string, service: string): RouteFact[] {
+export function declaredRoutes(file: string, text: string, service: string, origin: SpecOrigin = { api: "", lineOffset: 0 }): RouteFact[] {
   const counter = new LineCounter();
   const doc = parseDocument(text, { lineCounter: counter });
   if (doc.errors.length > 0) throw new Error(`cannot parse ${file}: ${doc.errors[0]!.message}`);
@@ -66,13 +72,14 @@ export function declaredRoutes(file: string, text: string, service: string): Rou
       if (!METHODS.has(method)) continue;
       const op = item[method] as { [k: string]: Json };
       const contract = { parameters: [...((item.parameters as Json[]) ?? []), ...((op.parameters as Json[]) ?? [])], requestBody: op.requestBody ?? null, responses: op.responses ?? null };
-      const start = counter.linePos(opPair.key.range![0]).line;
-      const end = counter.linePos(opPair.value && "range" in (opPair.value as object) ? (opPair.value as { range: [number, number, number] }).range[1] : opPair.key.range![1]).line;
+      const start = origin.lineOffset + counter.linePos(opPair.key.range![0]).line;
+      const end = origin.lineOffset + counter.linePos(opPair.value && "range" in (opPair.value as object) ? (opPair.value as { range: [number, number, number] }).range[1] : opPair.key.range![1]).line;
       out.push({
         service,
         method: method.toUpperCase(),
         path: normalizePath(prefix + raw),
         handlerId: "",
+        api: origin.api,
         deprecated: op.deprecated === true,
         schemaHash: sha256(JSON.stringify(canonical(contract as Json, js))),
         provenance: { source: "declaration", file, startLine: start, endLine: Math.max(start, end), confidence: 1, detail: `${method.toUpperCase()} ${prefix}${raw}` },

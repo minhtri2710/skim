@@ -61,7 +61,7 @@ export const RULES = {
   },
   "unowned-service": {
     title: "Service without an owner",
-    description: "The repository has a CODEOWNERS file but no entry covers any file of this service, so changes to it are not routed to a reviewer.",
+    description: "The repository has a CODEOWNERS file but no entry covers any file of this service and its catalog-info.yaml names no owner, so changes to it are not routed to a reviewer.",
   },
   "deprecated-api": {
     title: "Call to a deprecated API",

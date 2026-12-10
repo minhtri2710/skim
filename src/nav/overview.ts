@@ -1,5 +1,5 @@
 import { depthOf, type Language } from "../lang/registry.ts";
-import type { EffectKind } from "../model.ts";
+import type { EffectKind, ServiceFact } from "../model.ts";
 import type { NextStep, Packet, Section } from "../output/packet.ts";
 import { displayTarget } from "../slice/target.ts";
 import type { NavContext } from "./context.ts";
@@ -7,9 +7,23 @@ import { inScope, workspaceFiles } from "./files.ts";
 
 const OVERVIEW_LIMITS = { dirs: 30, entries: 30, modules: 15 } as const;
 
+/** A service inside a project, with its Backstage Component fields ("" when it has none). */
+interface ServiceOverview {
+  name: string;
+  dir: string;
+  owner: string;
+  system: string;
+  lifecycle: string;
+  providesApis: string[];
+  consumesApis: string[];
+}
+
 interface ProjectOverview {
   name: string;
   path: string;
+  /** Owner of the service at the project directory, from its catalog-info.yaml; "" when not declared. */
+  owner: string;
+  services: ServiceOverview[];
   files: number;
   languages: { language: Language | "other"; files: number; depth: "types" | "syntax" | "none" | "unindexed" }[];
   directories: { dir: string; files: number }[];
@@ -36,6 +50,18 @@ function count<K>(items: Iterable<K>): Map<K, number> {
   return m;
 }
 
+function serviceOverview(s: ServiceFact): ServiceOverview {
+  const c = s.component;
+  return { name: s.name, dir: s.dir, owner: c?.owner ?? "", system: c?.system ?? "", lifecycle: c?.lifecycle ?? "", providesApis: c?.providesApis ?? [], consumesApis: c?.consumesApis ?? [] };
+}
+
+/** "payments (payments/)  owner group:payments, system shop, lifecycle production; provides payments-api" */
+function serviceLine(s: ServiceOverview): string {
+  const fields = [s.owner && `owner ${s.owner}`, s.system && `system ${s.system}`, s.lifecycle && `lifecycle ${s.lifecycle}`].filter((f) => f !== "");
+  const apis = [s.providesApis.length > 0 ? `provides ${s.providesApis.join(", ")}` : "", s.consumesApis.length > 0 ? `consumes ${s.consumesApis.join(", ")}` : ""].filter((f) => f !== "");
+  return `${s.name} (${s.dir || "."})${fields.length > 0 ? `  ${fields.join(", ")}` : "  no catalog entity"}${apis.length > 0 ? `; ${apis.join("; ")}` : ""}`;
+}
+
 /** A skeleton of each project: languages, directories, entry points, most-imported modules and side effects. */
 export function overview(ctx: NavContext, scope: string): Packet<OverviewData> {
   const all = workspaceFiles(ctx.workspace).filter((f) => inScope(f, scope));
@@ -49,15 +75,19 @@ export function overview(ctx: NavContext, scope: string): Packet<OverviewData> {
   const dependents = count([...fanIn.keys()].map((k) => k.slice(k.indexOf("\0") + 1)));
   const entries = ctx.store.listEntryPoints();
   const effects = ctx.store.listEffects();
+  const services = ctx.store.listServices();
   const projects: ProjectOverview[] = [];
   for (const p of ctx.workspace.projects) {
     const files = all.filter((f) => f.startsWith(p.prefix));
     if (files.length === 0) continue;
     const langs = count<Language | "other">(files.map((f) => indexed.get(f)?.language ?? "other"));
     const ownFiles = new Set(files);
+    const own = services.filter((s) => ctx.workspace.projectOf(s.dir) === p);
     projects.push({
       name: p.name,
       path: p.path,
+      owner: own.find((s) => s.dir === p.prefix)?.component?.owner ?? "",
+      services: own.map(serviceOverview),
       files: files.length,
       languages: [...langs.entries()]
         .map(([language, n]) => ({ language, files: n, depth: language === "other" ? ("unindexed" as const) : depthOf(language) }))
@@ -80,12 +110,14 @@ export function overview(ctx: NavContext, scope: string): Packet<OverviewData> {
   }
   const sections: Section[] = projects.flatMap((p) => {
     const name = p.name === "" ? "" : `${p.name}: `;
+    const declared = p.services.filter((s) => s.owner !== "" || s.system !== "" || s.lifecycle !== "" || s.providesApis.length + s.consumesApis.length > 0);
     return [
       {
-        title: `${name}${p.files} files`,
+        title: `${name}${p.files} files${p.owner ? `, owner ${p.owner}` : ""}`,
         priority: 3,
         lines: p.languages.map((l) => `${l.language}: ${l.files} files (${l.depth})`),
       },
+      ...(declared.length > 0 ? [{ title: `${name}Services (${p.services.length})`, priority: 2, lines: p.services.map(serviceLine) }] : []),
       {
         title: `${name}Directories (${p.directories.length})`,
         lines: p.directories.slice(0, OVERVIEW_LIMITS.dirs).map((d) => `${d.dir}/  ${d.files} files`),

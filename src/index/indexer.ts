@@ -38,7 +38,7 @@ export interface IndexReport {
   services: number;
   routes: number;
   links: number;
-  /** API documents that could not be parsed. */
+  /** API documents and Backstage catalog files that could not be used. */
   warnings: string[];
   /** Limits of this run's evidence (an LSP server missing, failed or timed out). */
   caveats: string[];

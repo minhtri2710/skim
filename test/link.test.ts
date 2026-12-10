@@ -5,21 +5,25 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { buildLinks } from "../src/link/link.ts";
 import { declaredRoutes } from "../src/link/openapi.ts";
 import { matchPath, normalizePath, parseHttpTarget } from "../src/link/urls.ts";
-import { blast, check, Session } from "../src/ops.ts";
+import { compare } from "../src/nav/compare.ts";
+import { overview } from "../src/nav/overview.ts";
+import { blast, check, indexPacket, Session } from "../src/ops.ts";
+import { reportData } from "../src/report/data.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "workspace");
+const CATALOG = join(import.meta.dir, "fixtures", "catalog");
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const tmps: string[] = [];
 afterAll(() => {
   for (const d of tmps) rmSync(d, { recursive: true, force: true });
 });
 
-function copy(): string {
+function copy(fixture = FIXTURE): string {
   const root = mkdtempSync(join(tmpdir(), "skim-link-"));
   tmps.push(root);
-  cpSync(FIXTURE, root, { recursive: true, filter: (src) => !/\/\.skim(\/|$)/.test(src) });
+  cpSync(fixture, root, { recursive: true, filter: (src) => !/\/\.skim(\/|$)/.test(src) });
   return root;
 }
 
@@ -68,8 +72,8 @@ describe("cross-service links", async () => {
 
   test("services come from the workspace projects with their manifests", () => {
     expect(s.store.listServices()).toEqual([
-      { name: "orders", dir: "orders/", manifest: "orders/package.json" },
-      { name: "payments", dir: "payments/", manifest: "payments/pyproject.toml" },
+      { name: "orders", dir: "orders/", manifest: "orders/package.json", component: null },
+      { name: "payments", dir: "payments/", manifest: "payments/pyproject.toml", component: null },
     ]);
   });
 
@@ -155,3 +159,64 @@ describe("cross-service blast", () => {
     ]);
   });
 });
+
+describe("Backstage catalog", () => {
+  test("Components name and own services; a $text API definition links the consumer's call with the API name and owner", async () => {
+    const root = copy(CATALOG);
+    const s = await session(root);
+    expect(s.store.listServices().map((v) => [v.name, v.dir, v.component?.owner, v.component?.system, v.component?.lifecycle, v.component?.providesApis, v.component?.consumesApis, v.component?.provenance.source])).toEqual([
+      ["checkout", "orders/", "group:orders-team", "shop", "production", ["orders-api"], ["payments-api"], "declaration"],
+      ["payments-service", "payments/", "group:payments-team", "shop", "experimental", ["payments-api"], [], "declaration"],
+    ]);
+    expect(s.store.listRoutes().map((r) => [r.service, r.method, r.path, r.api, `${r.provenance.file}:${r.provenance.startLine}`, r.provenance.source])).toEqual([
+      ["checkout", "POST", "/orders", "orders-api", "orders/catalog-info.yaml:25", "declaration"],
+      ["payments-service", "POST", "/payments", "payments-api", "payments/api/payments.yaml:7", "declaration"],
+    ]);
+    expect(s.store.listEdges("calls-route").map((e) => [e.fromId, e.toId, e.provenance.detail])).toEqual([
+      ["orders/app/client.py#charge", "route:payments-service POST /payments", "POST http://payments-service/payments; api payments-api (owner group:payments-team)"],
+    ]);
+
+    const o = overview(s, "");
+    expect(o.data.projects.map((p) => [p.name, p.owner, p.services.map((v) => v.name)])).toEqual([
+      ["orders", "group:orders-team", ["checkout"]],
+      ["payments", "group:payments-team", ["payments-service"]],
+    ]);
+    expect(o.sections.map((x) => x.title)).toContain("payments: 3 files, owner group:payments-team");
+    const c = compare(s, "orders/app/client.py:charge", "payments/app/main.py:create_payment").data;
+    expect([c.a.service, c.a.owner, c.b.service, c.b.owner]).toEqual(["checkout", "group:orders-team", "payments-service", "group:payments-team"]);
+    const r = await reportData(s, undefined);
+    expect(r.projects.map((p) => [p.name, p.owner])).toEqual([["orders", "group:orders-team"], ["payments", "group:payments-team"]]);
+    expect(r.services.map((v) => [v.name, v.owner, v.lifecycle])).toEqual([["checkout", "group:orders-team", "production"], ["payments-service", "group:payments-team", "experimental"]]);
+    expect(r.links.map((l) => [l.fromService, l.toService])).toEqual([["checkout", "payments-service"]]);
+  });
+
+  test("a malformed catalog-info.yaml and an unreadable definition are caveats; indexing still succeeds", async () => {
+    const root = copy(CATALOG);
+    writeFileSync(join(root, "orders", "catalog-info.yaml"), "kind: Component\nmetadata: { name: [checkout\n");
+    const spec = join(root, "payments", "catalog-info.yaml");
+    writeFileSync(spec, readFileSync(spec, "utf8").replace("./api/payments.yaml", "./api/missing.yaml"));
+    const s = new Session(root, openDatabase(":memory:"));
+    const report = indexPacket(await s.refresh());
+    expect(report.caveats).toEqual([
+      expect.stringMatching(/^catalog: cannot parse orders\/catalog-info\.yaml: /),
+      "catalog: payments/catalog-info.yaml: API payments-api definition $text ./api/missing.yaml names no indexed file (payments/api/missing.yaml)",
+    ]);
+    expect(s.store.listServices().map((v) => [v.name, v.component?.owner ?? null])).toEqual([["orders", null], ["payments-service", "group:payments-team"]]);
+    // payments/api/payments.yaml is no longer an entity definition and its name is not an OpenAPI file name
+    expect(s.store.listRoutes()).toEqual([]);
+    expect(s.store.listFiles().map((f) => f.path)).toEqual(["orders/app/client.py", "payments/app/main.py"]);
+  });
+
+  test("a catalog owner counts as an owner for unowned-service", async () => {
+    const root = copy(CATALOG);
+    writeFileSync(join(root, "CODEOWNERS"), "/orders/ @org/orders\n");
+    const s = await session(root);
+    const unowned = () => check(s, { hideRejected: false }).then((p) => p.data.findings.filter((f) => f.ruleId === "unowned-service").map((f) => f.message));
+    expect(await unowned()).toEqual([]);
+    const spec = join(root, "payments", "catalog-info.yaml");
+    writeFileSync(spec, readFileSync(spec, "utf8").replace("  owner: group:payments-team\n  system", "  system"));
+    await s.refresh();
+    expect(await unowned()).toEqual(["service payments-service (payments/) has no CODEOWNERS entry for any of its 1 files and no catalog-info.yaml owner"]);
+  });
+});
+

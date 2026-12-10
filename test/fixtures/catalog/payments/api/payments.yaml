@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info:
+  title: payments
+  version: "1"
+paths:
+  /payments:
+    post:
+      responses:
+        "201":
+          description: created

@@ -10,7 +10,8 @@ const fileOf = (symbolId: string) => symbolId.slice(0, symbolId.indexOf("#"));
 
 /**
  * Cross-service governance over the linked workspace: shared-database (a table written by two services),
- * unowned-service (no CODEOWNERS entry covers any of its files, when the repository has CODEOWNERS),
+ * unowned-service (no CODEOWNERS entry covers any of its files and its catalog-info.yaml Component names no owner,
+ * when the repository has CODEOWNERS),
  * deprecated-api (a call to a route its OpenAPI document marks deprecated), unmatched-route-call (a call to a
  * known service that serves no route matching it) and orphan-topic (published and never consumed in a
  * workspace of several services, or the reverse).
@@ -53,13 +54,13 @@ export function serviceFindings(ws: Workspace, store: Store, config: RulesConfig
       const files = store.listFiles().map((f) => f.path);
       for (const s of services) {
         const own = files.filter((f) => svc(f) === s.name);
-        if (own.length === 0 || own.some((f) => owners.declared(f) !== null)) continue;
+        if (own.length === 0 || s.component?.owner || own.some((f) => owners.declared(f) !== null)) continue;
         const location = { file: s.manifest || own[0]!, startLine: 1, endLine: 1 };
         out.push({
           id: findingId("unowned-service", location, [s.name]),
           ruleId: "unowned-service",
           severity: config.unownedService.severity,
-          message: `service ${s.name} (${s.dir || "workspace root"}) has no CODEOWNERS entry for any of its ${own.length} files`,
+          message: `service ${s.name} (${s.dir || "workspace root"}) has no CODEOWNERS entry for any of its ${own.length} files and no catalog-info.yaml owner`,
           location,
           evidence: { service: s.name, dir: s.dir, files: own.length },
         });

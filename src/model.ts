@@ -4,7 +4,7 @@ import type { Language } from "./lang/registry.ts";
  * ast: TS syntax; type: TS compiler resolution; syntax: tree-sitter facts of other languages (symbols, imports,
  * catalog matches by import); scope: tree-sitter call edges and effects resolved through lexical scopes and
  * declared or inferred types; lsp: call edges a local language server reported (opt-in); declaration: OpenAPI
- * and config declarations; scan: secret, IaC and audit scanners; rule, decision, git.
+ * and config declarations (OpenAPI documents, Backstage catalog entities); scan: secret, IaC and audit scanners; rule, decision, git.
  */
 export type ProvenanceSource = "ast" | "type" | "syntax" | "scope" | "lsp" | "declaration" | "scan" | "rule" | "decision" | "git";
 
@@ -93,18 +93,35 @@ export type EdgeKind =
   | "calls-route"
   | "publishes-to";
 
-/** A deployable unit: a workspace project, or a directory inside one with its own package.json, go.mod or pyproject.toml. */
+/**
+ * A deployable unit: a workspace project, or a directory inside one with its own package.json, go.mod,
+ * pyproject.toml or a Backstage Component entity in catalog-info.yaml (whose metadata.name then names it).
+ */
 export interface ServiceFact {
   name: string;
   /** Logical directory prefix of its files: "" or "<dir>/". */
   dir: string;
   /** Logical path of the manifest, "" when the project has none. */
   manifest: string;
+  /** The Backstage Component entity describing it, or null. */
+  component: ComponentFact | null;
+}
+
+/** A Backstage Component entity (catalog-info.yaml); provenance "declaration" at the entity's document. */
+export interface ComponentFact {
+  /** spec.owner as written ("group:payments-team"), "" when absent; likewise system and lifecycle. */
+  owner: string;
+  system: string;
+  lifecycle: string;
+  /** API entity names (kind and the default namespace stripped), sorted. */
+  providesApis: string[];
+  consumesApis: string[];
+  provenance: Provenance;
 }
 
 /**
  * An HTTP route a service serves: from a route registration in code (handlerId set) or from an OpenAPI/Swagger
- * document (provenance "declaration", handlerId "").
+ * document (provenance "declaration", handlerId ""), found by file name or as the definition of a Backstage API entity.
  */
 export interface RouteFact {
   service: string;
@@ -112,6 +129,8 @@ export interface RouteFact {
   /** Normalized template: "/payments/{}/refund". */
   path: string;
   handlerId: string;
+  /** Name of the Backstage API entity whose definition declares it, "" otherwise. */
+  api: string;
   deprecated: boolean;
   /** sha256 of the declared contract (parameters, request body, responses); "" for code routes. */
   schemaHash: string;

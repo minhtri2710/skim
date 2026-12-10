@@ -98,11 +98,22 @@ CREATE TABLE services (
   manifest TEXT NOT NULL
 ) STRICT;
 
+-- Backstage Component entities of services; the API lists are JSON arrays of entity names.
+CREATE TABLE components (
+  service TEXT PRIMARY KEY REFERENCES services(name) ON DELETE CASCADE,
+  owner TEXT NOT NULL,
+  system TEXT NOT NULL,
+  lifecycle TEXT NOT NULL,
+  provides_apis TEXT NOT NULL,
+  consumes_apis TEXT NOT NULL,${PROVENANCE}
+) STRICT;
+
 CREATE TABLE routes (
   service TEXT NOT NULL REFERENCES services(name) ON DELETE CASCADE,
   method TEXT NOT NULL,
   path TEXT NOT NULL,
   handler_id TEXT NOT NULL,
+  api TEXT NOT NULL,
   deprecated INTEGER NOT NULL CHECK (deprecated IN (0,1)),
   schema_hash TEXT NOT NULL,${PROVENANCE},
   PRIMARY KEY (service, method, path, prov_file, prov_start_line)
@@ -133,5 +144,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 /** Table names in dump order. */
-export const TABLES = ["meta", "projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "routes", "findings", "verdicts"] as const;
+export const TABLES = ["meta", "projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];

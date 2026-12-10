@@ -1,3 +1,4 @@
+import { serviceOf } from "../link/services.ts";
 import type { EvidenceSource, Packet, Section } from "../output/packet.ts";
 import { neighborhood } from "../slice/query.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
@@ -15,6 +16,9 @@ interface Side {
   callees: string[];
   effects: string[];
   entryPoints: string[];
+  /** The service the symbol's file belongs to, and its catalog-info.yaml owner ("" when not declared). */
+  service: string;
+  owner: string;
 }
 
 interface CompareData {
@@ -32,6 +36,8 @@ function side(ctx: NavContext, text: string, evidence: EvidenceSource[]): Side {
     evidence.push({ source: n.edge.provenance.source, confidence: n.edge.provenance.confidence });
   }
   const effects = graph.transitiveEffects(symbol.id, DEFAULT_DEPTH);
+  const services = ctx.store.listServices();
+  const service = services.length > 0 ? serviceOf(services, symbol.file) : null;
   for (const e of effects) evidence.push({ source: e.effect.provenance.source, confidence: e.effect.provenance.confidence });
   return {
     target: displayTarget(symbol.id),
@@ -43,6 +49,8 @@ function side(ctx: NavContext, text: string, evidence: EvidenceSource[]): Side {
     callees: neighborhood(graph, symbol.id, "callees", 1).map((h) => h.target),
     effects: [...new Set(effects.map((e) => effectText(e.effect)))].sort(),
     entryPoints: graph.entryPointsOf(symbol.id).map((e) => `${e.kind} ${e.detail}`),
+    service: service?.name ?? "",
+    owner: service?.component?.owner ?? "",
   };
 }
 
@@ -70,6 +78,7 @@ export function compare(ctx: NavContext, aText: string, bText: string): Packet<C
         `   ${a.signature || "(no signature)"}`,
         `b: ${b.target}  [${b.kind}${b.exported ? ", exported" : ""}] ${b.lines} lines`,
         `   ${b.signature || "(no signature)"}`,
+        ...(a.owner !== "" || b.owner !== "" ? [`services: a ${a.service} (owner ${a.owner || "not declared"}), b ${b.service} (owner ${b.owner || "not declared"})`] : []),
         ...(a.entryPoints.length + b.entryPoints.length > 0 ? [`entry points: a [${a.entryPoints.join("; ")}] b [${b.entryPoints.join("; ")}]`] : []),
       ],
     },

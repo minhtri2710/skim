@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { routeKey, type EdgeFact, type EffectFact, type EntryPointFact, type RouteFact, type ServiceFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
+import { readCatalog, type Catalog } from "./catalog.ts";
 import { declaredRoutes, isApiSpec } from "./openapi.ts";
 import { discoverServices, serviceOf } from "./services.ts";
 import { matchPath, normalizePath, parseHttpTarget, type HttpTarget } from "./urls.ts";
@@ -15,7 +16,7 @@ export interface Links {
   services: ServiceFact[];
   routes: RouteFact[];
   edges: EdgeFact[];
-  /** Spec files that could not be parsed; they declare no routes. */
+  /** API documents and catalog files that could not be used, as caveats. */
   warnings: string[];
 }
 
@@ -52,7 +53,7 @@ function codeRoutes(entries: readonly EntryPointFact[], services: readonly Servi
     const m = /^([A-Z]+) (\/\S*)$/.exec(e.detail);
     if (!m) return [];
     const file = e.symbolId.slice(0, e.symbolId.indexOf("#"));
-    return [{ service: serviceOf(services, file).name, method: m[1]!, path: normalizePath(m[2]!), handlerId: e.symbolId, deprecated: false, schemaHash: "", provenance: e.provenance }];
+    return [{ service: serviceOf(services, file).name, method: m[1]!, path: normalizePath(m[2]!), handlerId: e.symbolId, api: "", deprecated: false, schemaHash: "", provenance: e.provenance }];
   });
 }
 
@@ -133,21 +134,58 @@ export function consumersByTopic(store: Store): Map<string, { id: string; file: 
 }
 
 /**
- * Services, routes (code and OpenAPI) and the edges linking them: calls-route from an http-out call site to
- * the route key it matches, publishes-to from a queue publisher to each consumer of the topic.
+ * Routes declared by OpenAPI documents: each Backstage API entity's definition, served by the service whose
+ * Component provides the API (else the service owning the definition), and every other file named like an
+ * OpenAPI document, served by the service owning it.
  */
-export function buildLinks(ws: Workspace, store: Store, files: readonly string[]): Links {
-  const services = discoverServices(ws, files);
-  const warnings: string[] = [];
-  const declared = files.filter(isApiSpec).flatMap((file) => {
+function declaredRoutesOf(ws: Workspace, files: readonly string[], catalog: Catalog, services: readonly ServiceFact[], warn: (m: string) => void): RouteFact[] {
+  const parse = (file: string, read: () => string, service: string, api: string, lineOffset: number): RouteFact[] => {
     try {
-      return declaredRoutes(file, readFileSync(ws.absPath(file), "utf8"), serviceOf(services, file).name);
+      return declaredRoutes(file, read(), service, { api, lineOffset });
     } catch (err) {
-      warnings.push(err instanceof Error ? err.message : String(err));
+      warn(`API document skipped: ${err instanceof Error ? err.message : String(err)}`);
       return [];
     }
-  });
-  const routes = [...codeRoutes(store.listEntryPoints(), services), ...declared];
+  };
+  const byEntity = new Set<string>();
+  const out: RouteFact[] = [];
+  for (const api of [...catalog.apis.values()].sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const def = api.definition;
+    if (def === null) continue;
+    if (def.file !== api.provenance.file) byEntity.add(def.file);
+    const providers = services.filter((s) => s.component?.providesApis.includes(api.name));
+    if (providers.length > 1) warn(`catalog: API ${api.name} is provided by ${providers.map((s) => s.name).join(", ")}; its routes are attributed to ${providers[0]!.name}`);
+    const service = providers[0]?.name ?? serviceOf(services, def.file).name;
+    out.push(...parse(def.file, () => def.text, service, api.name, def.lineOffset));
+  }
+  for (const file of files.filter((f) => isApiSpec(f) && !byEntity.has(f))) out.push(...parse(file, () => readFileSync(ws.absPath(file), "utf8"), serviceOf(services, file).name, "", 0));
+  return out;
+}
+
+/** "; api payments-api (owner group:payments)" for a route an API entity declares, "" otherwise. */
+function apiNote(matched: readonly RouteFact[], services: readonly ServiceFact[]): string {
+  const apis = [...new Set(matched.map((r) => r.api).filter((a) => a !== ""))].sort();
+  if (apis.length === 0) return "";
+  const owners = [...new Set(matched.filter((r) => r.api !== "").map((r) => services.find((s) => s.name === r.service)?.component?.owner ?? "").filter((o) => o !== ""))].sort();
+  return `; api ${apis.join(", ")}${owners.length > 0 ? ` (owner ${owners.join(", ")})` : ""}`;
+}
+
+/**
+ * Services, routes (code and OpenAPI) and the edges linking them: calls-route from an http-out call site to
+ * the route key it matches, publishes-to from a queue publisher to each consumer of the topic. Backstage
+ * catalog-info.yaml files name services and their owners, and their API entities' definitions declare routes.
+ */
+export function buildLinks(ws: Workspace, store: Store, files: readonly string[]): Links {
+  const catalog = readCatalog(ws, files);
+  const warnings = [...catalog.warnings];
+  const warn = (m: string) => warnings.push(m);
+  const services = discoverServices(ws, files, catalog.components, warn);
+  for (const s of services) {
+    for (const name of [...(s.component?.providesApis ?? []), ...(s.component?.consumesApis ?? [])]) {
+      if (!catalog.apis.has(name)) warn(`catalog: ${s.component!.provenance.file}: Component ${s.name} names API ${name}, which no catalog-info.yaml declares`);
+    }
+  }
+  const routes = [...codeRoutes(store.listEntryPoints(), services), ...declaredRoutesOf(ws, files, catalog, services, warn)];
   const edges: EdgeFact[] = [];
   for (const call of httpCalls(store, ws, services)) {
     const matched = matchRoutes(call, routes);
@@ -163,7 +201,7 @@ export function buildLinks(ws: Workspace, store: Store, files: readonly string[]
           source: viaCode ? call.effect.provenance.source : "declaration",
           ...loc,
           confidence: linkConfidence(call, keys.length),
-          detail: `${call.method ?? "?"} ${call.effect.target}`,
+          detail: `${call.method ?? "?"} ${call.effect.target}${apiNote(matched.filter((r) => routeKey(r) === key), services)}`,
         },
       });
     }

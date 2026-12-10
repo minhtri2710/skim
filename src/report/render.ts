@@ -27,10 +27,10 @@ function options(values: readonly string[]): string {
 }
 
 function summary(d: ReportData): string {
-  const rows = d.projects.map((p) => [esc(p.name || "(root)"), String(p.files), String(p.symbols), esc(p.languages.map((l) => `${l.language} ${l.files} (${l.depth})`).join(", "))]);
+  const rows = d.projects.map((p) => [esc(p.name || "(root)"), esc(p.owner || "-"), String(p.files), String(p.symbols), esc(p.languages.map((l) => `${l.language} ${l.files} (${l.depth})`).join(", "))]);
   const files = d.projects.reduce((n, p) => n + p.files, 0);
   const symbols = d.projects.reduce((n, p) => n + p.symbols, 0);
-  return `<section id="summary"><h2>Workspace</h2><p>${d.projects.length} project(s), ${files} files, ${symbols} symbols, ${d.services.length} service(s), ${d.findings.length} finding(s), ${d.entryPoints.length} entry point(s)</p>${table(["project", "files", "symbols", "languages"], rows)}</section>`;
+  return `<section id="summary"><h2>Workspace</h2><p>${d.projects.length} project(s), ${files} files, ${symbols} symbols, ${d.services.length} service(s), ${d.findings.length} finding(s), ${d.entryPoints.length} entry point(s)</p>${table(["project", "owner", "files", "symbols", "languages"], rows)}</section>`;
 }
 
 function services(d: ReportData): string {
@@ -38,9 +38,9 @@ function services(d: ReportData): string {
   const pairs = new Map<string, { from: string; to: string }>();
   for (const l of d.links) if (l.fromService !== l.toService) pairs.set(`${l.fromService}\u0000${l.toService}`, { from: l.fromService, to: l.toService });
   const svg = nodes.length > 0 ? graphSvg(layeredLayout({ nodes, edges: [...pairs.values()] }), null) : "";
-  const svcRows = d.services.map((s) => [esc(s.name), esc(s.dir || "."), esc(s.manifest || "-")]);
+  const svcRows = d.services.map((s) => [esc(s.name), esc(s.owner || "-"), esc(s.system || "-"), esc(s.lifecycle || "-"), esc(s.dir || "."), esc(s.manifest || "-")]);
   const linkRows = d.links.map((l) => [esc(l.kind), esc(`${l.fromService} -> ${l.toService}`), `<code>${esc(l.from)}</code>`, `<code>${esc(l.to)}</code>`, esc(l.detail), `<code>${esc(l.at)}</code>`]);
-  return `<section id="services"><h2>Services</h2><div class="scroll">${svg}</div>${table(["service", "directory", "manifest"], svcRows)}<h3>Links</h3>${table(["kind", "services", "from", "to", "detail", "at"], linkRows)}</section>`;
+  return `<section id="services"><h2>Services</h2><div class="scroll">${svg}</div>${table(["service", "owner", "system", "lifecycle", "directory", "manifest"], svcRows)}<h3>Links</h3>${table(["kind", "services", "from", "to", "detail", "at"], linkRows)}</section>`;
 }
 
 function modules(d: ReportData): string {
