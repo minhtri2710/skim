@@ -155,7 +155,7 @@ export function syntaxChain(text: string): string {
   return out.replace(/\s+/g, "").replace(/\?\./g, ".");
 }
 
-export interface CallParts {
+interface CallParts {
   /** Callee access chain: "cursor.execute", "jdbcTemplate.update", "StringBuilder". */
   chain: string;
   /** Last name of the callee. */

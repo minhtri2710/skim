@@ -15,7 +15,7 @@ export interface NavContext {
 
 export const AST: EvidenceSource = { source: "ast", confidence: 1 };
 /** Symbols of tree-sitter files: names and ranges are exact, their resolution is not. */
-export const SYNTAX: EvidenceSource = { source: "syntax", confidence: 1 };
+const SYNTAX: EvidenceSource = { source: "syntax", confidence: 1 };
 
 export function symbolEvidence(file: string): EvidenceSource {
   return isTypeScriptFamily(languageOf(file)) ? AST : SYNTAX;

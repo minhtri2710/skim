@@ -1,6 +1,6 @@
 import { isMap, isScalar, isSeq, LineCounter, parseAllDocuments, type Node as YamlNode } from "yaml";
 
-export interface Heading {
+interface Heading {
   level: number;
   text: string;
   /** 1-based line of the heading. */

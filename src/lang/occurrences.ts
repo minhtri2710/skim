@@ -18,7 +18,7 @@ export type Occurrence =
 export const REF_LANGUAGES: ReadonlySet<SyntaxLanguage> = new Set(["python", "go", "java"]);
 
 /** A field declaration: its name and the node that declares it. */
-export interface FieldDecl {
+interface FieldDecl {
   name: Node;
   decl: Node;
 }

@@ -12,7 +12,7 @@ export interface ImportEdge {
 
 const EXT_MODULE = /^ext:(.+)#<module>$/;
 
-export function fileOf(moduleId: string): string | undefined {
+function fileOf(moduleId: string): string | undefined {
   const suffix = `#${MODULE_NAME}`;
   return moduleId.endsWith(suffix) && !moduleId.startsWith("ext:") ? moduleId.slice(0, -suffix.length) : undefined;
 }

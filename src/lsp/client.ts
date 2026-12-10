@@ -1,7 +1,7 @@
 import type { Subprocess } from "bun";
 
 /** A position in a text document: 0-based line and UTF-16 character, as LSP defines it. */
-export interface LspPosition {
+interface LspPosition {
   line: number;
   character: number;
 }

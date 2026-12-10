@@ -24,7 +24,7 @@ export type Expr =
   | { k: "new"; type: TypeRef; pos: number }
   | { k: "typed"; type: TypeRef; pos: number };
 
-export interface CallExpr {
+interface CallExpr {
   k: "call";
   /** Null for a plain call by name. */
   recv: Expr | null;
@@ -34,12 +34,12 @@ export interface CallExpr {
 }
 
 /** A field: its declared type or the expression assigned to it (resolved in the declaring file). */
-export interface Slot {
+interface Slot {
   type: TypeRef | null;
   init: Expr | null;
 }
 
-export interface ClassInfo {
+interface ClassInfo {
   bases: TypeRef[];
   /** Interface, trait, protocol or ABC: calls through it dispatch to implementations. */
   iface: boolean;
@@ -82,7 +82,7 @@ export interface Local {
 }
 
 /** A Rust "impl Trait for Type" block. */
-export interface TraitImpl {
+interface TraitImpl {
   type: string;
   trait: TypeRef;
   start: number;
@@ -94,7 +94,7 @@ export interface FileScopes {
   traitImpls: TraitImpl[];
 }
 
-export const FUNCTION_SCOPED: ReadonlySet<SyntaxLanguage> = new Set(["python", "ruby", "php"]);
+const FUNCTION_SCOPED: ReadonlySet<SyntaxLanguage> = new Set(["python", "ruby", "php"]);
 /** Languages where a bare name inside a method can be a field or method of the enclosing class. */
 export const IMPLICIT_THIS: ReadonlySet<SyntaxLanguage> = new Set(["java", "csharp", "cpp", "c", "ruby"]);
 const BLOCK =
@@ -264,7 +264,7 @@ function memberParts(lang: SyntaxLanguage, n: Node): { of: Node; name: string } 
 }
 
 /** Number of arguments of an argument list. */
-export function argCount(args: Node | null): number {
+function argCount(args: Node | null): number {
   return named(args).length;
 }
 

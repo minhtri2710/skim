@@ -392,7 +392,7 @@ interface CompiledRule {
 
 const bare = (name: string): string => name.replace(/^\$/, "");
 
-export function compilePatternRule(rule: PatternRule, grammars: Grammars): CompiledRule {
+function compilePatternRule(rule: PatternRule, grammars: Grammars): CompiledRule {
   const where = `pattern rule ${rule.id} (${rule.language})`;
   const main: PatternFormula = rule.pattern ?? (rule.any ? { any: rule.any } : { all: rule.all! });
   const names = new Set<string>();
@@ -419,7 +419,7 @@ export function compilePatternRule(rule: PatternRule, grammars: Grammars): Compi
 /** Type of the code a metavariable bound, as the TS checker or the scope resolver names it; null when unknown. */
 type TypeOf = (nodes: readonly GNode[]) => string | null;
 
-export interface PatternMatch {
+interface PatternMatch {
   start: GNode;
   binds: Binds;
 }

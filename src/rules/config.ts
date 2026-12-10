@@ -124,7 +124,7 @@ const taintRule = z
 const probability = z.number().min(0).max(1);
 
 /** Languages a structural pattern can be written in: TS/JS through the compiler, the rest through tree-sitter. */
-export const PATTERN_LANGUAGES = ["typescript", "javascript", "python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash"] as const;
+const PATTERN_LANGUAGES = ["typescript", "javascript", "python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash"] as const;
 
 /** A code snippet, or a combination: any (one matches), all (every positive one matches the same code, no not matches it). */
 export type PatternFormula = string | { any: PatternFormula[] } | { all: (PatternFormula | { not: PatternFormula })[] };

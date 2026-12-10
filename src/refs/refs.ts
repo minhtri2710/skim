@@ -25,7 +25,7 @@ export interface RefHit {
   text: string;
 }
 
-export interface RefsData {
+interface RefsData {
   target: string;
   kind: RefFilter;
   /** Count per kind before the filter. */

@@ -23,7 +23,7 @@ export interface CallInfo {
 }
 
 /** Matches a callee (or, for sources, an access chain): pattern over the chain, and/or module and member regexes. */
-export interface Matcher {
+interface Matcher {
   languages: ReadonlySet<Language> | null;
   pattern?: RegExp;
   module?: RegExp;

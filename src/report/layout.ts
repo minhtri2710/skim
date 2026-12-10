@@ -21,7 +21,7 @@ interface LayoutEdge {
   back: boolean;
 }
 
-export interface Layout {
+interface Layout {
   nodes: LayoutNode[];
   edges: LayoutEdge[];
   width: number;

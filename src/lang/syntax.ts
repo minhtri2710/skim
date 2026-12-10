@@ -32,7 +32,7 @@ import type { LspSite } from "../lsp/backend.ts";
  * A call with several same-name candidates and no type evidence becomes "unresolved:<name>".
  */
 export const TYPED_CONFIDENCE = 0.85;
-export const HIERARCHY_CONFIDENCE = 0.75;
+const HIERARCHY_CONFIDENCE = 0.75;
 export const DISPATCH_CONFIDENCE = 0.7;
 export const NAME_CONFIDENCE = 0.6;
 const UNRESOLVED_CONFIDENCE = 0.3;

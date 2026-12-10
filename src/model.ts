@@ -174,7 +174,7 @@ export interface EntryPointFact {
 
 export type Severity = "error" | "warning" | "note";
 
-export interface Location {
+interface Location {
   file: string;
   startLine: number;
   endLine: number;

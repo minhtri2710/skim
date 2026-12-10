@@ -20,7 +20,7 @@ interface InstallOptions {
   command: readonly string[];
 }
 
-export interface Change {
+interface Change {
   file: string;
   /** What skim's part of the file becomes. */
   action: "create" | "update" | "remove" | "delete" | "unchanged" | "refused";

@@ -21,9 +21,9 @@ import {
 
 const EMPTY: Taint = new Map();
 /** Variables resolved through lexical scopes; calls followed only along resolved edges. */
-export const SCOPE_TAINT_CONFIDENCE = 0.85;
+const SCOPE_TAINT_CONFIDENCE = 0.85;
 /** Call edges taint follows: scope or lsp provenance at least this confident (typed or inherited, not name guesses or dispatch). */
-export const FOLLOW_CONFIDENCE = 0.75;
+const FOLLOW_CONFIDENCE = 0.75;
 const MAX_DEPTH = 6;
 const SELF = /^(self|cls)$/;
 

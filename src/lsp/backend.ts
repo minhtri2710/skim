@@ -9,11 +9,11 @@ import { LspClient, LspTimeoutError, type LspLocation } from "./client.ts";
 export const LSP_CONFIDENCE = 0.95;
 
 /** Languages with an LSP server configuration, and their LSP language ids. */
-export const LSP_LANGUAGES = { python: "python", go: "go", java: "java", rust: "rust", csharp: "csharp" } as const;
-export type LspLanguage = keyof typeof LSP_LANGUAGES;
+const LSP_LANGUAGES = { python: "python", go: "go", java: "java", rust: "rust", csharp: "csharp" } as const;
+type LspLanguage = keyof typeof LSP_LANGUAGES;
 
 /** Defaults, used only when lsp.enabled is true and the binary is on PATH. */
-export const DEFAULT_SERVERS: Record<LspLanguage, readonly string[]> = {
+const DEFAULT_SERVERS: Record<LspLanguage, readonly string[]> = {
   python: ["pyright-langserver", "--stdio"],
   go: ["gopls"],
   java: ["jdtls"],
@@ -35,7 +35,7 @@ export interface LspSite {
 }
 
 /** What the backend needs from the index run of one workspace project. */
-export interface LspProject {
+interface LspProject {
   /** Absolute project root (the server's workspace folder). */
   root: string;
   absPath(file: string): string;
@@ -61,7 +61,7 @@ interface CacheFile {
 const CACHE_FILE = "lsp-cache.json";
 const SKIM_DIR = ".skim";
 
-export interface LspResult {
+interface LspResult {
   edges: EdgeFact[];
   /** Scope edges superseded by an LSP answer (fromId|toId|kind|line). */
   superseded: Set<string>;
@@ -256,14 +256,14 @@ function addEdges(site: LspSite, answer: CachedAnswer, project: LspProject, resu
 }
 
 /** What a references query needs from the workspace. */
-export interface LspFiles {
+interface LspFiles {
   /** Absolute root of the workspace project owning the file (the server's workspace folder). */
   root: string;
   absPath(file: string): string;
   fromAbsolute(path: string): string | null;
 }
 
-export interface LspReferences {
+interface LspReferences {
   /** Logical path and 0-based position of each reference the server reported inside the workspace. */
   locations: { file: string; line: number; character: number }[];
   caveats: string[];
