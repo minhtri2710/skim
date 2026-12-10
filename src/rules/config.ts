@@ -232,17 +232,16 @@ const RulesConfigSchema = z
     /** Ordered top to bottom: a file in a lower layer must not import a file in a higher one. */
     layers: z.array(z.object({ name: z.string(), path: regex }).strict()).default([]),
     layerSeverity: severity.default("error"),
-    /** Logical paths of test code: dev-in-prod ignores them and orphans never reports them. */
-    testFiles: regex.default("(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$"),
-    /** Modules with no importers and no imports; files matching entries and files with entry points are exempt. */
-    orphans: z
-      .object({
-        severity: severity.default("warning"),
-        entries: regex.default("(^|/)(index|main|cli|server|app)\\.[cm]?[jt]sx?$|\\.d\\.[cm]?ts$|(^|/)[^/]+\\.config\\.[cm]?[jt]s$"),
-      })
-      .strict()
-      .nullable()
-      .default(null),
+    /** Logical paths of test code: dev-in-prod ignores them, they are entry files for the unused rules. */
+    testFiles: regex.default("(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$"),
+    /** Extra entry files for the unused rules, on top of package.json entries, entry points, tests and the default names. */
+    entries: z.array(regex).default([]),
+    /** TS/JS exports no other file references (types and re-exports count as uses). */
+    unusedExport: toggle("warning"),
+    /** TS/JS and Python files no entry file reaches through imports. */
+    unusedFile: toggle("warning"),
+    /** package.json dependencies no file imports and no script runs. */
+    unusedDependency: toggle("warning"),
     allowed: z.array(allowed).default([]),
     allowedSeverity: severity.default("warning"),
     reachable: z.array(reachable).default([]),

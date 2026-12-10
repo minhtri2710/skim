@@ -14,40 +14,6 @@ function targetMatcher(to: { path?: string | undefined; package?: string | undef
   return (e) => e.toPackage !== undefined && re.test(e.toPackage);
 }
 
-/** Project files with an entry point or an import from another file, for orphan detection. */
-function connectedFiles(store: Store, edges: readonly ImportEdge[]): Set<string> {
-  const out = new Set<string>();
-  for (const e of edges) {
-    if (e.toFile === e.from) continue;
-    out.add(e.from);
-    if (e.toFile) out.add(e.toFile);
-  }
-  for (const ep of store.listEntryPoints()) out.add(ep.symbolId.slice(0, ep.symbolId.indexOf("#")));
-  return out;
-}
-
-export function orphanFindings(store: Store, config: RulesConfig): FindingFact[] {
-  if (!config.orphans) return [];
-  const entries = new RegExp(config.orphans.entries);
-  const tests = new RegExp(config.testFiles);
-  const connected = connectedFiles(store, importEdges(store));
-  const analyzed = new Set(store.listSymbols().filter((s) => s.kind === "module").map((s) => s.file));
-  return store
-    .listFiles()
-    .filter((f) => analyzed.has(f.path) && !connected.has(f.path) && !entries.test(f.path) && !tests.test(f.path))
-    .map((f) => {
-      const loc = { file: f.path, startLine: 1, endLine: 1 };
-      return {
-        id: findingId("orphans", loc, [`${f.path}#${MODULE_NAME}`]),
-        ruleId: "orphans",
-        severity: config.orphans!.severity,
-        message: `${f.path} imports no project module or package, no module imports it, and it has no entry point`,
-        location: loc,
-        evidence: { file: f.path, language: f.language },
-      };
-    });
-}
-
 export function allowedFindings(store: Store, config: RulesConfig): FindingFact[] {
   if (config.allowed.length === 0) return [];
   const rules = config.allowed.map((r) => ({ from: new RegExp(r.from.path), to: targetMatcher(r.to) }));

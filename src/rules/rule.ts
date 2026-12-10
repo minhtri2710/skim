@@ -13,10 +13,6 @@ export const RULES = {
     title: "Layer violation",
     description: "A module in a lower layer imports a module in a higher layer (layers are ordered top to bottom).",
   },
-  orphans: {
-    title: "Orphan module",
-    description: "A module that imports nothing and that no module imports: dead code, or an entry point the configuration does not name.",
-  },
   allowed: {
     title: "Import outside the allowed list",
     description: "Allowed rules exist in .skim-rules.yaml and this import matches none of them.",
@@ -78,6 +74,11 @@ export const RULES = {
   "orphan-topic": {
     title: "Topic without a producer or consumer",
     description: "A queue topic is published but never consumed in the workspace, or consumed but never published; another system may be on the other end.",
+  },
+  unused: {
+    title: "Unused code or dependency",
+    description:
+      "unused:file: a source file no entry file reaches through imports. unused:export: an export no other file uses (types and re-exports count). unused:dependency: a package.json dependency no file imports, no script runs and no config names.",
   },
   pattern: {
     title: "Structural pattern match",

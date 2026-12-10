@@ -167,9 +167,17 @@ describe("rules config", () => {
     expect(() => loadRulesConfig(root)).toThrow(/forbidden\.0\.from\.path: invalid regular expression/);
   });
 
-  test("without a config file, cycles and idempotency are still checked", async () => {
+  test("without a config file, cycles, idempotency and the unused rules are still checked", async () => {
     const root = copyFixture();
     rmSync(join(root, ".skim-rules.yaml"));
-    expect(summary(await check(root)).map((s) => s.split(" ")[0])).toEqual(["idempotency", "idempotency", "no-circular"]);
+    expect(summary(await check(root))).toEqual([
+      "idempotency src/consumers/payment.ts:10",
+      "idempotency src/routes/webhooks.ts:16",
+      "no-circular src/util/format.ts:1",
+      "unused:export src/clients/notify.ts:1",
+      "unused:export src/clients/notify.ts:5",
+      "unused:export src/domain/pricing.ts:11",
+      "unused:file src/ui/view.ts:1",
+    ]);
   });
 });

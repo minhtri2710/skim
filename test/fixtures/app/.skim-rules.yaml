@@ -14,3 +14,7 @@ idempotency:
   enabled: true
   severity: error
   extraGuards: []
+# the unused rules have their own tests (test/unused.test.ts); here they would only add noise to every finding list
+unusedExport: null
+unusedFile: null
+unusedDependency: null

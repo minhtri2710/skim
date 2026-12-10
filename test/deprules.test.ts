@@ -21,7 +21,7 @@ function write(root: string, file: string, text: string): void {
   writeFileSync(join(root, file), text);
 }
 
-/** The app fixture plus a package.json, an orphan, a test file and two extra installed packages. */
+/** The app fixture plus a package.json, an unimported file, a test file and two extra installed packages. */
 function fixture(rules: string): string {
   const root = mkdtempSync(join(tmpdir(), "skim-deprules-"));
   tmps.push(root);
@@ -52,9 +52,7 @@ async function findings(root: string, family: string): Promise<string[]> {
 
 describe("dependency rules", async () => {
   const defaults = fixture("");
-  const configured = fixture(`orphans:
-  severity: warning
-allowed:
+  const configured = fixture(`allowed:
   - { from: { path: "^src/(routes|consumers|server)" }, to: { path: "^src/" } }
   - { from: { path: "^src/" }, to: { package: "express|pg|prisma-lite|kafka-lite" } }
   - { from: { path: "^src/(ui|domain|util)/" }, to: { path: "^src/(util|domain)/" } }
@@ -67,13 +65,6 @@ undeclared: null
 devInProd: null
 typesMissing: null
 `);
-
-  test("orphans: a module with no imports and no importers, not entry files, test files or entry points", async () => {
-    expect(await findings(configured, "orphans")).toEqual([
-      "orphans src/util/unused.ts:1 src/util/unused.ts imports no project module or package, no module imports it, and it has no entry point",
-    ]);
-    expect(await findings(defaults, "orphans")).toEqual([]);
-  });
 
   test("allowed: only imports matching no allowed rule", async () => {
     expect(await findings(configured, "allowed")).toEqual(["allowed src/ui/view.ts:1 src/ui/view.ts imports src/db.ts, which no allowed rule permits"]);

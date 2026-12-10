@@ -103,6 +103,9 @@ describe("cross-service links", async () => {
       "shared-database orders/src/orders.ts:9",
       "unmatched-route-call orders/src/payments.ts:13",
       "unowned-service payments/pyproject.toml:1",
+      "unused:export orders/src/payments.ts:12",
+      "unused:export orders/src/payments.ts:8",
+      "unused:file payments/app/consumer.py:1",
     ]);
     const shared = p.data.findings.find((f) => f.ruleId === "shared-database")!;
     expect(shared.message).toBe("table audit_log is written by 2 services: orders (orders/src/orders.ts:9), payments (payments/app/main.py:13)");

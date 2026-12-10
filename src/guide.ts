@@ -87,7 +87,10 @@ Which tool for which question (CLI command / MCP tool):
       forbidden imports, layers and cycles from .skim-rules.yaml, and idempotency: retryable
       webhooks and queue consumers that write without an upsert, dedupe check or idempotency key;
       package rules (undeclared, dev-in-prod, deprecated, types:missing) are on by default;
-      orphans, allowed and reachable (transitive) rules apply when configured;
+      allowed and reachable (transitive) rules apply when configured;
+      unused:file (no entry file reaches it), unused:export (no other file uses it; types and
+      re-exports count) and unused:dependency (nothing imports, runs or configures it); entry files
+      are package.json main/exports/bin/scripts, entry points, tests and entries: in .skim-rules.yaml;
       taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
       HTML or deserializers, across calls (TS/JS through the compiler, confidence 0.9; Python, Go,
       Java along scope or lsp call edges of confidence >= 0.75, confidence the weakest edge used);

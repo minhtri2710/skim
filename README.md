@@ -13,7 +13,8 @@ One tool and one index cover work that is usually spread over several tools:
 - Code navigation (symbol search, outline, show, callers/callees, call paths, context), like an LSP-backed agent toolkit.
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
 - Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
-- Architecture rules (forbidden imports, layers, cycles, orphans, allow-lists, reachability), at parity with dependency-cruiser.
+- Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
+- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
 - Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
 - Secret scanning (provider keys, private keys, JWTs, high-entropy credentials, committed `.env`).
@@ -127,9 +128,10 @@ layers:                                 # top to bottom: a lower layer must not 
   - { name: domain, path: "^src/domain/" }
 layerSeverity: error
 noCircular: { severity: warning }       # null turns the cycle check off
-orphans:                                # off unless set: modules with no importers and no imports
-  severity: warning
-  entries: "(^|/)(index|main|cli|server|app)\\.[cm]?[jt]sx?$"
+entries: ["^scripts/"]                  # extra entry files for the unused rules
+unusedFile: { severity: warning }       # TS/JS and Python files no entry file reaches through imports
+unusedExport: { severity: warning }     # exports no other file uses; null turns a rule off
+unusedDependency: { severity: warning } # dependencies no file imports, no script runs, no config names
 allowed:                                # when present, every import must match one of these
   - { from: { path: "^src/" }, to: { package: "^(zod|pg)$" } }
 allowedSeverity: warning
