@@ -88,8 +88,8 @@ function sharingHost(options: ts.CompilerOptions, cache: Map<string, ts.SourceFi
 
 /**
  * The TypeScript side of one workspace project. Programs come from the discovered tsconfig.json files
- * (each source file belongs to the shallowest config that lists it), or from one inferred program over
- * the discovered TS/JS files when the project has no tsconfig.json. Only discovered files are project
+ * (each source file belongs to the config in its nearest ancestor directory that lists it, as in tsserver),
+ * or from one inferred program over the discovered TS/JS files when the project has no tsconfig.json. Only discovered files are project
  * files, so git-ignored and excluded files never are. Programs are created lazily.
  */
 export function loadProject(project: WorkspaceProject, discovered: readonly string[]): Project {
@@ -105,9 +105,10 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
   const known = new Set(discovered.map((f) => prefix + f));
   const isSourcePath = (rel: string): boolean => known.has(rel) && languageOf(rel) !== null && !DECLARATION_EXT.test(rel);
 
+  const depth = (config: string | undefined) => (config === undefined ? 0 : toPosix(relative(root, config)).split("/").length);
   const configs = sortBy(
     discovered.filter((f) => f === "tsconfig.json" || f.endsWith("/tsconfig.json")).map((f) => join(root, f)),
-    (p) => [toPosix(relative(root, p)).split("/").length, p],
+    (p) => [depth(p), p],
   );
   const inferredFiles = configs.length > 0 ? [] : discovered.filter((f) => isSourcePath(prefix + f));
   const parsedConfigs =
@@ -116,13 +117,23 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
       : inferredFiles.length > 0
         ? [ts.parseJsonConfigFileContent({ compilerOptions: INFERRED_OPTIONS, files: inferredFiles }, ts.sys, root)]
         : [];
+  // Like tsserver, a file belongs to the config in its nearest ancestor directory that includes it; a file
+  // only configs elsewhere include (e.g. via "../src") goes to the shallowest of those.
   const owner = new Map<string, ts.ParsedCommandLine>();
-  for (const parsed of parsedConfigs) {
+  const rank = new Map<string, number>();
+  parsedConfigs.forEach((parsed, i) => {
+    const configDir = configs[i] === undefined ? root : dirname(configs[i]!);
     for (const f of parsed.fileNames) {
       const rel = relPath(f);
-      if (rel !== null && isSourcePath(rel) && !owner.has(rel)) owner.set(rel, parsed);
+      if (rel === null || !isSourcePath(rel)) continue;
+      const above = !toPosix(relative(configDir, f)).startsWith("../");
+      const r = above ? depth(configs[i]) : -1;
+      if (!owner.has(rel) || r > rank.get(rel)!) {
+        owner.set(rel, parsed);
+        rank.set(rel, r);
+      }
     }
-  }
+  });
   const files = sortBy([...owner.keys()], (f) => [f]);
   const ambient = new Set<string>();
   for (const config of configs) ambient.add(relPath(config)!);

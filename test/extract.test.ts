@@ -68,6 +68,25 @@ describe("extract on the fixture", () => {
   });
 });
 
+describe("tsconfig ownership", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-owner-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  };
+  // the root config includes everything; the sample's own config maps @lib to a different path
+  write("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true, types: [], baseUrl: ".", paths: { "@lib": ["./missing"] } } }));
+  write("sample/tsconfig.json", JSON.stringify({ compilerOptions: { strict: true, types: [], baseUrl: ".", paths: { "@lib": ["../lib/index.ts"] } } }));
+  write("lib/index.ts", "export const x = 1;\n");
+  write("sample/main.ts", 'import { x } from "@lib";\nexport const y = x;\n');
+
+  test("a file belongs to the config in its nearest directory, as in tsserver", () => {
+    const main = extract(dir).out.find((f) => f.file === "sample/main.ts")!;
+    expect(main.modules.edges.map((e) => e.toId)).toEqual(["lib/index.ts#<module>"]);
+  });
+});
+
 describe("extract naming and dispatch", () => {
   const dir = mkdtempSync(join(tmpdir(), "skim-extract-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
