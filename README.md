@@ -27,6 +27,24 @@ One tool and one index cover work that is usually spread over several tools:
 - Risk ranking, CODEOWNERS/blame ownership, triage, SARIF and a CI gate.
 - A self-contained HTML report.
 
+## Compared with
+
+What skim covers from each tool it draws on, what it still lacks, and what it leaves out on purpose.
+
+| Tool | skim covers | skim lacks | Left out on purpose |
+| --- | --- | --- | --- |
+| coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
+| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 15 with tree-sitter), fewer framework route detectors | |
+| dependency-cruiser | `forbidden`, `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, orphans as `unusedFile`, `graph --format dot\|mermaid\|json`, `report` | rule conditions such as `pathNot`, `dependencyTypes` and `via` | |
+| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 12 languages, not Kotlin, Swift, Scala, Dart or Elixir | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
+| cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
+| DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
+| srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
+| Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
+| knip | `unusedFile`, `unusedExport`, `unusedDependency` (TS/JS; files also Python) | unused class and enum members; knip's framework plugins | |
+| ast-grep | structural `patterns` (as for semgrep) | | rewrites |
+| aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
+
 ## Install
 
 Requires [Bun](https://bun.sh) 1.4+.
@@ -34,6 +52,7 @@ Requires [Bun](https://bun.sh) 1.4+.
 ```sh
 bun install
 bun link            # puts `skim` on PATH; or run `bun src/cli.ts <command>`
+bun run build       # optional: dist/skim, one binary with the grammars and TypeScript libraries embedded
 skim install        # register the MCP server with your coding agents (see below)
 ```
 
