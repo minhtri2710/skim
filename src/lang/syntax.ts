@@ -756,7 +756,12 @@ export class SyntaxProject {
       for (let i = 1; i < dots; i++) dir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
       bases.push(dir);
     } else {
+      // the project root and src/ first, then the importing file's directories nearest first that are not regular
+      // packages: a script's own directory is sys.path[0], and the parent of a top-level package is a source root
       bases.push(this.prefix.replace(/\/$/, ""), `${this.prefix}src`);
+      for (let dir = file.slice(0, Math.max(0, file.lastIndexOf("/"))); dir.length >= this.prefix.length && dir !== ""; dir = dir.slice(0, Math.max(0, dir.lastIndexOf("/")))) {
+        if (!bases.includes(dir) && !this.exists(`${dir}/__init__.py`)) bases.push(dir);
+      }
     }
     for (const base of bases) {
       const stem = [base, path].filter((s) => s !== "").join("/");
