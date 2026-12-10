@@ -32,6 +32,16 @@ const GENERIC_BARE = new RegExp(`^\\s*(?:export\\s+)?(${SECRET_KEY})\\s*[:=]\\s*
 const MIN_ENTROPY = 3.5;
 /** Code and markup characters that credentials do not contain: such values are expressions, patterns or templates. */
 const NOT_A_CREDENTIAL = /[()[\]{}\\|<>;,\s]|^\$|^%\(/;
+/** A URL without a password in it (an endpoint, not a credential). */
+const PLAIN_URL = /^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)/i;
+const EMAIL = /^[^@\s]+@[\w-]+(\.[\w-]+)+$/;
+/** Digit-free words: snake, kebab or dotted words, CamelCase or camelCase names (env var names, DI tokens, placeholders). */
+const WORDS = /^(?:[A-Za-z]+(?:[_.-][A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]*)+)$/;
+
+/** Values a credential-named key holds that are not credentials: endpoints, addresses and identifier words. */
+function notACredential(value: string): boolean {
+  return NOT_A_CREDENTIAL.test(value) || PLAIN_URL.test(value) || EMAIL.test(value) || WORDS.test(value);
+}
 const ENV_LIKE = /^\.env(\..+)?$|\.(properties|ini|cfg|conf)$/;
 /** Env files meant for committing: templates without real values. */
 const ENV_TEMPLATE = /\.(example|sample|template|dist|defaults)$/;
@@ -83,7 +93,7 @@ export function scanSecrets(file: string, text: string, opts: SecretOptions): Sc
         const value = re === GENERIC_QUOTED ? m[3]! : m[2]!;
         const start = m.index! + m[0].lastIndexOf(value);
         if (taken.some(([a, b]) => start < b && a < start + value.length)) continue;
-        if (allowed(value) || entropy(value) < MIN_ENTROPY || NOT_A_CREDENTIAL.test(value)) continue;
+        if (allowed(value) || entropy(value) < MIN_ENTROPY || notACredential(value)) continue;
         taken.push([start, start + value.length]);
         out.push(hit(file, line, start + 1, "generic", `hard-coded credential in ${m[1]}`, value, opts, 0.7, { key: m[1], entropy: Number(entropy(value).toFixed(2)) }));
       }

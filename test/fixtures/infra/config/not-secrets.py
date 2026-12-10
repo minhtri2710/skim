@@ -1,0 +1,5 @@
+AUTH_URL = "https://discord.example.com/api/oauth2/authorize"
+EMAIL_HOST_PASSWORD = "example-password-here"
+AUTH_USER = "alice@example.org"
+ENV_CLIENT_SECRET = "SKIM_OAUTH_CLIENT_SECRET"
+DATABASE_URL_PASSWORD = "postgres://app:Xq9vT2mLp8wZ4nRk@db.example.com/app"

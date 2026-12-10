@@ -62,7 +62,11 @@ describe("secret scanner", () => {
 
   test("generic assignments need entropy >= 3.5 and length >= 16; env lookups and allowed values are skipped", () => {
     // settings.py: line 1 high entropy; line 2 is "aaaa..." (entropy 0), line 3 reads the environment, line 4 is allow-listed
-    expect(where("secrets:generic")).toEqual([".env.local:1", ".env:1", "config/settings.py:1"]);
+    expect(where("secrets:generic")).toEqual([".env.local:1", ".env:1", "config/not-secrets.py:5", "config/settings.py:1"]);
+  });
+
+  test("credential-named keys holding URLs, emails, placeholders, env var names or class names are not secrets; a URL with a password is", () => {
+    expect(where("secrets:generic").filter((w) => w.startsWith("config/not-secrets.py") || w.startsWith("config/graph.json"))).toEqual(["config/not-secrets.py:5"]);
   });
 
   test("a committed .env is flagged; an untracked .env.local and the .env.example template are not", () => {
