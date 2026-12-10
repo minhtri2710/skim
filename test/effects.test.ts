@@ -7,18 +7,20 @@ import { classifySql } from "../src/extract/catalog.ts";
 import { extractEffects } from "../src/extract/effects.ts";
 import { extractEntryPoints } from "../src/extract/entrypoints.ts";
 import { SymbolTable } from "../src/extract/symbols.ts";
+import { compileCatalog } from "../src/lang/catalog.ts";
 import { projectAt } from "./helpers.ts";
 
 function analyze(root: string) {
   const project = projectAt(root);
   const symbols = new SymbolTable(project);
   const extractor = new CallExtractor(project, symbols);
+  const catalog = compileCatalog({ effects: [], entryPoints: [] });
   return project.files.map((file) => {
     const calls = extractor.forFile(file);
     return {
       file,
-      effects: extractEffects(project, file, calls, extractor),
-      ...extractEntryPoints(project, file, calls, extractor, symbols),
+      effects: extractEffects(project, file, calls, extractor, catalog),
+      ...extractEntryPoints(project, file, calls, extractor, symbols, catalog),
     };
   });
 }
@@ -155,6 +157,52 @@ setInterval(() => void sync, 60000);
       ["src/app/api/hooks/stripe/route.ts#POST", "webhook", true, "POST /api/hooks/stripe"],
       ["src/jobs.ts#<module>", "cron", false, "interval:60000"],
       ["src/jobs.ts#worker.callback@22", "queue", true, "bullmq:emails"],
+    ]);
+  });
+});
+
+describe("NestJS controllers and message handlers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-nest-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  };
+  write(
+    "tsconfig.json",
+    JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", experimentalDecorators: true, types: [] }, include: ["src"] }),
+  );
+  write(
+    "src/stubs.d.ts",
+    `declare module "@nestjs/common" { export function Controller(prefix?: string): ClassDecorator; export function Post(path?: string): MethodDecorator; export function Get(path?: string): MethodDecorator; }
+declare module "@nestjs/microservices" { export function EventPattern(pattern: string): MethodDecorator; }
+`,
+  );
+  write(
+    "src/payments.controller.ts",
+    `import { Controller, Get, Post } from "@nestjs/common";
+import { EventPattern } from "@nestjs/microservices";
+
+@Controller("webhooks")
+export class PaymentsController {
+  @Post("stripe")
+  stripe() {}
+
+  @Get()
+  list() {}
+
+  @EventPattern("payment.captured")
+  captured() {}
+}
+`,
+  );
+  const eps = analyze(dir).flatMap((f) => f.entryPoints).map((e) => [e.symbolId, e.kind, e.retryable, e.detail]);
+
+  test("route prefix from @Controller, retryable webhooks and event handlers", () => {
+    expect(eps).toEqual([
+      ["src/payments.controller.ts#PaymentsController.captured", "queue", true, "nest:payment.captured"],
+      ["src/payments.controller.ts#PaymentsController.list", "webhook", false, "GET /webhooks"],
+      ["src/payments.controller.ts#PaymentsController.stripe", "webhook", true, "POST /webhooks/stripe"],
     ]);
   });
 });

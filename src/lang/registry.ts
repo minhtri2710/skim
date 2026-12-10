@@ -1,26 +1,31 @@
 /** Languages skim records for indexed files. */
-export type Language =
-  | "typescript"
-  | "javascript"
-  | "python"
-  | "go"
-  | "java"
-  | "rust"
-  | "ruby"
-  | "php"
-  | "csharp"
-  | "cpp"
-  | "c"
-  | "bash"
-  | "css"
-  | "kotlin"
-  | "swift"
-  | "scala"
-  | "lua"
-  | "dart"
-  | "elixir"
-  | "perl"
-  | "sql";
+export const LANGUAGES = [
+  "typescript",
+  "javascript",
+  "python",
+  "go",
+  "java",
+  "rust",
+  "ruby",
+  "php",
+  "csharp",
+  "cpp",
+  "c",
+  "bash",
+  "css",
+  "kotlin",
+  "swift",
+  "scala",
+  "lua",
+  "dart",
+  "elixir",
+  "perl",
+  "sql",
+] as const;
+export type Language = (typeof LANGUAGES)[number];
+
+/** Languages whose decorators or annotations skim reads (custom decorator entry points are limited to these). */
+export const DECORATOR_LANGUAGES: readonly Language[] = ["typescript", "javascript", "python", "java"];
 
 /** Languages analyzed with tree-sitter (provenance "syntax"); TS/JS use the compiler (provenance "type"). */
 export type SyntaxLanguage = "python" | "go" | "java" | "rust" | "ruby" | "php" | "csharp" | "cpp" | "c" | "bash";

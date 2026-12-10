@@ -1,9 +1,10 @@
 import ts from "typescript";
 import type { EffectKind } from "../model.ts";
+import type { Arg } from "../lang/args.ts";
 import type { ExternalTarget } from "./calls.ts";
 
 /** How one external call is classified as a side effect. */
-interface SinkMatch {
+export interface SinkMatch {
   kind: EffectKind;
   /** insert | update | upsert | delete | select | publish | consume | get | post | ... */
   operation: string;
@@ -66,6 +67,35 @@ export function staticText(expr: ts.Expression | undefined, checker: ts.TypeChec
     }
   }
   return undefined;
+}
+
+/** A TypeScript argument in the language-neutral form the shared catalog matcher reads. */
+export function tsArg(expr: ts.Expression, checker: ts.TypeChecker): Arg {
+  const strings: string[] = [];
+  const keys: Record<string, string> = {};
+  const walk = (n: ts.Node): void => {
+    if (ts.isExpression(n)) {
+      const s = staticText(n, checker);
+      if (s !== undefined) {
+        strings.push(s);
+        return;
+      }
+    }
+    if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && !(n.name.text in keys)) {
+      keys[n.name.text] = staticText(n.initializer, checker) ?? n.initializer.getText();
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(expr);
+  const isRef = ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr);
+  return {
+    name: null,
+    text: expr.getText().replace(/\s+/g, " ").trim(),
+    str: staticText(expr, checker) ?? null,
+    strings,
+    keys,
+    ref: !isRef ? null : ts.isIdentifier(expr) ? { receiver: null, name: expr.text } : { receiver: expr.expression.getText(), name: expr.name.text },
+  };
 }
 
 function describe(expr: ts.Expression | undefined, checker: ts.TypeChecker): string {
@@ -390,7 +420,7 @@ function awsSend(ctx: SinkContext): SinkMatch | null {
 
 const IDEMPOTENT_METHODS = new Set(["get", "head", "options", "put", "delete"]);
 
-function httpMatch(method: string | undefined, target: string): SinkMatch {
+export function httpMatch(method: string | undefined, target: string): SinkMatch {
   if (method === undefined) return { kind: "http-out", operation: "request", idempotent: false, target, confidence: 0.6 };
   const m = method.toLowerCase();
   return { kind: "http-out", operation: m, idempotent: IDEMPOTENT_METHODS.has(m), target, confidence: 1 };

@@ -9,6 +9,7 @@ import { loadProject, type Project } from "../extract/program.ts";
 import { SymbolTable } from "../extract/symbols.ts";
 import { isSyntaxLanguage, isTypeScriptFamily, languageOf, type Language, type SyntaxLanguage } from "../lang/registry.ts";
 import { SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
+import { compileCatalog, type Catalog } from "../lang/catalog.ts";
 import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
 import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type SymbolFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
@@ -45,6 +46,7 @@ interface ProjectPlan {
   project: Project;
   syntax: SyntaxProject;
   resolver: ModuleResolver;
+  catalog: Catalog;
   /** Every recorded file (any known language) as sorted logical paths. */
   files: string[];
   languages: Map<string, Language>;
@@ -64,11 +66,11 @@ interface Plan {
  * extractor versions, the compiler version, tsconfigs and ambient declarations, and lockfiles
  * (which pin the typings of external packages).
  */
-function globalSalt(project: Project, all: readonly string[]): string {
+function globalSalt(project: Project, all: readonly string[], ws: Workspace): string {
   const lockfiles = LOCKFILES.filter((f) => existsSync(join(project.root, f))).map((f) => project.prefix + f);
   const inputs = [...new Set([...project.ambientFiles, ...lockfiles, ...syntaxSaltInputs(all)])].sort();
   return sha256(
-    JSON.stringify([SCHEMA_VERSION, EXTRACTOR_VERSION, ts.version, GRAMMAR_VERSION, inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))])]),
+    JSON.stringify([SCHEMA_VERSION, EXTRACTOR_VERSION, ts.version, GRAMMAR_VERSION, ws.config.effects, ws.config.entryPoints, inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))])]),
   );
 }
 
@@ -85,7 +87,8 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
   const files = [...languages.keys()].sort();
   const syntaxLangs = new Set<SyntaxLanguage>();
   for (const lang of languages.values()) if (isSyntaxLanguage(lang)) syntaxLangs.add(lang);
-  const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs));
+  const catalog = compileCatalog(ws.config);
+  const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog);
   const resolver = new ModuleResolver(project);
   const contentHashes = new Map<string, string>();
   const imports = new Map<string, readonly string[]>();
@@ -96,12 +99,13 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
     if (isTypeScriptFamily(lang)) imports.set(file, resolver.importedFiles(file, text));
     else if (isSyntaxLanguage(lang)) imports.set(file, syntax.dependencies(file));
   }
-  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all) });
+  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all, ws) });
   return {
     workspaceProject: wp,
     project,
     syntax,
     resolver,
+    catalog,
     files,
     languages,
     merkle,
@@ -140,7 +144,7 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
     const lang = p.languages.get(file)!;
     if (isSyntaxLanguage(lang)) {
       const f = p.syntax.facts(file);
-      out.set(file, { symbols: f.symbols, edges: f.edges, effects: [], entryPoints: [] });
+      out.set(file, f);
       continue;
     }
     if (!isTypeScriptFamily(lang)) {
@@ -148,11 +152,11 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
       continue;
     }
     const fileCalls = calls.forFile(file);
-    const entry = extractEntryPoints(p.project, file, fileCalls, calls, symbols);
+    const entry = extractEntryPoints(p.project, file, fileCalls, calls, symbols, p.catalog);
     out.set(file, {
       symbols: symbols.forFile(file).symbols,
       edges: [...p.resolver.forFile(file).edges, ...fileCalls.edges, ...entry.edges],
-      effects: extractEffects(p.project, file, fileCalls, calls),
+      effects: extractEffects(p.project, file, fileCalls, calls, p.catalog),
       entryPoints: entry.entryPoints,
     });
   }

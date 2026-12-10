@@ -1,7 +1,21 @@
 import { readFileSync } from "node:fs";
 import type { Node } from "@vscode/tree-sitter-wasm";
-import { MODULE_NAME, moduleId, sha256, symbolId, type EdgeFact, type EdgeKind, type Range, type SymbolFact, type SymbolKind } from "../model.ts";
+import {
+  MODULE_NAME,
+  moduleId,
+  sha256,
+  symbolId,
+  type EdgeFact,
+  type EdgeKind,
+  type EffectFact,
+  type EntryPointFact,
+  type Range,
+  type SymbolFact,
+  type SymbolKind,
+} from "../model.ts";
 import { sortBy } from "../sort.ts";
+import { argsOf, decoratorOf, type Arg } from "./args.ts";
+import { matchEffect, matchEntries, type Catalog, type EntryMatch, type EntryView } from "./catalog.ts";
 import { languageOf, type SyntaxLanguage } from "./registry.ts";
 import { SPECS, type LanguageSpec } from "./specs.ts";
 import type { Grammars } from "./treesitter.ts";
@@ -11,6 +25,8 @@ export const SYNTAX_CONFIDENCE = 0.6;
 export const AMBIGUOUS_CONFIDENCE = 0.4;
 /** Confidence of an import resolved from its literal path. */
 const IMPORT_CONFIDENCE = 0.9;
+/** Confidence of an effect or entry point matched by name in a file that imports the matched module. */
+const IMPORTED_MATCH_CONFIDENCE = 0.8;
 
 interface Def {
   qualified: string;
@@ -24,6 +40,8 @@ interface Def {
   bodyHash: string;
   /** Qualified name of the class whose member this is, for calls through self/this. */
   owner: string | null;
+  /** Python decorators and Java annotations, in source order. */
+  decorators: { name: string; args: Arg[] }[];
 }
 
 /** What an imported local name refers to. */
@@ -51,6 +69,8 @@ interface Call {
   isNew: boolean;
   /** Index of the innermost definition containing the call, or -1 for module level. */
   def: number;
+  range: Range;
+  args: Arg[];
 }
 
 /** Everything one parse of a file yields; the tree itself is freed right after. */
@@ -67,6 +87,8 @@ interface ParsedFile {
 export interface SyntaxFacts {
   symbols: SymbolFact[];
   edges: EdgeFact[];
+  effects: EffectFact[];
+  entryPoints: EntryPointFact[];
 }
 
 const RECEIVER_FIELDS = ["object", "operand", "value", "argument", "expression", "receiver", "scope", "path"];
@@ -127,6 +149,7 @@ export class SyntaxProject {
     files: readonly string[],
     private readonly absPath: (file: string) => string,
     private readonly grammars: Grammars,
+    private readonly catalog: Catalog,
   ) {
     this.fileSet = new Set(files);
     for (const f of files) {
@@ -192,10 +215,97 @@ export class SyntaxProject {
         add(fromId, t.id, call.isNew || t.kind === "class" ? "instantiates" : "calls", call.line, confidence, detail);
       }
     }
+    const { effects, entryPoints } = this.behavior(p, (fromId, toId, kind, line, detail) => add(fromId, toId, kind, line, IMPORTED_MATCH_CONFIDENCE, detail));
     return {
       symbols: sortBy(symbols, (s) => [s.range.startLine, s.range.startCol, s.id]),
       edges: sortBy([...edges.values()], (e) => [e.fromId, e.toId, e.kind, e.provenance.startLine]),
+      effects,
+      entryPoints,
     };
+  }
+
+  // ------------------------------------------------------------------ effects and entry points
+
+  /** Effects of calls and entry points of decorated definitions and registering calls, matched by the catalog. */
+  private behavior(
+    p: ParsedFile,
+    addEdge: (fromId: string, toId: string, kind: EdgeKind, line: number, detail: string) => void,
+  ): { effects: EffectFact[]; entryPoints: EntryPointFact[] } {
+    const file = p.file;
+    const mod = moduleId(file);
+    const bindings = this.bindings(p);
+    const modules = [...new Set(p.imports.map((i) => i.ext).filter((e): e is string => e !== null))].sort();
+    const effects = new Map<string, EffectFact>();
+    const entries = new Map<string, EntryPointFact>();
+    const idOf = (def: number) => (def < 0 ? mod : symbolId(file, p.defs[def]!.qualified));
+    const addEntry = (symbol: string, m: EntryMatch, line: number, edgeFrom: string | null, confidence: number) => {
+      const provenance = { source: "syntax" as const, file, startLine: line, endLine: line, confidence, detail: m.detail };
+      const key = `${symbol}|${m.kind}|${m.detail}`;
+      if (!entries.has(key)) entries.set(key, { symbolId: symbol, kind: m.kind, retryable: m.retryable, detail: m.detail, provenance });
+      const edgeKind = m.kind === "queue" ? "consumes-queue" : m.kind === "cron" || m.kind === "cli" ? null : "handles-route";
+      if (edgeFrom !== null && edgeKind !== null && edgeFrom !== symbol) addEdge(edgeFrom, symbol, edgeKind, line, m.detail);
+    };
+
+    for (const call of p.calls) {
+      const fromId = idOf(call.def);
+      const root = call.receiver?.split(/[.([]/)[0] ?? call.callee;
+      const receiverModule = bindings.get(root)?.ext ?? null;
+      const effect = matchEffect(this.catalog, { language: p.lang, callee: call.callee, receiver: call.receiver, receiverModule, modules, args: call.args });
+      if (effect) {
+        const gated = modules.length > 0 ? IMPORTED_MATCH_CONFIDENCE : SYNTAX_CONFIDENCE;
+        const key = [fromId, call.range.startLine, call.range.startCol, effect.kind, effect.target, effect.operation].join("|");
+        if (!effects.has(key)) {
+          effects.set(key, {
+            symbolId: fromId,
+            kind: effect.kind,
+            target: effect.target,
+            operation: effect.operation,
+            idempotent: effect.idempotent,
+            callSite: call.range,
+            provenance: {
+              source: "syntax",
+              file,
+              startLine: call.range.startLine,
+              endLine: call.range.endLine,
+              confidence: Math.min(effect.confidence, gated),
+              detail: `${call.receiver === null ? "" : `${call.receiver}.`}${call.callee}${receiverModule === null ? "" : ` (${receiverModule})`}`,
+            },
+          });
+        }
+      }
+      const name = call.receiver === null ? call.callee : `${call.receiver}.${call.callee}`;
+      for (const m of matchEntries(this.catalog, "call", { language: p.lang, name, args: call.args, modules, classDecorators: [], target: "", on: "call" })) {
+        const handlerArg = m.handler === undefined ? undefined : call.args.at(m.handler);
+        const handlers = handlerArg?.ref
+          ? this.resolveCall(p, { ...call, callee: handlerArg.ref.name, receiver: handlerArg.ref.receiver, isNew: false })
+              .map((t) => t.id)
+              .filter((id) => !id.startsWith("ext:"))
+          : [];
+        // an inline handler is not a symbol: the registering symbol stands for it
+        if (handlers.length === 0) addEntry(fromId, m, call.range.startLine, null, SYNTAX_CONFIDENCE);
+        for (const h of handlers) addEntry(h, m, call.range.startLine, fromId, IMPORTED_MATCH_CONFIDENCE);
+      }
+    }
+
+    for (const d of p.defs) {
+      if (d.decorators.length === 0) continue;
+      const owner = d.owner === null ? undefined : p.defs.find((o) => o.qualified === d.owner);
+      const id = symbolId(file, d.qualified);
+      for (const dec of d.decorators) {
+        const view: EntryView = { language: p.lang, name: dec.name, args: dec.args, modules, classDecorators: owner?.decorators ?? [], target: d.name, on: d.kind === "class" ? "class" : "function" };
+        for (const m of matchEntries(this.catalog, "decorator", view)) addEntry(id, m, d.range.startLine, mod, IMPORTED_MATCH_CONFIDENCE);
+      }
+    }
+    return {
+      effects: sortBy([...effects.values()], (e) => [e.symbolId, e.callSite.startLine, e.callSite.startCol, e.kind, e.target, e.operation]),
+      entryPoints: sortBy([...entries.values()], (e) => [e.symbolId, e.kind, e.detail]),
+    };
+  }
+
+  private bindings(p: ParsedFile): Map<string, Binding> {
+    const out = new Map<string, Binding>();
+    for (const imp of p.imports) for (const [local, b] of imp.bindings) out.set(local, b);
+    return out;
   }
 
   // ------------------------------------------------------------------ parsing
@@ -280,6 +390,7 @@ export class SyntaxProject {
         signature: collapse(head).replace(/[{:]$/, "").trim().slice(0, 200),
         bodyHash: "",
         owner,
+        decorators: this.decorators(raw.node),
       });
       stack.push({ raw, qualified, role: raw.role });
     }
@@ -308,6 +419,12 @@ export class SyntaxProject {
       d.bodyHash = sha256(tokens.join(" "));
     }
     return out;
+  }
+
+  /** Python decorators (on the enclosing decorated_definition) and Java annotations (in the modifiers). */
+  private decorators(node: Node): { name: string; args: Arg[] }[] {
+    const holders = node.parent?.type === "decorated_definition" ? [node.parent] : node.namedChildren.filter((c): c is Node => c !== null && c.type === "modifiers");
+    return holders.flatMap((h) => h.namedChildren.map((c) => (c ? decoratorOf(c) : null)).filter((d): d is { name: string; args: Arg[] } => d !== null));
   }
 
   private calls(lang: SyntaxLanguage, spec: LanguageSpec, root: Node, defs: readonly Def[]): Call[] {
@@ -352,6 +469,8 @@ export class SyntaxProject {
         receiver: receiver ? collapse(receiver.text) : null,
         isNew: m.captures.some((c) => c.name === "new"),
         def,
+        range: rangeOf(call),
+        args: argsOf(call.childForFieldName("arguments")),
       });
     }
     return sortBy(out, (c) => [c.line, c.startCol, c.callee]);
@@ -701,8 +820,7 @@ export class SyntaxProject {
   private resolveCall(p: ParsedFile, call: Call): { id: string; kind: SymbolKind }[] {
     const spec = SPECS[p.lang];
     const self = [p.file];
-    const bindings = new Map<string, Binding>();
-    for (const imp of p.imports) for (const [local, b] of imp.bindings) bindings.set(local, b);
+    const bindings = this.bindings(p);
     const imported = [...new Set(p.imports.filter((i) => i.star || i.bindings.length === 0).flatMap((i) => i.files))].sort();
     const siblings = this.packageSiblings(p);
     const enclosing = call.def >= 0 ? p.defs[call.def]! : null;

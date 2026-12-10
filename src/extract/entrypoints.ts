@@ -2,14 +2,15 @@ import ts from "typescript";
 import { moduleId, type EdgeFact, type EntryPointFact, type EntryPointKind } from "../model.ts";
 import { sortBy } from "../sort.ts";
 import type { CallExtractor, CallSite, FileCalls } from "./calls.ts";
-import { staticText } from "./catalog.ts";
+import { matchEntries, type Catalog, type EntryMatch } from "../lang/catalog.ts";
+import { languageOf, type Language } from "../lang/registry.ts";
+import { staticText, tsArg } from "./catalog.ts";
+import { routeEntry } from "./routes.ts";
 import type { Project } from "./program.ts";
 import { lineOf, type SymbolTable } from "./symbols.ts";
 
 const ROUTE_PACKAGES = new Set(["express", "express-serve-static-core", "fastify", "hono", "koa-router", "@koa/router"]);
 const ROUTE_METHODS = new Set(["get", "post", "put", "patch", "delete", "all", "head", "options"]);
-const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE", "ALL"]);
-const WEBHOOK_PATH = /webhook|callback|hook/i;
 const NEXT_ROUTE_FILE = /(^|\/)app\/(.*\/)?route\.(ts|tsx|js|mjs)$/;
 const NEXT_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
@@ -17,11 +18,6 @@ interface EntryPointFacts {
   entryPoints: EntryPointFact[];
   /** handles-route and consumes-queue edges from the registering symbol to the handler. */
   edges: EdgeFact[];
-}
-
-function isRetryable(kind: EntryPointKind, method: string | undefined, path: string): boolean {
-  if (kind === "queue") return true;
-  return method !== undefined && UNSAFE_METHODS.has(method) && WEBHOOK_PATH.test(path);
 }
 
 function property(obj: ts.Expression | undefined, name: string): ts.Expression | undefined {
@@ -45,6 +41,7 @@ class EntryPointCollector {
   readonly edges = new Map<string, EdgeFact>();
   private readonly sf: ts.SourceFile;
   private readonly checker: ts.TypeChecker;
+  private readonly language: Language;
 
   constructor(
     project: Project,
@@ -52,9 +49,11 @@ class EntryPointCollector {
     private readonly calls: FileCalls,
     private readonly extractor: CallExtractor,
     private readonly symbols: SymbolTable,
+    private readonly catalog: Catalog,
   ) {
     this.sf = project.sourceFile(file);
     this.checker = project.checker(file);
+    this.language = languageOf(file)!;
   }
 
   private text(expr: ts.Expression | undefined): string {
@@ -93,12 +92,43 @@ class EntryPointCollector {
   }
 
   private route(site: CallSite, method: string, path: string, handlers: readonly ts.Expression[]): void {
-    const upper = method.toUpperCase();
-    const kind: EntryPointKind = WEBHOOK_PATH.test(path) ? "webhook" : "http";
+    const r = routeEntry(method, path);
     for (const h of handlers) {
       const id = this.handlerId(h);
-      if (id) this.add(site.fromId, id, kind, isRetryable(kind, upper, path), `${upper} ${path}`, "handles-route", site.node);
+      if (id) this.add(site.fromId, id, r.kind, r.retryable, r.detail, "handles-route", site.node);
     }
+  }
+
+  private matched(registrar: string, handler: string, m: EntryMatch, at: ts.Node): void {
+    const edgeKind = m.kind === "queue" ? "consumes-queue" : m.kind === "http" || m.kind === "webhook" ? "handles-route" : undefined;
+    this.add(registrar, handler, m.kind, m.retryable, m.detail, handler === registrar ? undefined : edgeKind, at, handler === registrar ? 0.7 : 1);
+  }
+
+  /** Decorated class methods: NestJS controllers and message handlers, and custom decorator rules. */
+  decorated(): void {
+    const decoratorsOf = (node: ts.Node) =>
+      (ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []) : []).map((d) => {
+        const call = ts.isCallExpression(d.expression) ? d.expression : undefined;
+        const callee = call ? call.expression : d.expression;
+        const pkg = this.extractor.externalOf(callee, this.checker)?.pkg;
+        return { node: d, name: callee.getText(), args: (call?.arguments ?? []).map((a) => tsArg(a, this.checker)), modules: pkg ? [pkg] : [] };
+      });
+    const visit = (node: ts.Node): void => {
+      if (ts.isClassLike(node)) {
+        const classDecorators = decoratorsOf(node);
+        for (const member of node.members) {
+          if (!ts.isMethodDeclaration(member) || !member.name || !ts.isIdentifier(member.name)) continue;
+          const id = this.symbols.forFile(this.file).atDeclaration(member.getStart(this.sf));
+          if (!id) continue;
+          for (const d of decoratorsOf(member)) {
+            const view = { language: this.language, name: d.name, args: d.args, modules: d.modules, classDecorators, target: member.name.text, on: "function" as const };
+            for (const m of matchEntries(this.catalog, "decorator", view)) this.matched(moduleId(this.file), id, m, d.node);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(this.sf);
   }
 
   private queue(site: CallSite, detail: string, handler: ts.Expression | undefined): void {
@@ -118,12 +148,31 @@ class EntryPointCollector {
     return "?";
   }
 
+  /** Custom call entry points from .skim-rules.yaml through the shared matcher. */
+  private customCall(site: CallSite, pkg: string): void {
+    const args = site.node.arguments ?? [];
+    const view = {
+      language: this.language,
+      name: site.node.expression.getText().replace(/\s+/g, ""),
+      args: args.map((a) => tsArg(a, this.checker)),
+      modules: [pkg],
+      classDecorators: [],
+      target: "",
+      on: "call" as const,
+    };
+    for (const m of matchEntries(this.catalog, "call", view)) {
+      const h = m.handler === undefined ? undefined : args.at(m.handler);
+      this.matched(site.fromId, (h && this.handlerId(h)) ?? site.fromId, m, site.node);
+    }
+  }
+
   visitCall(site: CallSite): void {
     const args = site.node.arguments ?? [];
     for (const target of site.targets) {
       const ext = target.external;
       if (!ext) continue;
       const { pkg, member } = ext;
+      this.customCall(site, pkg);
       if (ROUTE_PACKAGES.has(pkg) && ROUTE_METHODS.has(member) && ts.isCallExpression(site.node)) {
         const path = staticText(args[0], this.checker);
         if (path !== undefined) this.route(site, member, path, args.slice(1));
@@ -172,16 +221,10 @@ class EntryPointCollector {
     const path = `/${segments.join("/")}`;
     for (const s of this.symbols.forFile(this.file).symbols) {
       if (!s.exported || !NEXT_METHODS.has(s.name) || s.id !== `${this.file}#${s.name}`) continue;
-      const kind: EntryPointKind = WEBHOOK_PATH.test(path) ? "webhook" : "http";
+      const r = routeEntry(s.name, path);
       const line = s.range.startLine;
-      const provenance = { source: "ast" as const, file: this.file, startLine: line, endLine: line, confidence: 1, detail: `${s.name} ${path}` };
-      this.entryPoints.set(`${s.id}|${kind}|${provenance.detail}`, {
-        symbolId: s.id,
-        kind,
-        retryable: isRetryable(kind, s.name, path),
-        detail: provenance.detail,
-        provenance,
-      });
+      const provenance = { source: "ast" as const, file: this.file, startLine: line, endLine: line, confidence: 1, detail: r.detail };
+      this.entryPoints.set(`${s.id}|${r.kind}|${r.detail}`, { symbolId: s.id, kind: r.kind, retryable: r.retryable, detail: r.detail, provenance });
       this.edges.set(`route|${s.id}`, { fromId: moduleId(this.file), toId: s.id, kind: "handles-route", provenance });
     }
   }
@@ -193,10 +236,12 @@ export function extractEntryPoints(
   calls: FileCalls,
   extractor: CallExtractor,
   symbols: SymbolTable,
+  catalog: Catalog,
 ): EntryPointFacts {
-  const c = new EntryPointCollector(project, file, calls, extractor, symbols);
+  const c = new EntryPointCollector(project, file, calls, extractor, symbols, catalog);
   for (const site of calls.calls) c.visitCall(site);
   c.nextRoutes();
+  c.decorated();
   return {
     entryPoints: sortBy([...c.entryPoints.values()], (e) => [e.symbolId, e.kind, e.detail]),
     edges: sortBy([...c.edges.values()], (e) => [e.fromId, e.toId, e.kind, e.provenance.startLine]),

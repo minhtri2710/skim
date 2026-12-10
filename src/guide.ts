@@ -4,6 +4,13 @@ side effects, entry points). Depth per language:
   TS/JS: types (TypeScript compiler): exact call resolution, statement slices and flow maps.
   Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash: syntax (tree-sitter): symbols, imports and calls
   resolved by name (confidence 0.6, 0.4 when several candidates match); no statement slices or flow maps.
+  Side effects and entry points: Python (requests/httpx, DB-API SQL, SQLAlchemy, Django ORM, boto3,
+  kafka, celery; Flask/FastAPI routes, Django urls, celery tasks), Go (net/http, database/sql, sarama/
+  kafka-go; http.HandleFunc, gin/echo/chi), Java (Spring JdbcTemplate/RestTemplate/WebClient/
+  KafkaTemplate; @*Mapping, @KafkaListener, @RabbitListener), TS/JS incl. NestJS controllers and
+  @MessagePattern/@EventPattern. Add your own in .skim-rules.yaml:
+    effects: [{language, module, member, kind, operation, idempotent}]
+    entryPoints: [{language, pattern: decorator|call, name, kind, retryable}]
   Other recognized languages: recorded with language and hash only.
 
 Targets (one syntax everywhere, paste them back verbatim):

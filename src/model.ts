@@ -81,15 +81,8 @@ export interface EdgeFact {
   provenance: Provenance;
 }
 
-export type EffectKind =
-  | "http-out"
-  | "db-read"
-  | "db-write"
-  | "queue-publish"
-  | "queue-consume"
-  | "fs-write"
-  | "fs-read"
-  | "process";
+export const EFFECT_KINDS = ["http-out", "db-read", "db-write", "queue-publish", "queue-consume", "fs-write", "fs-read", "process"] as const;
+export type EffectKind = (typeof EFFECT_KINDS)[number];
 
 export interface EffectFact {
   symbolId: string;
@@ -102,7 +95,8 @@ export interface EffectFact {
   provenance: Provenance;
 }
 
-export type EntryPointKind = "http" | "webhook" | "queue" | "cron" | "cli";
+export const ENTRY_POINT_KINDS = ["http", "webhook", "queue", "cron", "cli"] as const;
+export type EntryPointKind = (typeof ENTRY_POINT_KINDS)[number];
 
 export interface EntryPointFact {
   symbolId: string;

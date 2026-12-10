@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { AMBIGUOUS_CONFIDENCE, SYNTAX_CONFIDENCE } from "../src/lang/syntax.ts";
 import type { EdgeFact } from "../src/model.ts";
+import { runChecks } from "../src/rules/check.ts";
 import { openDatabase } from "../src/store/db.ts";
+import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { indexAt } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "poly");
@@ -129,5 +131,73 @@ describe("tree-sitter languages", () => {
     const fresh = openDatabase(":memory:");
     await indexAt(root, fresh);
     expect(JSON.stringify(a.dump())).toBe(JSON.stringify(fresh.dump()));
+  });
+});
+
+describe("effects and entry points of python, go and java", () => {
+  const effects = store.listEffects().map((e) => [e.symbolId, e.kind, e.operation, e.idempotent, e.target, e.provenance.source]);
+  const entries = store.listEntryPoints().map((e) => [e.symbolId, e.kind, e.retryable, e.detail]);
+  const findings = runChecks(loadWorkspace(FIXTURE), store).filter((f) => f.ruleId === "idempotency");
+  const findingAt = (file: string) => findings.filter((f) => f.location.file === file).map((f) => f.location.startLine);
+
+  test("sinks are classified from imports, receivers and SQL literals", () => {
+    expect(effects).toEqual([
+      ["go/hooks/hooks.go#handlePayment", "db-write", "insert", false, "payments", "syntax"],
+      ["go/hooks/hooks.go#handlePayment", "http-out", "get", true, "https://ledger.example.com/sync", "syntax"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.create", "db-write", "upsert", true, "orders", "syntax"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.onPayment", "db-write", "insert", false, "ledger", "syntax"],
+      ["py/app/db.py#Repo.save", "db-write", "insert", false, "orders", "syntax"],
+      ["py/hooks/stripe.py#list_payments", "db-read", "select", true, "payments", "syntax"],
+      ["py/hooks/stripe.py#record_payment", "db-write", "insert", false, "payments", "syntax"],
+      ["py/hooks/tasks.py#notify", "http-out", "post", false, "https://hooks.example.com/notify", "syntax"],
+      ["py/hooks/views.py#refund_webhook", "db-write", "upsert", true, "Payment", "syntax"],
+    ]);
+  });
+
+  test("FastAPI, Django urls, celery, net/http and Spring entry points", () => {
+    expect(entries).toEqual([
+      ["go/hooks/hooks.go#handlePayment", "webhook", true, "POST /webhooks/payment"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.create", "http", false, "POST /api/orders"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.onPayment", "queue", true, "kafka:payments.captured"],
+      ["py/hooks/stripe.py#list_payments", "http", false, "GET /payments"],
+      ["py/hooks/stripe.py#stripe_webhook", "webhook", true, "POST /webhooks/stripe"],
+      ["py/hooks/tasks.py#notify", "queue", true, "celery:notify"],
+      ["py/hooks/views.py#refund_webhook", "webhook", true, "ALL /webhooks/refund"],
+    ]);
+    expect(edge("go/hooks/hooks.go#Register", "go/hooks/hooks.go#handlePayment", "handles-route")).toBeDefined();
+  });
+
+  test("idempotency: unguarded inserts behind retryable entry points are found, upserts are not", () => {
+    expect(findingAt("py/hooks/stripe.py")).toEqual([21]);
+    expect(findingAt("go/hooks/hooks.go")).toEqual([15]);
+    expect(findingAt("java/src/main/java/com/shop/PaymentController.java")).toEqual([20]);
+    expect(findingAt("py/hooks/views.py")).toEqual([]);
+  });
+
+  test("custom effects and entry points from .skim-rules.yaml go through the same matcher", async () => {
+    const root = copy();
+    writeFileSync(
+      join(root, ".skim-rules.yaml"),
+      [
+        "effects:",
+        "  - { language: python, module: '^stripe$', member: '^create$', kind: http-out, operation: charge }",
+        "entryPoints:",
+        "  - { language: python, pattern: decorator, name: '^consumer\\.handler$', kind: queue, retryable: true }",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(root, "py/hooks/billing.py"),
+      "import stripe\nfrom bus import consumer\n\n\n@consumer.handler('invoices')\ndef on_invoice(msg):\n    stripe.Charge.create(amount=msg['amount'])\n",
+    );
+    const s = openDatabase(":memory:");
+    await indexAt(root, s);
+    expect(s.listEffects().filter((e) => e.symbolId === "py/hooks/billing.py#on_invoice").map((e) => [e.kind, e.operation, e.idempotent])).toEqual([
+      ["http-out", "charge", false],
+    ]);
+    expect(s.listEntryPoints().filter((e) => e.symbolId === "py/hooks/billing.py#on_invoice").map((e) => [e.kind, e.retryable, e.detail])).toEqual([
+      ["queue", true, "consumer.handler invoices"],
+    ]);
+    const finding = runChecks(loadWorkspace(root), s).find((f) => f.location.file === "py/hooks/billing.py");
+    expect(finding?.location.startLine).toBe(7);
   });
 });

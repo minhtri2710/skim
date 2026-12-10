@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { DECORATOR_LANGUAGES, LANGUAGES } from "../lang/registry.ts";
+import { EFFECT_KINDS, ENTRY_POINT_KINDS } from "../model.ts";
 
 export const RULES_FILE = ".skim-rules.yaml";
 
@@ -28,6 +30,33 @@ const forbidden = z
       .refine((t) => (t.path === undefined) !== (t.package === undefined), "set exactly one of to.path or to.package"),
   })
   .strict();
+
+/** A call classified as a side effect: member is the called name, module the package it resolves to through imports. */
+const effectRule = z
+  .object({
+    language: z.enum(LANGUAGES),
+    module: regex,
+    member: regex,
+    kind: z.enum(EFFECT_KINDS),
+    operation: z.string().min(1),
+    idempotent: z.boolean().default(false),
+  })
+  .strict();
+
+/** A decorator/annotation on a function, or a registering call, that makes the function an entry point. */
+const entryPointRule = z
+  .object({
+    language: z.enum(LANGUAGES),
+    pattern: z.enum(["decorator", "call"]),
+    name: regex,
+    kind: z.enum(ENTRY_POINT_KINDS),
+    retryable: z.boolean().default(false),
+  })
+  .strict()
+  .refine((r) => r.pattern === "call" || DECORATOR_LANGUAGES.includes(r.language), {
+    message: `decorator entry points are read for ${DECORATOR_LANGUAGES.join(", ")} only`,
+    path: ["language"],
+  });
 
 const probability = z.number().min(0).max(1);
 
@@ -88,6 +117,9 @@ const RulesConfigSchema = z
       .strict()
       .default({ enabled: true, severity: "error", extraGuards: [] }),
     decision: decision.prefault({}),
+    /** Extra side-effect and entry-point patterns, applied before the built-in catalog by the same matcher. */
+    effects: z.array(effectRule).default([]),
+    entryPoints: z.array(entryPointRule).default([]),
   })
   .strict();
 
