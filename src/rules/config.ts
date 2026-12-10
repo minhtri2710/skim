@@ -194,6 +194,13 @@ const RulesConfigSchema = z
     /** Source-to-sink rules on top of the built-in catalog; a built-in id adds sources, sinks and sanitizers to that rule. */
     taint: z.array(taintRule).default([]),
     taintEnabled: z.boolean().default(true),
+    /** Secret scanner over every discovered text file; allow: regexes over secret values to ignore (documented test keys). */
+    secrets: z
+      .object({ enabled: z.boolean().default(true), severity: severity.default("error"), allow: z.array(regex).default([]) })
+      .strict()
+      .prefault({}),
+    /** Dockerfile, docker-compose, Kubernetes and Terraform checks. */
+    iac: z.object({ enabled: z.boolean().default(true) }).strict().prefault({}),
     entryPoints: z.array(entryPointRule).default([]),
   })
   .strict();

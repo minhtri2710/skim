@@ -66,7 +66,10 @@ Which tool for which question (CLI command / MCP tool):
       orphans, allowed and reachable (transitive) rules apply when configured;
       taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
       HTML or deserializers (TS/JS across calls; Python, Go, Java within one function, confidence
-      0.5); add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false
+      0.5); add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false;
+      secrets:<kind> (provider keys, private keys, JWTs, high-entropy password literals, committed
+      .env; values redacted; secrets.allow for test values) and iac:<check> for Dockerfile,
+      docker-compose, Kubernetes and Terraform (heuristic)
   Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
       System One decision model (Jev /v1/systemone API) for P(real) of each finding
 

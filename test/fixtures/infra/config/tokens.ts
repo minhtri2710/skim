@@ -1,0 +1,9 @@
+export const github = "ghp_EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0EXAM";
+export const gitlab = "glpat-EXAMPLEEXAMPLE000000";
+export const slack = "xoxb-000000000000-EXAMPLEEXAMPLE";
+export const stripe = "sk_test_EXAMPLE0EXAMPLE0EXAMPLE00";
+export const openai = "sk-proj-EXAMPLE0EXAMPLE0EXAMPLE0T3BlbkFJEXAMPLE0EXAMPLE0EXAMPLE0";
+export const google = "AIzaEXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0EXA";
+// jwt.io documentation example token
+export const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+export const notAKey = "AKIA-not-a-key";

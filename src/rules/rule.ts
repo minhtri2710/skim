@@ -47,6 +47,14 @@ export const RULES = {
     description:
       "Request data (body, query, params, headers, cookies) flows without a sanitizer into a sink such as a raw SQL string, a shell command, eval, a file path, a redirect, an outbound URL, HTML or a deserializer.",
   },
+  secrets: {
+    title: "Hard-coded secret",
+    description: "A credential (provider key, private key, token or password literal) is stored in the repository, where every clone and CI log can read it.",
+  },
+  iac: {
+    title: "Insecure infrastructure configuration",
+    description: "A Dockerfile, docker-compose, Kubernetes or Terraform setting weakens isolation, reproducibility or data protection.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

@@ -8,6 +8,7 @@ import { AST, symbolEvidence } from "./nav/context.ts";
 import { effectText } from "./nav/outline.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
 import { analyzeChange, baseFindings, diffFindings } from "./review/change.ts";
+import { TERRAFORM_CAVEAT } from "./scan/iac.ts";
 import { runChecks } from "./rules/check.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
@@ -456,6 +457,8 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
     lines.push(`id: ${f.id}`);
     if (e.entryPoint) next.push({ tool: "slice", args: { target: e.entryPoint.target, mode: "forward", effects: true } });
     else if (e.members) next.push({ tool: "outline", args: { file: e.members[0]! } });
+    // reading a secret's line would print the value the finding redacts
+    else if (f.ruleId.startsWith("secrets:")) {}
     else next.push({ tool: "context", args: { target: lineTarget(f.location.file, f.location.startLine) } });
     return { title: `${f.severity} ${f.ruleId} ${lineTarget(f.location.file, f.location.startLine)}`, lines };
   });
@@ -465,6 +468,8 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
   if (decision.enabled) caveats.push("verdicts are probabilities from a decision model over static evidence");
   else if (opts.hideRejected) caveats.push("hide-rejected has no effect: the decision model is off (decision.enabled in .skim-rules.yaml)");
   if (hidden > 0) caveats.push(`${hidden} finding(s) hidden as rejected by the decision model`);
+  if (shown.some((f) => f.ruleId.startsWith("iac:tf-"))) caveats.push(TERRAFORM_CAVEAT);
+  if (shown.some((f) => f.ruleId.startsWith("secrets:"))) caveats.push("secret values are redacted to their first 4 characters and length");
   if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
   return {
     title: `check: ${shown.length} ${since === undefined ? "" : "new "}findings (${counts.join(", ")})${opts.rule ? ` for rule ${opts.rule}` : ""}`,

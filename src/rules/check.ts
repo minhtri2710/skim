@@ -7,6 +7,7 @@ import { allowedFindings, cycleFindings, forbiddenFindings, layerFindings, orpha
 import { idempotencyFindings } from "./idempotency.ts";
 import { packageFindings } from "./packages.ts";
 import { taintFindings } from "./taint.ts";
+import { scanFindings } from "../scan/run.ts";
 
 /** Evaluates every rule on the current index and replaces the stored findings in one transaction. */
 export async function runChecks(ws: Workspace, store: Store): Promise<FindingFact[]> {
@@ -24,6 +25,7 @@ export async function runChecks(ws: Workspace, store: Store): Promise<FindingFac
     ...packageFindings(store, ws, config),
     ...idempotencyFindings(graph, source, config),
     ...taint,
+    ...scanFindings(ws),
   ];
   store.transaction(() => {
     store.deleteAllFindings();

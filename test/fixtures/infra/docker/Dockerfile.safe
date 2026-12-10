@@ -1,0 +1,8 @@
+FROM node:20.11-alpine AS build
+RUN npm ci
+FROM build
+ENV NODE_ENV=production
+COPY --from=build /app /app
+RUN curl -fsSL -o setup.sh https://example.com/setup.sh && sha256sum -c setup.sha256
+USER node
+CMD ["node", "server.js"]
