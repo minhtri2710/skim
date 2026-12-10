@@ -56,6 +56,37 @@ function parseTsconfig(path: string): ts.ParsedCommandLine {
 }
 
 /**
+ * Options that change a parsed and bound SourceFile: the compiler's own list, which its DocumentRegistry keys on
+ * (internal API of the pinned typescript version; checked at load so an upgrade that drops it fails loudly).
+ */
+const SOURCE_FILE_OPTIONS: readonly string[] = (() => {
+  const list = (ts as unknown as { sourceFileAffectingCompilerOptions?: { name: string }[] }).sourceFileAffectingCompilerOptions;
+  if (!Array.isArray(list) || list.length === 0) throw new Error(`typescript ${ts.version} no longer exposes sourceFileAffectingCompilerOptions`);
+  return list.map((o) => o.name);
+})();
+
+/**
+ * A compiler host whose parsed source files are shared by every program of a project, like the language
+ * service's DocumentRegistry: a file reached from many tsconfigs (a monorepo's packages from each test or
+ * sample config) is read and parsed once instead of once per program. The key holds every option the parse
+ * depends on, so programs with different targets or module detection never share a file.
+ */
+function sharingHost(options: ts.CompilerOptions, cache: Map<string, ts.SourceFile>): ts.CompilerHost {
+  const host = ts.createCompilerHost(options, true);
+  const parse = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
+    const o = typeof languageVersionOrOptions === "object" ? languageVersionOrOptions : { languageVersion: languageVersionOrOptions };
+    const key = JSON.stringify([fileName, o.languageVersion, o.impliedNodeFormat ?? null, o.jsDocParsingMode ?? null, ...SOURCE_FILE_OPTIONS.map((k) => options[k] ?? null)]);
+    const cached = shouldCreate ? undefined : cache.get(key);
+    if (cached) return cached;
+    const sf = parse(fileName, languageVersionOrOptions, onError, shouldCreate);
+    if (sf) cache.set(key, sf);
+    return sf;
+  };
+  return host;
+}
+
+/**
  * The TypeScript side of one workspace project. Programs come from the discovered tsconfig.json files
  * (each source file belongs to the shallowest config that lists it), or from one inferred program over
  * the discovered TS/JS files when the project has no tsconfig.json. Only discovered files are project
@@ -104,12 +135,13 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
   const ambientFiles = sortBy([...ambient], (f) => [f]);
 
   const programs = new Map<ts.ParsedCommandLine, ts.Program>();
+  const sourceFiles = new Map<string, ts.SourceFile>();
   const programOf = (file: string): ts.Program => {
     const parsed = owner.get(file);
     if (!parsed) throw new Error(`not a project file: ${file}`);
     let program = programs.get(parsed);
     if (!program) {
-      program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences });
+      program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host: sharingHost(parsed.options, sourceFiles) });
       programs.set(parsed, program);
     }
     return program;
