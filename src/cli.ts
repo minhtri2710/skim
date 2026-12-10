@@ -149,7 +149,7 @@ async function withSession(args: ParsedArgs, fn: (session: Session) => number | 
   const store = open(args.global.root);
   try {
     const session = new Session(args.global.root, store);
-    session.refresh();
+    await session.refresh();
     return await fn(session);
   } finally {
     store.close();
@@ -209,8 +209,8 @@ function runQuery(args: ParsedArgs, session: Session): number {
   }
 }
 
-function runBlast(args: ParsedArgs, session: Session): number {
-  const packet = blast(session, stringFlag(args, "base"), stringFlag(args, "head"));
+async function runBlast(args: ParsedArgs, session: Session): Promise<number> {
+  const packet = await blast(session, stringFlag(args, "base"), stringFlag(args, "head"));
   return emit(args, packet, EXIT_CODES[packet.data.classification]);
 }
 
@@ -233,13 +233,13 @@ async function runCheck(args: ParsedArgs, session: Session): Promise<number> {
   return emit(args, packet, code);
 }
 
-function runIndex(args: ParsedArgs): number {
+async function runIndex(args: ParsedArgs): Promise<number> {
   noArgs(args, 1);
   const path = args.positionals[0];
   const root = path === undefined ? args.global.root : resolve(args.global.root, path);
   const store = open(root);
   try {
-    return emit(args, indexPacket(new Session(root, store).refresh()));
+    return emit(args, indexPacket(await new Session(root, store).refresh()));
   } finally {
     store.close();
   }

@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
 import { loadProject, type Project } from "../extract/program.ts";
+import { isTypeScriptFamily, languageOf } from "../lang/registry.ts";
 import type { EffectFact, SymbolFact } from "../model.ts";
 import { discoverFiles, type Workspace } from "../workspace/workspace.ts";
 import { callsAt, conditionsOf, flowMap, intraSlice, scopeOf, type Condition, type FlowNode, type IntraSlice } from "./intra.ts";
 
-/** Source access for slices: snippets from the indexed files, and the compiler-backed intra analyses (loaded per project on first use). */
+/** Caveat for symbols whose language has no statement-level analysis. */
+export const SYNTAX_ONLY_CAVEAT = "statement slices and flow maps are TS/JS-only: this file is analyzed at syntax level (symbols, imports, calls by name)";
+
+/**
+ * Source access for slices: snippets from the indexed files, and the compiler-backed intra analyses (loaded per
+ * project on first use). The intra analyses exist for TS/JS only; for other languages they return nothing.
+ */
 export class SourceView {
   private readonly projects = new Map<string, Project>();
   private readonly texts = new Map<string, string[]>();
@@ -43,8 +50,14 @@ export class SourceView {
     return project;
   }
 
-  /** Statement-level backward slice of an effect's call site. */
-  effectSlice(symbol: SymbolFact, effect: EffectFact): IntraSlice {
+  /** True when the file has statement-level analyses (TS/JS). */
+  hasStatements(file: string): boolean {
+    return isTypeScriptFamily(languageOf(file));
+  }
+
+  /** Statement-level backward slice of an effect's call site; undefined outside TS/JS. */
+  effectSlice(symbol: SymbolFact, effect: EffectFact): IntraSlice | undefined {
+    if (!this.hasStatements(symbol.file)) return undefined;
     const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
@@ -55,6 +68,7 @@ export class SourceView {
 
   /** Statement-level backward slices of the outermost calls starting on a line inside the symbol. */
   lineSlices(symbol: SymbolFact, line: number): IntraSlice[] {
+    if (!this.hasStatements(symbol.file)) return [];
     const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
@@ -65,6 +79,7 @@ export class SourceView {
 
   /** Conditions deciding whether the first call on a line of the symbol runs; empty when no call starts there. */
   conditions(symbol: SymbolFact, line: number): Condition[] {
+    if (!this.hasStatements(symbol.file)) return [];
     const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
@@ -78,6 +93,7 @@ export class SourceView {
   }
 
   flow(symbol: SymbolFact): FlowNode[] {
+    if (!this.hasStatements(symbol.file)) return [];
     const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     return flowMap(sf, scopeOf(sf, symbol), project.checker(symbol.file));

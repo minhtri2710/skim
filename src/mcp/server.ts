@@ -41,7 +41,7 @@ function createServer(root: string): { server: McpServer; close: () => void } {
 
   const read = <A extends { budget?: number | undefined }>(build: (a: A) => Packet | Promise<Packet>) => async (args: A): Promise<CallToolResult> => {
     try {
-      session.refresh();
+      await session.refresh();
       return answer(await build(args), args.budget);
     } catch (err) {
       return failure(err);
@@ -59,7 +59,7 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     { title: "Index", description: "Incrementally re-index the project (only files whose Merkle hash changed) and return a summary.", inputSchema: {}, annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false } },
     async () => {
       try {
-        return answer(indexPacket(session.refresh()), undefined);
+        return answer(indexPacket(await session.refresh()), undefined);
       } catch (err) {
         return failure(err);
       }

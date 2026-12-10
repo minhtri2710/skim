@@ -149,7 +149,7 @@ function linkDependencies(ws: Workspace, repo: Repo, worktree: string): void {
  * with `git worktree add --detach` into a temporary directory that is always removed afterwards, loads the
  * workspace from the checkout, and builds the cache under a temporary name before renaming it into place.
  */
-export function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name: string): Store {
+export async function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name: string): Promise<Store> {
   const dir = join(ws.root, SKIM_DIR);
   const path = join(dir, `${name}-${sha}.db`);
   if (existsSync(path)) return openDatabase(path);
@@ -164,7 +164,7 @@ export function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name: stri
     linkDependencies(ws, repo, worktree);
     const store = openDatabase(partial);
     try {
-      indexWorkspace(loadWorkspace(join(worktree, relative(repo.top, ws.root))), store);
+      await indexWorkspace(loadWorkspace(join(worktree, relative(repo.top, ws.root))), store);
       store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
       store.db.run("PRAGMA journal_mode = DELETE");
     } finally {

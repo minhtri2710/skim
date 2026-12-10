@@ -1,6 +1,10 @@
 /** The agent usage guide: printed by `skim guide` and returned by the skim_guide MCP tool. */
-export const GUIDE = `skim answers questions about a TypeScript/JavaScript codebase from a local fact graph
-(symbols, calls, imports, side effects, entry points) built with the TypeScript compiler.
+export const GUIDE = `skim answers questions about a codebase from a local fact graph (symbols, calls, imports,
+side effects, entry points). Depth per language:
+  TS/JS: types (TypeScript compiler): exact call resolution, statement slices and flow maps.
+  Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash: syntax (tree-sitter): symbols, imports and calls
+  resolved by name (confidence 0.6, 0.4 when several candidates match); no statement slices or flow maps.
+  Other recognized languages: recorded with language and hash only.
 
 Targets (one syntax everywhere, paste them back verbatim):
   <relpath>:<qualifiedName>   src/db.ts:saveOrder, src/a.ts:Class.method, src/routes/orders.ts:callback@9
@@ -35,8 +39,9 @@ Which tool for which question (CLI command / MCP tool):
       System One decision model (Jev /v1/systemone API) for P(real) of each finding
 
 Reading the output:
-  confidence: high/medium/low from the provenance of the facts used (ast: syntax, type: compiler
-  resolution, rule: rule evaluation, decision: decision model verdict, git: diff). Interface calls resolved by
+  confidence: high/medium/low from the provenance of the facts used (ast: TS syntax, type: compiler
+  resolution, syntax: tree-sitter facts resolved by name, declaration: OpenAPI/config, scan: scanners,
+  rule: rule evaluation, decision: decision model verdict, git: diff). Interface calls resolved by
   dispatch to implementations are medium.
   caveat: limits of the evidence. All facts are static; dynamic dispatch, reflection and config-driven
   calls are not seen.

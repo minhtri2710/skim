@@ -63,7 +63,10 @@ function effectLabel(e: EffectFact): string {
 
 function entry(graph: CallGraph, source: SourceView, r: Reached, reason: string, withIntra: boolean): SliceEntry {
   const s = graph.symbol(r.id)!;
-  const effects = graph.effectsOf(r.id).map((e) => (withIntra ? { ...sliceEffect(e), intra: source.effectSlice(s, e) } : sliceEffect(e)));
+  const effects = graph.effectsOf(r.id).map((e) => {
+    const intra = withIntra ? source.effectSlice(s, e) : undefined;
+    return intra ? { ...sliceEffect(e), intra } : sliceEffect(e);
+  });
   const via = r.via
     ? {
         kind: r.via.edge.kind,

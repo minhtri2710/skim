@@ -11,7 +11,7 @@ import { CallGraph } from "./slice/graph.ts";
 import type { IntraSlice } from "./slice/intra.ts";
 import { neighborhood, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
 import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
-import { SourceView } from "./slice/source.ts";
+import { SourceView, SYNTAX_ONLY_CAVEAT } from "./slice/source.ts";
 import { displayTarget, lineTarget, normalizeFile, resolveTarget, TargetError } from "./slice/target.ts";
 import type { Store } from "./store/db.ts";
 import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
@@ -36,9 +36,9 @@ export class Session {
     return this.current;
   }
 
-  refresh(): IndexReport {
+  async refresh(): Promise<IndexReport> {
     this.current = loadWorkspace(this.root);
-    const report = indexWorkspace(this.current, this.store);
+    const report = await indexWorkspace(this.current, this.store);
     if (report.reextracted.length > 0 || report.removed.length > 0) {
       this.graphCache = undefined;
       this.sourceCache = undefined;
@@ -58,6 +58,12 @@ export class Session {
 }
 
 const AST: EvidenceSource = { source: "ast", confidence: 1 };
+/** Symbols of tree-sitter files are syntax facts: their names and ranges are exact, their resolution is not. */
+const SYNTAX: EvidenceSource = { source: "syntax", confidence: 1 };
+
+function symbolEvidence(session: Session, file: string): EvidenceSource {
+  return session.source.hasStatements(file) ? AST : SYNTAX;
+}
 
 function ev(p: Pick<Provenance, "source" | "confidence">): EvidenceSource {
   return { source: p.source, confidence: p.confidence };
@@ -145,7 +151,7 @@ export function outline(session: Session, fileText: string): Packet<OutlineData>
   return {
     title: `outline of ${file}`,
     sections: [{ title: `Symbols (${symbols.length})`, lines: lines.length > 0 ? lines : ["no symbols besides top-level statements"] }],
-    evidence: [AST],
+    evidence: [symbolEvidence(session, file)],
     caveats: [],
     next: firstFn ? [{ tool: "context", args: { target: firstFn.target } }] : [{ tool: "context", args: { target: `${file}:1` } }],
     data: { file, symbols },
@@ -170,7 +176,7 @@ export function context(session: Session, targetText: string): Packet<ContextDat
   const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
   const { graph, source, store } = session;
   const target = displayTarget(symbol.id);
-  const evidence: EvidenceSource[] = [AST];
+  const evidence: EvidenceSource[] = [symbolEvidence(session, symbol.file)];
   const callers = neighborhood(graph, symbol.id, "callers", 1);
   const callees = neighborhood(graph, symbol.id, "callees", 1);
   for (const n of [...graph.neighbors(symbol.id, "callers"), ...graph.neighbors(symbol.id, "callees")]) evidence.push(ev(n.edge.provenance));
@@ -243,7 +249,7 @@ export function context(session: Session, targetText: string): Packet<ContextDat
     title: `context of ${target}`,
     sections,
     evidence,
-    caveats: [STATIC_CAVEAT],
+    caveats: source.hasStatements(symbol.file) ? [STATIC_CAVEAT] : [STATIC_CAVEAT, SYNTAX_ONLY_CAVEAT],
     next,
     data: {
       target,
@@ -332,6 +338,7 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
   const { graph, source } = session;
   if (mode === "intra") {
     if (!lines) throw new TargetError("an intra slice needs a <relpath>:<line> target");
+    if (!source.hasStatements(symbol.file)) throw new TargetError(`no intra slice for ${symbol.file}: ${SYNTAX_ONLY_CAVEAT}`);
     const slices: IntraSlice[] = [];
     for (let l = lines.start; l <= lines.end; l++) slices.push(...source.lineSlices(symbol, l));
     if (slices.length === 0) throw new TargetError(`no call starts on ${lineTarget(symbol.file, lines.start, lines.end)}`);
@@ -361,6 +368,7 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
   }
   const caveats = [STATIC_CAVEAT];
   if (mode === "forward") caveats.push("branches without side effects are pruned");
+  if (effects && result.entries.some((e) => !source.hasStatements(e.file))) caveats.push(SYNTAX_ONLY_CAVEAT);
   if (result.entries.length === 1) caveats.push(mode === "forward" ? "no side effect is reachable from this symbol" : "no project caller found");
   return {
     title: `${mode} slice from ${result.start} (${result.entries.length} symbols)`,
@@ -374,14 +382,14 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
 
 // ---------------------------------------------------------------- blast
 
-export function blast(session: Session, baseRef: string | undefined, headRef: string | undefined): Packet<BlastReport> {
+export async function blast(session: Session, baseRef: string | undefined, headRef: string | undefined): Promise<Packet<BlastReport>> {
   const root = session.root;
   const repo = repoOf(root);
   const base = baseRef === undefined ? defaultBase(root) : revParse(root, baseRef);
   const head = headRef === undefined ? null : revParse(root, headRef);
   const ws = session.workspace;
-  const baseStore = indexAtCommit(ws, repo, base, "base");
-  const headStore = head === null ? session.store : indexAtCommit(ws, repo, head, "head");
+  const baseStore = await indexAtCommit(ws, repo, base, "base");
+  const headStore = head === null ? session.store : await indexAtCommit(ws, repo, head, "head");
   let report: BlastReport;
   try {
     report = blastRadius(baseStore, headStore, diff(repo, pathMap(ws, repo), base, head), base, head ?? "working tree");

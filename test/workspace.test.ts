@@ -43,11 +43,11 @@ function sh(cwd: string, args: string[]): void {
 }
 
 describe("workspace", () => {
-  test("two projects index into one store with paths prefixed by project name, and reindex re-extracts nothing", () => {
+  test("two projects index into one store with paths prefixed by project name, and reindex re-extracts nothing", async () => {
     const root = twoProjects();
     const store = openDatabase(":memory:");
-    const first = indexAt(root, store);
-    const single = indexAt(FIXTURE, openDatabase(":memory:"));
+    const first = await indexAt(root, store);
+    const single = await indexAt(FIXTURE, openDatabase(":memory:"));
     expect(first.reextracted).toEqual([...single.reextracted.map((f) => `alpha/${f}`), ...single.reextracted.map((f) => `beta/${f}`)]);
     expect(store.listProjects()).toEqual([
       { name: "alpha", path: "../alpha" },
@@ -58,20 +58,20 @@ describe("workspace", () => {
     expect(store.getSymbol("alpha/src/db.ts#saveOrder")?.file).toBe("alpha/src/db.ts");
     expect(store.listEdges().some((e) => e.fromId.startsWith("beta/") && e.toId.startsWith("alpha/"))).toBe(false);
 
-    const second = indexAt(root, store);
+    const second = await indexAt(root, store);
     expect(second.reextracted).toEqual([]);
     expect(second.removed).toEqual([]);
-    expect(isStale(loadWorkspace(root), store)).toBe(false);
+    expect(await isStale(loadWorkspace(root), store)).toBe(false);
     const fresh = openDatabase(":memory:");
-    indexAt(root, fresh);
+    await indexAt(root, fresh);
     expect(JSON.stringify(fresh.dump())).toBe(JSON.stringify(store.dump()));
   });
 
-  test("findings and reads use logical paths", () => {
+  test("findings and reads use logical paths", async () => {
     const root = twoProjects();
     const store = openDatabase(":memory:");
     const session = new Session(root, store);
-    session.refresh();
+    await session.refresh();
     const findings = runChecks(session.workspace, store).map((f) => `${f.ruleId} ${f.location.file}`);
     expect(findings).toContain("idempotency alpha/src/routes/webhooks.ts");
     expect(findings).toContain("idempotency beta/src/routes/webhooks.ts");
@@ -79,29 +79,29 @@ describe("workspace", () => {
     expect(outline(session, join(root, "..", "alpha", "src", "db.ts")).data.file).toBe("alpha/src/db.ts");
   });
 
-  test("removing a project from the workspace file drops its facts", () => {
+  test("removing a project from the workspace file drops its facts", async () => {
     const root = twoProjects();
     const store = openDatabase(":memory:");
-    indexAt(root, store);
+    await indexAt(root, store);
     writeFileSync(join(root, "skim.workspace.yaml"), "projects:\n  - { name: beta, path: beta }\n");
-    const report = indexAt(root, store);
+    const report = await indexAt(root, store);
     expect(report.removed.every((f) => f.startsWith("alpha/"))).toBe(true);
     expect(store.listProjects().map((p) => p.name)).toEqual(["beta"]);
     expect(store.listSymbols().some((s) => s.file.startsWith("alpha/"))).toBe(false);
   });
 
-  test("exclude regexes in .skim-rules.yaml apply to logical paths", () => {
+  test("exclude regexes in .skim-rules.yaml apply to logical paths", async () => {
     const root = twoProjects();
     writeFileSync(join(root, ".skim-rules.yaml"), 'exclude: ["^alpha/src/ui/", "^beta/"]\n');
     const store = openDatabase(":memory:");
-    indexAt(root, store);
+    await indexAt(root, store);
     const files = store.listFiles().map((f) => f.path);
     expect(files.some((f) => f.startsWith("beta/"))).toBe(false);
     expect(files).not.toContain("alpha/src/ui/view.ts");
     expect(files).toContain("alpha/src/db.ts");
   });
 
-  test("invalid workspace files fail with the offending field", () => {
+  test("invalid workspace files fail with the offending field", async () => {
     const root = tmp();
     writeFileSync(join(root, "skim.workspace.yaml"), "projects:\n  - { name: a, path: . }\n  - { name: a, path: . }\n");
     expect(() => loadWorkspace(root)).toThrow(/duplicate project name "a"/);
@@ -109,7 +109,7 @@ describe("workspace", () => {
     expect(() => loadWorkspace(root)).toThrow(/is not a directory/);
   });
 
-  test("inside git, discovery lists tracked and untracked files but not ignored ones", () => {
+  test("inside git, discovery lists tracked and untracked files but not ignored ones", async () => {
     const root = tmp();
     copyFixture(root);
     writeFileSync(join(root, ".gitignore"), "node_modules/\n.skim/\nsrc/generated.ts\n");
@@ -125,7 +125,7 @@ describe("workspace", () => {
     expect(files.some((f) => f.includes("node_modules/"))).toBe(false);
   });
 
-  test("outside git, the walk skips dependency and build directories", () => {
+  test("outside git, the walk skips dependency and build directories", async () => {
     const root = tmp();
     copyFixture(root);
     mkdirSync(join(root, "dist"));

@@ -1,5 +1,29 @@
 /** Languages skim records for indexed files. */
-export type Language = "typescript" | "javascript";
+export type Language =
+  | "typescript"
+  | "javascript"
+  | "python"
+  | "go"
+  | "java"
+  | "rust"
+  | "ruby"
+  | "php"
+  | "csharp"
+  | "cpp"
+  | "c"
+  | "bash"
+  | "css"
+  | "kotlin"
+  | "swift"
+  | "scala"
+  | "lua"
+  | "dart"
+  | "elixir"
+  | "perl"
+  | "sql";
+
+/** Languages analyzed with tree-sitter (provenance "syntax"); TS/JS use the compiler (provenance "type"). */
+export type SyntaxLanguage = "python" | "go" | "java" | "rust" | "ruby" | "php" | "csharp" | "cpp" | "c" | "bash";
 
 const BY_EXTENSION: Record<string, Language> = {
   ts: "typescript",
@@ -10,10 +34,58 @@ const BY_EXTENSION: Record<string, Language> = {
   jsx: "javascript",
   mjs: "javascript",
   cjs: "javascript",
+  py: "python",
+  pyi: "python",
+  go: "go",
+  java: "java",
+  rs: "rust",
+  rb: "ruby",
+  php: "php",
+  cs: "csharp",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  hxx: "cpp",
+  c: "c",
+  h: "c",
+  sh: "bash",
+  bash: "bash",
+  css: "css",
+  scss: "css",
+  kt: "kotlin",
+  kts: "kotlin",
+  swift: "swift",
+  scala: "scala",
+  lua: "lua",
+  dart: "dart",
+  ex: "elixir",
+  exs: "elixir",
+  pl: "perl",
+  pm: "perl",
+  sql: "sql",
 };
 
-/** Language of a path by its extension, or null when skim does not analyze it. */
+const SYNTAX: ReadonlySet<Language> = new Set<SyntaxLanguage>(["python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash"]);
+
+/** Language of a path by its extension, or null when skim does not record it. */
 export function languageOf(path: string): Language | null {
+  const slash = path.lastIndexOf("/");
   const dot = path.lastIndexOf(".");
-  return dot < 0 ? null : (BY_EXTENSION[path.slice(dot + 1)] ?? null);
+  return dot <= slash + 1 ? null : (BY_EXTENSION[path.slice(dot + 1).toLowerCase()] ?? null);
+}
+
+/** True for the languages the TypeScript compiler analyzes. */
+export function isTypeScriptFamily(lang: Language | null): boolean {
+  return lang === "typescript" || lang === "javascript";
+}
+
+export function isSyntaxLanguage(lang: Language | null): lang is SyntaxLanguage {
+  return lang !== null && SYNTAX.has(lang);
+}
+
+/** How deep skim analyzes a language: types (compiler), syntax (tree-sitter), or none (recorded with language and hash only). */
+export function depthOf(lang: Language): "types" | "syntax" | "none" {
+  return isTypeScriptFamily(lang) ? "types" : isSyntaxLanguage(lang) ? "syntax" : "none";
 }

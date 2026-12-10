@@ -7,7 +7,9 @@ import { extractEntryPoints } from "../extract/entrypoints.ts";
 import { ModuleResolver } from "../extract/modules.ts";
 import { loadProject, type Project } from "../extract/program.ts";
 import { SymbolTable } from "../extract/symbols.ts";
-import { languageOf } from "../lang/registry.ts";
+import { isSyntaxLanguage, isTypeScriptFamily, languageOf, type Language, type SyntaxLanguage } from "../lang/registry.ts";
+import { SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
+import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
 import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type SymbolFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
 import { SCHEMA_VERSION } from "../store/schema.ts";
@@ -37,11 +39,15 @@ interface FileFacts {
   entryPoints: readonly EntryPointFact[];
 }
 
-/** Index plan of one workspace project; each project has its own Merkle state. */
+/** Index plan of one workspace project; each project has its own Merkle state over every recorded file. */
 interface ProjectPlan {
   workspaceProject: WorkspaceProject;
   project: Project;
+  syntax: SyntaxProject;
   resolver: ModuleResolver;
+  /** Every recorded file (any known language) as sorted logical paths. */
+  files: string[];
+  languages: Map<string, Language>;
   merkle: Map<string, string>;
   contentHashes: Map<string, string>;
   changed: string[];
@@ -58,37 +64,57 @@ interface Plan {
  * extractor versions, the compiler version, tsconfigs and ambient declarations, and lockfiles
  * (which pin the typings of external packages).
  */
-function globalSalt(project: Project): string {
+function globalSalt(project: Project, all: readonly string[]): string {
   const lockfiles = LOCKFILES.filter((f) => existsSync(join(project.root, f))).map((f) => project.prefix + f);
-  const inputs = [...project.ambientFiles, ...lockfiles].sort();
-  return sha256(JSON.stringify([SCHEMA_VERSION, EXTRACTOR_VERSION, ts.version, inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))])]));
+  const inputs = [...new Set([...project.ambientFiles, ...lockfiles, ...syntaxSaltInputs(all)])].sort();
+  return sha256(
+    JSON.stringify([SCHEMA_VERSION, EXTRACTOR_VERSION, ts.version, GRAMMAR_VERSION, inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))])]),
+  );
 }
 
-function planProject(ws: Workspace, wp: WorkspaceProject, stored: ReadonlyMap<string, string>): ProjectPlan {
-  const project = loadProject(wp, discoverFiles(ws, wp));
+async function planProject(ws: Workspace, wp: WorkspaceProject, stored: ReadonlyMap<string, string>): Promise<ProjectPlan> {
+  const discovered = discoverFiles(ws, wp);
+  const project = loadProject(wp, discovered);
+  const all = discovered.map((f) => wp.prefix + f);
+  const languages = new Map<string, Language>();
+  for (const f of all) {
+    const lang = languageOf(f);
+    // TS/JS files outside the programs (e.g. not in any tsconfig) are not analyzed, like before.
+    if (lang !== null && (!isTypeScriptFamily(lang) || project.isProjectFile(f))) languages.set(f, lang);
+  }
+  const files = [...languages.keys()].sort();
+  const syntaxLangs = new Set<SyntaxLanguage>();
+  for (const lang of languages.values()) if (isSyntaxLanguage(lang)) syntaxLangs.add(lang);
+  const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs));
   const resolver = new ModuleResolver(project);
   const contentHashes = new Map<string, string>();
   const imports = new Map<string, readonly string[]>();
-  for (const file of project.files) {
+  for (const file of files) {
     const text = readFileSync(project.absPath(file), "utf8");
     contentHashes.set(file, sha256(text));
-    imports.set(file, resolver.importedFiles(file, text));
+    const lang = languages.get(file)!;
+    if (isTypeScriptFamily(lang)) imports.set(file, resolver.importedFiles(file, text));
+    else if (isSyntaxLanguage(lang)) imports.set(file, syntax.dependencies(file));
   }
-  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project) });
+  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all) });
   return {
     workspaceProject: wp,
     project,
+    syntax,
     resolver,
+    files,
+    languages,
     merkle,
     contentHashes,
-    changed: project.files.filter((f) => stored.get(f) !== merkle.get(f)),
+    changed: files.filter((f) => stored.get(f) !== merkle.get(f)),
   };
 }
 
-function plan(ws: Workspace, store: Store): Plan {
+async function plan(ws: Workspace, store: Store): Promise<Plan> {
   const stored = new Map(store.listFiles().map((f) => [f.path, f.merkleHash]));
-  const projects = ws.projects.map((p) => planProject(ws, p, stored));
-  const current = new Set(projects.flatMap((p) => p.project.files));
+  const projects: ProjectPlan[] = [];
+  for (const p of ws.projects) projects.push(await planProject(ws, p, stored));
+  const current = new Set(projects.flatMap((p) => p.files));
   return {
     projects,
     changed: projects.flatMap((p) => p.changed).sort(),
@@ -97,8 +123,8 @@ function plan(ws: Workspace, store: Store): Plan {
 }
 
 /** True when the stored index does not match the workspace on disk. */
-export function isStale(ws: Workspace, store: Store): boolean {
-  const p = plan(ws, store);
+export async function isStale(ws: Workspace, store: Store): Promise<boolean> {
+  const p = await plan(ws, store);
   return p.changed.length > 0 || p.removed.length > 0 || !sameProjects(ws, store);
 }
 
@@ -111,6 +137,16 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
   const calls = new CallExtractor(p.project, symbols);
   const out = new Map<string, FileFacts>();
   for (const file of p.changed) {
+    const lang = p.languages.get(file)!;
+    if (isSyntaxLanguage(lang)) {
+      const f = p.syntax.facts(file);
+      out.set(file, { symbols: f.symbols, edges: f.edges, effects: [], entryPoints: [] });
+      continue;
+    }
+    if (!isTypeScriptFamily(lang)) {
+      out.set(file, { symbols: [], edges: [], effects: [], entryPoints: [] });
+      continue;
+    }
     const fileCalls = calls.forFile(file);
     const entry = extractEntryPoints(p.project, file, fileCalls, calls, symbols);
     out.set(file, {
@@ -127,8 +163,8 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
  * Incremental, idempotent index of every project of the workspace. Files whose Merkle hash changed are
  * re-extracted; the whole update runs in one transaction, so a failure keeps the previous index.
  */
-export function indexWorkspace(ws: Workspace, store: Store): IndexReport {
-  const p = plan(ws, store);
+export async function indexWorkspace(ws: Workspace, store: Store): Promise<IndexReport> {
+  const p = await plan(ws, store);
   const facts = p.projects.map((pp) => ({ pp, facts: extract(pp) }));
   store.transaction(() => {
     for (const wp of ws.projects) store.upsertProject({ name: wp.name, path: wp.path });
@@ -141,7 +177,7 @@ export function indexWorkspace(ws: Workspace, store: Store): IndexReport {
         store.upsertFile({
           path: file,
           project: pp.workspaceProject.name,
-          language: languageOf(file)!,
+          language: pp.languages.get(file)!,
           contentHash: pp.contentHashes.get(file)!,
           merkleHash: pp.merkle.get(file)!,
         });
@@ -159,7 +195,7 @@ export function indexWorkspace(ws: Workspace, store: Store): IndexReport {
   });
   const counts = store.counts();
   return {
-    scanned: p.projects.reduce((n, pp) => n + pp.project.files.length, 0),
+    scanned: p.projects.reduce((n, pp) => n + pp.files.length, 0),
     reextracted: p.changed,
     removed: p.removed,
     symbols: counts.symbols,

@@ -4,7 +4,7 @@ import type { Store } from "../src/store/db.ts";
 import { discoverFiles, loadWorkspace } from "../src/workspace/workspace.ts";
 
 /** Indexes the workspace at root into store. */
-export function indexAt(root: string, store: Store): IndexReport {
+export function indexAt(root: string, store: Store): Promise<IndexReport> {
   return indexWorkspace(loadWorkspace(root), store);
 }
 

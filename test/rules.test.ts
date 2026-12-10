@@ -23,9 +23,9 @@ function copyFixture(): string {
   return dir;
 }
 
-function check(root: string): FindingFact[] {
+async function check(root: string): Promise<FindingFact[]> {
   const store = openDatabase(":memory:");
-  indexAt(root, store);
+  await indexAt(root, store);
   return runChecks(loadWorkspace(root), store);
 }
 
@@ -38,12 +38,14 @@ function edit(root: string, file: string, from: string, to: string): void {
 
 const summary = (fs: readonly FindingFact[]) => fs.map((f) => `${f.ruleId} ${f.location.file}:${f.location.startLine}`).sort();
 
+const fixtureStore = openDatabase(":memory:");
+await indexAt(FIXTURE, fixtureStore);
+
 describe("rules on the fixture", () => {
-  const store = openDatabase(":memory:");
-  indexAt(FIXTURE, store);
+  const store = fixtureStore;
   const findings = runChecks(loadWorkspace(FIXTURE), store);
 
-  test("one forbidden ui->db finding, one cycle, and idempotency findings for the unguarded webhook and consumer only", () => {
+  test("one forbidden ui->db finding, one cycle, and idempotency findings for the unguarded webhook and consumer only", async () => {
     expect(summary(findings)).toEqual([
       "forbidden:ui-not-to-db src/ui/view.ts:1",
       "idempotency src/consumers/payment.ts:10",
@@ -55,7 +57,7 @@ describe("rules on the fixture", () => {
     expect((cycle.evidence as { members: string[] }).members).toEqual(["src/util/format.ts", "src/util/money.ts"]);
   });
 
-  test("idempotency evidence carries the path, the write and its statement slice", () => {
+  test("idempotency evidence carries the path, the write and its statement slice", async () => {
     const f = findings.find((x) => x.location.file === "src/routes/webhooks.ts")!;
     const e = f.evidence as { entryPoint: { detail: string }; effect: { operation: string }; slices: { lines: { reason: string }[] }[] };
     expect(e.entryPoint.detail).toBe("POST /webhooks/stripe");
@@ -64,13 +66,13 @@ describe("rules on the fixture", () => {
     expect(f.severity).toBe("error");
   });
 
-  test("findings are stored and identical across runs", () => {
+  test("findings are stored and identical across runs", async () => {
     expect(store.listFindings().map((f) => f.id)).toEqual(findings.map((f) => f.id));
     expect(runChecks(loadWorkspace(FIXTURE), store).map((f) => f.id)).toEqual(findings.map((f) => f.id));
-    expect(check(FIXTURE).map((f) => f.id)).toEqual(findings.map((f) => f.id));
+    expect((await check(FIXTURE)).map((f) => f.id)).toEqual(findings.map((f) => f.id));
   });
 
-  test("SARIF 2.1.0 output is valid JSON with one result per finding", () => {
+  test("SARIF 2.1.0 output is valid JSON with one result per finding", async () => {
     const sarif = JSON.parse(JSON.stringify(toSarif(findings, new Map(), "0.0.0"))) as {
       version: string;
       runs: { tool: { driver: { rules: { id: string }[] } }; results: { ruleId: string; ruleIndex: number; level: string }[] }[];
@@ -86,7 +88,7 @@ describe("rules on the fixture", () => {
 describe("idempotency guards", () => {
   const webhookFindings = (fs: readonly FindingFact[]) => fs.filter((f) => f.ruleId === "idempotency" && f.location.file === "src/routes/webhooks.ts");
 
-  test("a db read feeding an early return before the write is a guard", () => {
+  test("a db read feeding an early return before the write is a guard", async () => {
     const root = copyFixture();
     edit(
       root,
@@ -94,23 +96,23 @@ describe("idempotency guards", () => {
       "  if (event.type ===",
       "  const seen = await prisma.payment.findUnique({ where: { eventId: event.id } });\n  if (seen) return res.status(200).send();\n  if (event.type ===",
     );
-    expect(webhookFindings(check(root))).toEqual([]);
+    expect(webhookFindings(await check(root))).toEqual([]);
   });
 
-  test("a read whose result does not decide anything is not a guard", () => {
+  test("a read whose result does not decide anything is not a guard", async () => {
     const root = copyFixture();
     edit(root, "src/routes/webhooks.ts", "  if (event.type ===", "  await prisma.payment.findUnique({ where: { eventId: event.id } });\n  if (event.type ===");
-    expect(webhookFindings(check(root))).toHaveLength(1);
+    expect(webhookFindings(await check(root))).toHaveLength(1);
   });
 
-  test("a dedupe check through a wrapper function counts as a db read", () => {
+  test("a dedupe check through a wrapper function counts as a db read", async () => {
     const root = copyFixture();
     edit(root, "src/routes/webhooks.ts", 'import { prisma } from "../db";', 'import { findOrder, prisma } from "../db";');
     edit(root, "src/routes/webhooks.ts", "  if (event.type ===", "  if (await findOrder(event.id)) throw new Error(\"duplicate\");\n  if (event.type ===");
-    expect(webhookFindings(check(root))).toEqual([]);
+    expect(webhookFindings(await check(root))).toEqual([]);
   });
 
-  test("an upsert earlier on the path is a guard", () => {
+  test("an upsert earlier on the path is a guard", async () => {
     const root = copyFixture();
     edit(
       root,
@@ -118,29 +120,29 @@ describe("idempotency guards", () => {
       "  if (event.type ===",
       "  await prisma.refund.upsert({ where: { eventId: event.id }, create: { id: event.id, eventId: event.id, amountCents: 0 }, update: {} });\n  if (event.type ===",
     );
-    expect(webhookFindings(check(root))).toEqual([]);
+    expect(webhookFindings(await check(root))).toEqual([]);
   });
 
-  test("an idempotency key header on the path is a guard", () => {
+  test("an idempotency key header on the path is a guard", async () => {
     const root = copyFixture();
     edit(root, "src/routes/webhooks.ts", "  const payment = { id: event.data.id,", "  const payment = { id: req.headers[\"idempotency-key\"] ?? event.data.id,");
-    expect(webhookFindings(check(root))).toEqual([]);
+    expect(webhookFindings(await check(root))).toEqual([]);
   });
 
-  test("extraGuards patterns match path lines", () => {
+  test("extraGuards patterns match path lines", async () => {
     const root = copyFixture();
     edit(root, "src/routes/webhooks.ts", "  if (event.type ===", "  if (event.type === \"x\" || withLock(event.id)) return res.send();\n  if (event.type ===");
     edit(root, "src/routes/webhooks.ts", "export const webhooksRouter", "declare function withLock(id: string): boolean;\nexport const webhooksRouter");
-    expect(webhookFindings(check(root))).toHaveLength(1);
+    expect(webhookFindings(await check(root))).toHaveLength(1);
     edit(root, ".skim-rules.yaml", "extraGuards: []", "extraGuards: ['withLock\\(']");
-    expect(webhookFindings(check(root))).toEqual([]);
+    expect(webhookFindings(await check(root))).toEqual([]);
   });
 
-  test("non-idempotent writes reached through wrappers are found, with the full call path", () => {
+  test("non-idempotent writes reached through wrappers are found, with the full call path", async () => {
     const root = copyFixture();
     edit(root, "src/routes/webhooks.ts", 'import { prisma } from "../db";', 'import { prisma, saveOrder } from "../db";');
     edit(root, "src/routes/webhooks.ts", "  const event = req.body as StripeEvent;\n  const refund", "  const event = req.body as StripeEvent;\n  await saveOrder({ id: event.id, customerId: \"c\", totalCents: 0 });\n  const refund");
-    const f = check(root).find((x) => x.location.file === "src/db.ts")!;
+    const f = (await check(root)).find((x) => x.location.file === "src/db.ts")!;
     expect(f.ruleId).toBe("idempotency");
     const path = (f.evidence as { path: { target: string; at: string }[] }).path;
     expect(path).toEqual([
@@ -151,23 +153,23 @@ describe("idempotency guards", () => {
 });
 
 describe("rules config", () => {
-  test("layer rule flags a lower layer importing a higher one", () => {
+  test("layer rule flags a lower layer importing a higher one", async () => {
     const root = copyFixture();
     edit(root, "src/domain/pricing.ts", 'import { toCents } from "../util/money";', 'import { toCents } from "../util/money";\nimport { saveOrder } from "../db";\nexport const persist = saveOrder;');
-    const layers = check(root).filter((f) => f.ruleId === "layers");
+    const layers = (await check(root)).filter((f) => f.ruleId === "layers");
     expect(summary(layers)).toEqual(["layers src/domain/pricing.ts:2"]);
     expect(layers[0]!.message).toContain("higher layer infra");
   });
 
-  test("invalid config fails with the offending path", () => {
+  test("invalid config fails with the offending path", async () => {
     const root = copyFixture();
     writeFileSync(join(root, ".skim-rules.yaml"), "forbidden:\n  - name: x\n    from: { path: '(' }\n    to: { path: a, package: b }\n");
     expect(() => loadRulesConfig(root)).toThrow(/forbidden\.0\.from\.path: invalid regular expression/);
   });
 
-  test("without a config file, cycles and idempotency are still checked", () => {
+  test("without a config file, cycles and idempotency are still checked", async () => {
     const root = copyFixture();
     rmSync(join(root, ".skim-rules.yaml"));
-    expect(summary(check(root)).map((s) => s.split(" ")[0])).toEqual(["idempotency", "idempotency", "no-circular"]);
+    expect(summary(await check(root)).map((s) => s.split(" ")[0])).toEqual(["idempotency", "idempotency", "no-circular"]);
   });
 });

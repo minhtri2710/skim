@@ -1,6 +1,10 @@
 import type { Language } from "./lang/registry.ts";
 
-export type ProvenanceSource = "ast" | "type" | "rule" | "decision" | "git";
+/**
+ * ast: TS syntax; type: TS compiler resolution; syntax: tree-sitter facts of other languages, resolved by name;
+ * declaration: OpenAPI and config declarations; scan: secret, IaC and audit scanners; rule, decision, git.
+ */
+export type ProvenanceSource = "ast" | "type" | "syntax" | "declaration" | "scan" | "rule" | "decision" | "git";
 
 export interface Provenance {
   source: ProvenanceSource;
