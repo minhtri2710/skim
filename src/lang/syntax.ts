@@ -20,6 +20,7 @@ import { languageOf, type SyntaxLanguage } from "./registry.ts";
 import { analyzeScopes, exprOf, IMPLICIT_THIS, type DefScope, type Expr, type FileScopes, type Local, type TypeRef } from "./scope.ts";
 import { SPECS, type LanguageSpec } from "./specs.ts";
 import type { Grammars } from "./treesitter.ts";
+import type { LspSite } from "../lsp/backend.ts";
 
 /**
  * Confidence of call edges from the scope resolver (provenance "scope"): through a declared or inferred
@@ -77,6 +78,9 @@ interface Import {
 interface Call {
   line: number;
   startCol: number;
+  /** 0-based line and UTF-16 column of the called name (an LSP position). */
+  nameLine: number;
+  nameCol: number;
   /** Start index of the call, for scope lookups. */
   pos: number;
   callee: string;
@@ -154,6 +158,8 @@ interface SyntaxFacts {
   edges: EdgeFact[];
   effects: EffectFact[];
   entryPoints: EntryPointFact[];
+  /** Call sites left unresolved or below the typed confidence, for the opt-in LSP backend. */
+  lspSites: LspSite[];
 }
 
 const RECEIVER_FIELDS = ["object", "operand", "value", "argument", "expression", "receiver", "scope", "path"];
@@ -271,14 +277,22 @@ export class SyntaxProject {
       }
     }
     const resolutions = p.calls.map((call) => this.resolve(p, siteOf(call)));
+    const lspSites: LspSite[] = [];
     p.calls.forEach((call, i) => {
       const fromId = call.def < 0 ? mod : symbolId(file, p.defs[call.def]!.qualified);
       const r = resolutions[i]!;
-      if (r.ambiguous) add(fromId, `unresolved:${call.callee}`, "calls", call.line, UNRESOLVED_CONFIDENCE, r.detail, "scope");
+      const replaces: LspSite["replaces"] = [];
+      if (r.ambiguous) {
+        add(fromId, `unresolved:${call.callee}`, "calls", call.line, UNRESOLVED_CONFIDENCE, r.detail, "scope");
+        replaces.push({ toId: `unresolved:${call.callee}`, kind: "calls" });
+      }
       for (const t of r.targets) {
         if (t.id === fromId) continue;
-        add(fromId, t.id, call.isNew || t.kind === "class" ? "instantiates" : "calls", call.line, r.confidence, r.detail, "scope");
+        const kind = call.isNew || t.kind === "class" ? "instantiates" : "calls";
+        add(fromId, t.id, kind, call.line, r.confidence, r.detail, "scope");
+        replaces.push({ toId: t.id, kind });
       }
+      if (r.targets.length === 0 || r.confidence < TYPED_CONFIDENCE) lspSites.push({ file, fromId, line: call.line, nameLine: call.nameLine, nameCol: call.nameCol, replaces });
     });
     // an override edge may start in another file (a Go type of a dependency); its provenance file owns it
     for (const o of this.overrides(p)) add(o.fromId, o.toId, "overrides", o.line, o.confidence, o.detail, "scope");
@@ -288,6 +302,7 @@ export class SyntaxProject {
       edges: sortBy([...edges.values()], (e) => [e.fromId, e.toId, e.kind, e.provenance.startLine]),
       effects,
       entryPoints,
+      lspSites,
     };
   }
 
@@ -554,6 +569,8 @@ export class SyntaxProject {
         line: call.startPosition.row + 1,
         startCol: call.startPosition.column + 1,
         pos: call.startIndex,
+        nameLine: callee.endPosition.row,
+        nameCol: Math.max(0, callee.endPosition.column - calleeText.length),
         callee: calleeText,
         receiver: receiver ? collapse(receiver.text) : null,
         recv,

@@ -102,7 +102,7 @@ export function indexPacket(r: IndexReport): Packet<IndexReport> {
       ...(r.removed.length > 0 ? [{ title: "Removed", lines: r.removed }] : []),
     ],
     evidence: [],
-    caveats: r.warnings.map((w) => `API document skipped: ${w}`),
+    caveats: [...r.warnings.map((w) => `API document skipped: ${w}`), ...r.caveats],
     next: [{ tool: "check", args: {} }, { tool: "guide", args: {} }],
     data: r,
   };

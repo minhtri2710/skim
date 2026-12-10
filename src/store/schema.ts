@@ -1,7 +1,7 @@
 export const SCHEMA_VERSION = 1;
 
 const PROVENANCE = `
-  prov_source TEXT NOT NULL CHECK (prov_source IN ('ast','type','syntax','scope','declaration','scan','rule','decision','git')),
+  prov_source TEXT NOT NULL CHECK (prov_source IN ('ast','type','syntax','scope','lsp','declaration','scan','rule','decision','git')),
   prov_file TEXT NOT NULL,
   prov_start_line INTEGER NOT NULL,
   prov_end_line INTEGER NOT NULL,

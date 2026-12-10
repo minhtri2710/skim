@@ -5,7 +5,10 @@ side effects, entry points). Depth per language:
   Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash: syntax (tree-sitter): symbols and imports; calls
   resolved through lexical scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75
   inherited, 0.7 interface dispatch, 0.6 bare name with one candidate; several candidates without type
-  evidence stay unresolved:<name>); no statement slices or flow maps.
+  evidence stay unresolved:<name>); no statement slices or flow maps. Opt-in exact targets from local
+  language servers: lsp: {enabled: true, servers: {python|go|java|rust|csharp: {command: [...]}},
+  timeoutMs, concurrency} in .skim-rules.yaml (defaults pyright-langserver --stdio, gopls, jdtls,
+  rust-analyzer, csharp-ls; provenance lsp 0.95; answers cached in .skim/lsp-cache.json).
   Side effects and entry points: Python (requests/httpx, DB-API SQL, SQLAlchemy, Django ORM, boto3,
   kafka, celery; Flask/FastAPI routes, Django urls, celery tasks), Go (net/http, database/sql, sarama/
   kafka-go; http.HandleFunc, gin/echo/chi), Java (Spring JdbcTemplate/RestTemplate/WebClient/
@@ -93,7 +96,7 @@ Which tool for which question (CLI command / MCP tool):
 Reading the output:
   confidence: high/medium/low from the provenance of the facts used (ast: TS syntax, type: compiler
   resolution, syntax: tree-sitter facts, scope: tree-sitter calls resolved through scopes and declared
-  types, declaration: OpenAPI/config, scan: scanners,
+  types, lsp: language-server answers, declaration: OpenAPI/config, scan: scanners,
   rule: rule evaluation, decision: decision model verdict, git: diff). Interface calls resolved by
   dispatch to implementations are medium.
   caveat: limits of the evidence. All facts are static; dynamic dispatch, reflection and config-driven

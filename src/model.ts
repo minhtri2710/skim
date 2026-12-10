@@ -3,10 +3,10 @@ import type { Language } from "./lang/registry.ts";
 /**
  * ast: TS syntax; type: TS compiler resolution; syntax: tree-sitter facts of other languages (symbols, imports,
  * catalog matches by import); scope: tree-sitter call edges and effects resolved through lexical scopes and
- * declared or inferred types; declaration: OpenAPI and config declarations; scan: secret, IaC and audit
- * scanners; rule, decision, git.
+ * declared or inferred types; lsp: call edges a local language server reported (opt-in); declaration: OpenAPI
+ * and config declarations; scan: secret, IaC and audit scanners; rule, decision, git.
  */
-export type ProvenanceSource = "ast" | "type" | "syntax" | "scope" | "declaration" | "scan" | "rule" | "decision" | "git";
+export type ProvenanceSource = "ast" | "type" | "syntax" | "scope" | "lsp" | "declaration" | "scan" | "rule" | "decision" | "git";
 
 export interface Provenance {
   source: ProvenanceSource;

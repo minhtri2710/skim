@@ -149,6 +149,24 @@ export type EnabledDecisionConfig = {
 
 type DecisionConfig = { enabled: false } | EnabledDecisionConfig;
 
+/**
+ * Opt-in language servers for exact call targets where the scope resolver is unsure. A server runs locally
+ * (stdio); without a command the default for the language is used (see DEFAULT_SERVERS in src/lsp/backend.ts).
+ */
+const lspServer = z.object({ command: z.array(z.string().min(1)).min(1) }).strict();
+const lsp = z
+  .object({
+    enabled: z.boolean().default(false),
+    servers: z
+      .object({ python: lspServer.optional(), go: lspServer.optional(), java: lspServer.optional(), rust: lspServer.optional(), csharp: lspServer.optional() })
+      .strict()
+      .default({}),
+    timeoutMs: z.int().min(1).default(10_000),
+    concurrency: z.int().min(1).default(4),
+  })
+  .strict();
+export type LspConfig = z.infer<typeof lsp>;
+
 const RulesConfigSchema = z
   .object({
     /** Regexes over logical paths; matching files are neither indexed nor scanned. */
@@ -189,6 +207,7 @@ const RulesConfigSchema = z
       .strict()
       .default({ enabled: true, severity: "error", extraGuards: [] }),
     decision: decision.prefault({}),
+    lsp: lsp.prefault({}),
     /** Extra side-effect and entry-point patterns, applied before the built-in catalog by the same matcher. */
     effects: z.array(effectRule).default([]),
     /** Source-to-sink rules on top of the built-in catalog; a built-in id adds sources, sinks and sanitizers to that rule. */

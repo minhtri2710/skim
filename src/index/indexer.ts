@@ -17,6 +17,7 @@ import { SCHEMA_VERSION } from "../store/schema.ts";
 import { discoverFiles, type Workspace, type WorkspaceProject } from "../workspace/workspace.ts";
 import { buildLinks, type Links } from "../link/link.ts";
 import { merkleHashes } from "./merkle.ts";
+import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
 const EXTRACTOR_VERSION = 2;
@@ -38,6 +39,10 @@ export interface IndexReport {
   links: number;
   /** API documents that could not be parsed. */
   warnings: string[];
+  /** Limits of this run's evidence (an LSP server missing, failed or timed out). */
+  caveats: string[];
+  /** Requests sent to language servers (0 unless lsp.enabled). */
+  lspRequests: number;
 }
 
 interface FileFacts {
@@ -45,6 +50,7 @@ interface FileFacts {
   edges: readonly EdgeFact[];
   effects: readonly EffectFact[];
   entryPoints: readonly EntryPointFact[];
+  lspSites?: readonly LspSite[];
 }
 
 /** Index plan of one workspace project; each project has its own Merkle state over every recorded file. */
@@ -79,7 +85,16 @@ function globalSalt(project: Project, all: readonly string[], ws: Workspace): st
   const lockfiles = LOCKFILES.filter((f) => existsSync(join(project.root, f))).map((f) => project.prefix + f);
   const inputs = [...new Set([...project.ambientFiles, ...lockfiles, ...syntaxSaltInputs(all)])].sort();
   return sha256(
-    JSON.stringify([SCHEMA_VERSION, EXTRACTOR_VERSION, ts.version, GRAMMAR_VERSION, ws.config.effects, ws.config.entryPoints, inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))])]),
+    JSON.stringify([
+      SCHEMA_VERSION,
+      EXTRACTOR_VERSION,
+      ts.version,
+      GRAMMAR_VERSION,
+      ws.config.effects,
+      ws.config.entryPoints,
+      lspSalt(ws.config.lsp),
+      inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))]),
+    ]),
   );
 }
 
@@ -180,6 +195,13 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
 export async function indexWorkspace(ws: Workspace, store: Store): Promise<IndexReport> {
   const p = await plan(ws, store);
   const facts = p.projects.map((pp) => ({ pp, facts: extract(pp) }));
+  const caveats: string[] = [];
+  let lspRequests = 0;
+  for (const { pp, facts: f } of facts) {
+    const r = await withLsp(ws, store, pp, f);
+    caveats.push(...r.caveats);
+    lspRequests += r.requests;
+  }
   let links: Links | undefined;
   store.transaction(() => {
     for (const wp of ws.projects) store.upsertProject({ name: wp.name, path: wp.path });
@@ -224,5 +246,29 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
     routes: counts.routes,
     links: links!.edges.length,
     warnings: links!.warnings,
+    caveats,
+    lspRequests,
   };
+}
+
+/** Replaces uncertain scope call edges of the re-extracted files by language-server answers (opt-in). */
+async function withLsp(ws: Workspace, store: Store, pp: ProjectPlan, facts: Map<string, FileFacts>): Promise<{ caveats: string[]; requests: number }> {
+  const sites = pp.changed.flatMap((f) => facts.get(f)!.lspSites ?? []);
+  if (!ws.config.lsp.enabled || sites.length === 0) return { caveats: [], requests: 0 };
+  const result = await resolveWithLsp(ws.config.lsp, ws.root, {
+    root: pp.workspaceProject.root,
+    absPath: pp.project.absPath,
+    fromAbsolute: (path) => ws.fromAbsolute(path),
+    symbols: (file) => facts.get(file)?.symbols ?? store.listSymbols(file),
+    contentHash: (file) => pp.contentHashes.get(file),
+    language: (file) => pp.languages.get(file),
+  }, sites);
+  for (const file of pp.changed) {
+    const ff = facts.get(file)!;
+    const own = result.edges.filter((e) => e.provenance.file === file);
+    if (own.length === 0) continue;
+    const kept = ff.edges.filter((e) => !result.superseded.has(edgeKey({ ...e, line: e.provenance.startLine })));
+    facts.set(file, { ...ff, edges: [...kept, ...own] });
+  }
+  return { caveats: result.caveats, requests: result.requests };
 }
