@@ -1,0 +1,43 @@
+/** The agent usage guide: printed by `skim guide` and returned by the skim_guide MCP tool. */
+export const GUIDE = `skim answers questions about a TypeScript/JavaScript codebase from a local fact graph
+(symbols, calls, imports, side effects, entry points) built with the TypeScript compiler.
+
+Targets (one syntax everywhere, paste them back verbatim):
+  <relpath>:<qualifiedName>   src/db.ts:saveOrder, src/a.ts:Class.method, src/routes/orders.ts:callback@9
+  <relpath>:<line>            src/db.ts:8   (the innermost symbol containing the line)
+  <relpath>:<start>-<end>     src/db.ts:7-9
+
+Which tool for which question (CLI command / MCP tool):
+  Where is X defined?                 skim query symbol X           / skim_symbol_search
+  What is in this file?               skim outline <file>            / skim_outline
+  What does this code do and touch?   skim context <target>          / skim_context
+      source, flow map (decisions, loops, actions, exits with reads/writes/calls),
+      direct callers and callees, own and transitive side effects
+  Who calls this (transitively)?      skim query callers <t> --depth=3 / skim_callers
+  What does this call?                skim query callees <t>         / skim_callees
+  How does A reach B?                 skim query path <a> <b>        / skim_path
+  Which I/O does a handler cause?     skim slice <t> --forward --effects / skim_slice mode=forward effects=true
+      only functions on a path to a side effect (db, queue, http, fs, process) are kept
+  Which entry points reach this?      skim slice <t> --backward      / skim_slice mode=backward
+  What feeds the call on this line?   skim slice <file>:<line> --intra / skim_slice mode=intra
+  What does my change break?          skim blast [--base=<ref>]      / skim_blast
+      SAFE (exit 0), WATCH (1: reaches entry points or side effects), BREAKING (2: removed or
+      changed exported contract with users in other files, removed route or topic)
+  Rule violations?                    skim check                     / skim_check
+      forbidden imports, layers and cycles from .skim-rules.yaml, and idempotency: retryable
+      webhooks and queue consumers that write without an upsert, dedupe check or idempotency key
+  Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
+      System One decision model (Jev /v1/systemone API) for P(real) of each finding
+
+Reading the output:
+  confidence: high/medium/low from the provenance of the facts used (ast: syntax, type: compiler
+  resolution, rule: rule evaluation, decision: decision model verdict, git: diff). Interface calls resolved by
+  dispatch to implementations are medium.
+  caveat: limits of the evidence. All facts are static; dynamic dispatch, reflection and config-driven
+  calls are not seen.
+  Next: exact follow-up commands for the same question.
+  Output over the token budget is compacted: sections are cut to their first lines with "... N lines
+  omitted"; ask again with a narrower target or a larger budget.
+
+The index updates itself incrementally before every read, so answers always match the files on disk.
+`;

@@ -1,0 +1,267 @@
+#!/usr/bin/env bun
+import { resolve } from "node:path";
+import pkg from "../package.json" with { type: "json" };
+import { EXIT_CODES } from "./blast/blast.ts";
+import { serveStdio } from "./mcp/server.ts";
+import { blast, callPath, check, context, guide, indexPacket, neighbors, outline, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { envelope, renderText, type Packet } from "./output/packet.ts";
+import { toSarif } from "./rules/sarif.ts";
+import { DEFAULT_DEPTH } from "./slice/slice.ts";
+import { TargetError } from "./slice/target.ts";
+import { open } from "./store/db.ts";
+
+interface GlobalOptions {
+  root: string;
+  json: boolean;
+}
+
+interface ParsedArgs {
+  command: string | undefined;
+  positionals: string[];
+  flags: Map<string, string | true>;
+  global: GlobalOptions;
+}
+
+const COMMANDS = ["index", "query", "slice", "context", "outline", "blast", "check", "mcp", "guide"] as const;
+type Command = (typeof COMMANDS)[number];
+
+const USAGE = `Usage: skim <command> [options]
+
+Commands:
+  index [path]                                   Index the project into .skim/skim.db
+  query callers|callees <target> [--depth n]     Transitive callers or callees
+  query symbol <text> [--limit n]                Find symbols by name or path
+  query path <from-target> <to-target>           Shortest call path
+  slice <target> [--forward|--backward|--intra] [--effects] [--depth n]
+                                                 forward: call paths to side effects (--effects adds statement slices)
+                                                 backward: callers up to entry points
+                                                 intra: statement slice of the calls on a <relpath>:<line> target
+  context <target>                               Source, callers, callees, effects and flow map of a target
+  outline <file>                                 Symbols of a file with line ranges and signatures
+  blast [--base <ref>] [--head <ref>]            Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
+                                                 base: merge-base with origin/main, else main, else HEAD~1
+                                                 head: the working tree unless given
+  check [--format text|json|sarif] [--rule id] [--hide-rejected]
+                                                 Run architecture and idempotency rules (exit 0 no error finding,
+                                                 1 error findings, 3 failure); with decision.enabled in .skim-rules.yaml
+                                                 a decision model judges each finding (key: env SKIM_DECISION_API_KEY)
+  mcp                                            Run the stdio MCP server
+  guide                                          Print the agent usage guide
+
+Targets: <relpath>:<qualifiedName>, <relpath>:<line> or <relpath>:<start>-<end>
+
+Global options:
+  --root <dir>   Project root (default: cwd)
+  --json         JSON output: { title, confidence, caveats, next, data }
+  --budget <n>   Compact text output to about n tokens (chars/4)
+`;
+
+class UsageError extends Error {}
+
+function intFlag(args: ParsedArgs, name: string, fallback: number): number {
+  const v = args.flags.get(name);
+  if (v === undefined) return fallback;
+  const n = typeof v === "string" && /^\d+$/.test(v) ? Number(v) : NaN;
+  if (!Number.isSafeInteger(n) || n < 1) throw new UsageError(`--${name} must be a positive integer`);
+  return n;
+}
+
+function parseArgs(argv: string[], cwd: string): ParsedArgs {
+  const positionals: string[] = [];
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith("--")) {
+      positionals.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    if (eq !== -1) {
+      flags.set(arg.slice(2, eq), arg.slice(eq + 1));
+      continue;
+    }
+    const name = arg.slice(2);
+    const next = argv[i + 1];
+    if (VALUE_FLAGS.has(name)) {
+      if (next === undefined || next.startsWith("--")) throw new UsageError(`--${name} requires a value`);
+      flags.set(name, next);
+      i++;
+    } else {
+      flags.set(name, true);
+    }
+  }
+  const rootFlag = flags.get("root");
+  const command = positionals.shift();
+  return {
+    command,
+    positionals,
+    flags,
+    global: { root: resolve(cwd, typeof rootFlag === "string" ? rootFlag : "."), json: flags.has("json") },
+  };
+}
+
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget"]);
+
+function isCommand(name: string): name is Command {
+  return (COMMANDS as readonly string[]).includes(name);
+}
+
+async function run(args: ParsedArgs): Promise<number> {
+  const { command } = args;
+  if (command === undefined || args.flags.has("help")) {
+    process.stdout.write(USAGE);
+    return command === undefined && !args.flags.has("help") ? 2 : 0;
+  }
+  if (!isCommand(command)) throw new UsageError(`unknown command: ${command}`);
+  switch (command) {
+    case "index":
+      return runIndex(args);
+    case "guide":
+      noArgs(args, 0);
+      return emit(args, guide());
+    case "mcp":
+      noArgs(args, 0);
+      await serveStdio(args.global.root);
+      return 0;
+    default:
+      return withSession(args, (session) => runRead(command, args, session));
+  }
+}
+
+function noArgs(args: ParsedArgs, max: number): void {
+  if (args.positionals.length > max) throw new UsageError(`${args.command} takes ${max === 0 ? "no arguments" : `at most ${max} argument(s)`}`);
+}
+
+function stringFlag(args: ParsedArgs, name: string): string | undefined {
+  const v = args.flags.get(name);
+  if (v === true) throw new UsageError(`--${name} requires a value`);
+  return v;
+}
+
+function emit(args: ParsedArgs, packet: Packet, code = 0): number {
+  const budget = args.flags.has("budget") ? intFlag(args, "budget", 1) : undefined;
+  process.stdout.write(args.global.json ? `${JSON.stringify(envelope(packet, "cli"), null, 2)}\n` : `${renderText(packet, "cli", budget)}\n`);
+  return code;
+}
+
+/** Read commands index incrementally first, so they never answer from stale facts. */
+async function withSession(args: ParsedArgs, fn: (session: Session) => number | Promise<number>): Promise<number> {
+  const store = open(args.global.root);
+  try {
+    const session = new Session(args.global.root, store);
+    session.refresh();
+    return await fn(session);
+  } finally {
+    store.close();
+  }
+}
+
+function one(args: ParsedArgs, what: string): string {
+  const [first, ...rest] = args.positionals;
+  if (first === undefined || rest.length > 0) throw new UsageError(`${args.command} takes exactly one ${what}`);
+  return first;
+}
+
+function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" | "mcp">, args: ParsedArgs, session: Session): number | Promise<number> {
+  switch (command) {
+    case "outline":
+      return emit(args, outline(session, one(args, "file")));
+    case "context":
+      return emit(args, context(session, one(args, "target")));
+    case "slice": {
+      const target = one(args, "target");
+      const modes = (["forward", "backward", "intra"] as const).filter((m) => args.flags.has(m));
+      if (modes.length > 1) throw new UsageError("use only one of --forward, --backward, --intra");
+      const mode: SliceMode = modes[0] ?? "forward";
+      return emit(args, slice(session, target, mode, intFlag(args, "depth", DEFAULT_DEPTH), args.flags.has("effects")));
+    }
+    case "query":
+      return runQuery(args, session);
+    case "blast":
+      noArgs(args, 0);
+      return runBlast(args, session);
+    case "check":
+      noArgs(args, 0);
+      return runCheck(args, session);
+  }
+}
+
+function runQuery(args: ParsedArgs, session: Session): number {
+  const [sub, ...rest] = args.positionals;
+  const arity = (n: number, what: string) => {
+    if (rest.length !== n) throw new UsageError(`query ${sub} takes ${what}`);
+  };
+  switch (sub) {
+    case "callers":
+    case "callees":
+      arity(1, "one target");
+      return emit(args, neighbors(session, rest[0]!, sub, intFlag(args, "depth", 1)));
+    case "symbol":
+      arity(1, "one search text");
+      return emit(args, symbolSearch(session, rest[0]!, intFlag(args, "limit", 50)));
+    case "path": {
+      arity(2, "two targets");
+      const packet = callPath(session, rest[0]!, rest[1]!, intFlag(args, "depth", DEFAULT_DEPTH));
+      return emit(args, packet, packet.data.path ? 0 : 1);
+    }
+    default:
+      throw new UsageError("query needs one of: callers, callees, symbol, path");
+  }
+}
+
+function runBlast(args: ParsedArgs, session: Session): number {
+  const packet = blast(session, stringFlag(args, "base"), stringFlag(args, "head"));
+  return emit(args, packet, EXIT_CODES[packet.data.classification]);
+}
+
+async function runCheck(args: ParsedArgs, session: Session): Promise<number> {
+  const format = stringFlag(args, "format") ?? (args.global.json ? "json" : "text");
+  if (format !== "text" && format !== "json" && format !== "sarif") throw new UsageError("--format must be text, json or sarif");
+  const rule = stringFlag(args, "rule");
+  const packet = await check(session, { hideRejected: args.flags.has("hide-rejected"), ...(rule !== undefined ? { rule } : {}) });
+  const findings = packet.data.findings;
+  const code = findings.some((f) => f.severity === "error") ? 1 : 0;
+  if (format === "sarif") {
+    const verdicts = new Map(findings.flatMap((f) => (f.verdict ? [[f.id, f.verdict] as const] : [])));
+    process.stdout.write(`${JSON.stringify(toSarif(findings, verdicts, pkg.version), null, 2)}\n`);
+    return code;
+  }
+  if (format === "json") {
+    process.stdout.write(`${JSON.stringify(envelope(packet, "cli"), null, 2)}\n`);
+    return code;
+  }
+  return emit(args, packet, code);
+}
+
+function runIndex(args: ParsedArgs): number {
+  noArgs(args, 1);
+  const path = args.positionals[0];
+  const root = path === undefined ? args.global.root : resolve(args.global.root, path);
+  const store = open(root);
+  try {
+    return emit(args, indexPacket(new Session(root, store).refresh()));
+  } finally {
+    store.close();
+  }
+}
+
+/** blast reserves 0/1/2 for SAFE/WATCH/BREAKING and check 0/1 for its findings, so all their failures exit 3. */
+function failureExitCode(command: string | undefined, err: unknown): number {
+  if (command === "blast" || command === "check") return 3;
+  return err instanceof UsageError || err instanceof TargetError ? 2 : 1;
+}
+
+if (import.meta.main) {
+  const argv = Bun.argv.slice(2);
+  let command: string | undefined;
+  try {
+    const args = parseArgs(argv, process.cwd());
+    command = args.command;
+    process.exitCode = await run(args);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`skim: ${message}\n`);
+    if (err instanceof UsageError) process.stderr.write(USAGE);
+    process.exitCode = failureExitCode(command ?? argv.find((a) => !a.startsWith("--")), err);
+  }
+}

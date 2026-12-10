@@ -1,0 +1,96 @@
+export const SCHEMA_VERSION = 1;
+
+const PROVENANCE = `
+  prov_source TEXT NOT NULL CHECK (prov_source IN ('ast','type','rule','decision','git')),
+  prov_file TEXT NOT NULL,
+  prov_start_line INTEGER NOT NULL,
+  prov_end_line INTEGER NOT NULL,
+  prov_confidence REAL NOT NULL CHECK (prov_confidence BETWEEN 0 AND 1),
+  prov_detail TEXT NOT NULL`;
+
+export const DDL = `
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE files (
+  path TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,
+  merkle_hash TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE symbols (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  file TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+  start_line INTEGER NOT NULL,
+  start_col INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  end_col INTEGER NOT NULL,
+  exported INTEGER NOT NULL CHECK (exported IN (0,1)),
+  signature TEXT NOT NULL,
+  body_hash TEXT NOT NULL
+) STRICT;
+CREATE INDEX symbols_file ON symbols(file);
+CREATE INDEX symbols_name ON symbols(name);
+
+-- to_id is deliberately not a foreign key: targets may be ext: ids or symbols of other files.
+CREATE TABLE edges (
+  from_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL,
+  kind TEXT NOT NULL,${PROVENANCE},
+  PRIMARY KEY (from_id, to_id, kind, prov_start_line)
+) STRICT;
+CREATE INDEX edges_from ON edges(from_id);
+CREATE INDEX edges_to ON edges(to_id);
+
+CREATE TABLE effects (
+  symbol_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotent INTEGER NOT NULL CHECK (idempotent IN (0,1)),
+  start_line INTEGER NOT NULL,
+  start_col INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  end_col INTEGER NOT NULL,${PROVENANCE},
+  PRIMARY KEY (symbol_id, start_line, start_col, kind, target, operation)
+) STRICT;
+
+CREATE TABLE entry_points (
+  symbol_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  retryable INTEGER NOT NULL CHECK (retryable IN (0,1)),
+  detail TEXT NOT NULL,${PROVENANCE},
+  PRIMARY KEY (symbol_id, kind, detail)
+) STRICT;
+
+CREATE TABLE findings (
+  id TEXT PRIMARY KEY,
+  rule_id TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('error','warning','note')),
+  message TEXT NOT NULL,
+  file TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  evidence TEXT NOT NULL
+) STRICT;
+CREATE INDEX findings_rule ON findings(rule_id);
+
+-- Verdicts are a cache keyed by finding id and input hash; they outlive finding replacement, so no FK.
+CREATE TABLE verdicts (
+  finding_id TEXT PRIMARY KEY,
+  input_hash TEXT NOT NULL,
+  model TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('confirmed','rejected','uncertain')),
+  probability REAL NOT NULL CHECK (probability BETWEEN 0 AND 1)
+) STRICT;
+
+PRAGMA user_version = ${SCHEMA_VERSION};
+`;
+
+/** Table names in dump order. */
+export const TABLES = ["meta", "files", "symbols", "edges", "effects", "entry_points", "findings", "verdicts"] as const;
+export type TableName = (typeof TABLES)[number];

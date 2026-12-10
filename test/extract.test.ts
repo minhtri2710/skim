@@ -1,0 +1,118 @@
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, test } from "bun:test";
+import type { EdgeFact } from "../src/model.ts";
+import { CallExtractor } from "../src/extract/calls.ts";
+import { ModuleResolver } from "../src/extract/modules.ts";
+import { loadProject } from "../src/extract/program.ts";
+import { SymbolTable } from "../src/extract/symbols.ts";
+
+const FIXTURE = join(import.meta.dir, "fixtures", "app");
+
+function extract(root: string) {
+  const project = loadProject(root);
+  const symbols = new SymbolTable(project);
+  const modules = new ModuleResolver(project);
+  const calls = new CallExtractor(project, symbols);
+  const out = project.files.map((file) => ({
+    file,
+    symbols: symbols.forFile(file).symbols,
+    modules: modules.forFile(file),
+    edges: calls.forFile(file).edges,
+  }));
+  return { project, out };
+}
+
+const run1 = extract(FIXTURE);
+const edges: EdgeFact[] = run1.out.flatMap((f) => [...f.modules.edges, ...f.edges]);
+const has = (fromId: string, toId: string, kind: EdgeFact["kind"]) =>
+  edges.some((e) => e.fromId === fromId && e.toId === toId && e.kind === kind);
+
+describe("extract on the fixture", () => {
+  test("wrapper calls resolve to the external declaration through @types and bundled typings", () => {
+    expect(has("src/db.ts#saveOrder", "ext:prisma-lite#Delegate.create", "calls")).toBe(true);
+    const query = edges.find((e) => e.toId === "ext:pg#Pool.query");
+    expect(query?.fromId).toBe("src/consumers/payment.ts#startPaymentConsumer.callback@8");
+    expect(query?.provenance.detail).toBe("node_modules/@types/pg/index.d.ts");
+    expect(has("src/clients/notify.ts#HttpNotifier.notify", "ext:global#fetch", "calls")).toBe(true);
+  });
+
+  test("route handler callbacks call project functions", () => {
+    const handler = "src/routes/orders.ts#callback@9";
+    expect(run1.out.flatMap((f) => f.symbols).find((s) => s.id === handler)?.kind).toBe("route-handler");
+    expect(has(handler, "src/db.ts#saveOrder", "calls")).toBe(true);
+    expect(has(handler, "src/domain/pricing.ts#totalCents", "calls")).toBe(true);
+  });
+
+  test("interface method calls target the interface member, and implementations override it", () => {
+    expect(has("src/routes/orders.ts#callback@9", "src/clients/notify.ts#Notifier.notify", "calls")).toBe(true);
+    expect(has("src/clients/notify.ts#HttpNotifier.notify", "src/clients/notify.ts#Notifier.notify", "overrides")).toBe(true);
+  });
+
+  test("import edges include the util cycle and external packages", () => {
+    expect(has("src/util/money.ts#<module>", "src/util/format.ts#<module>", "imports")).toBe(true);
+    expect(has("src/util/format.ts#<module>", "src/util/money.ts#<module>", "imports")).toBe(true);
+    expect(has("src/db.ts#<module>", "ext:pg#<module>", "imports")).toBe(true);
+    expect(run1.out.find((f) => f.file === "src/db.ts")?.modules.externals).toEqual(["pg", "prisma-lite"]);
+  });
+
+  test("handlers passed by reference get a references edge", () => {
+    expect(has("src/routes/webhooks.ts#<module>", "src/routes/webhooks.ts#handleRefund", "references")).toBe(true);
+  });
+
+  test("ids, signatures and edges are identical across two runs", () => {
+    const run2 = extract(FIXTURE);
+    expect(JSON.stringify(run2.out)).toBe(JSON.stringify(run1.out));
+    expect(run1.project.files).toEqual([...run1.project.files].sort());
+  });
+});
+
+describe("extract naming and dispatch", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-extract-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  };
+  write("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", types: [] }, include: ["src"] }));
+  write(
+    "src/a.ts",
+    `export abstract class Store { abstract put(k: string): void; }
+export class MemStore extends Store { put(k: string): void { void k; } }
+class Base { put(k: string): void { void k; } }
+export class Child extends Base {}
+export const api = {
+  run(s: Store) {
+    function inner() { s.put("x"); }
+    inner();
+  },
+  nested: { go: () => new MemStore().put("y") },
+};
+export default function () { new Child().put("z"); }
+`,
+  );
+  const { out } = extract(dir);
+  const ids = out.flatMap((f) => f.symbols.map((s) => s.id));
+  const callEdges = out.flatMap((f) => f.edges);
+
+  test("qualified names for classes, object literal methods and nested functions", () => {
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "src/a.ts#MemStore.put",
+        "src/a.ts#api.run",
+        "src/a.ts#api.run.inner",
+        "src/a.ts#api.nested.go",
+        "src/a.ts#default",
+      ]),
+    );
+  });
+
+  test("abstract method calls target the abstract member; subclasses override it; inherited methods resolve to the base", () => {
+    const from = (id: string) => callEdges.filter((e) => e.fromId === id).map((e) => e.toId);
+    expect(from("src/a.ts#api.run.inner")).toContain("src/a.ts#Store.put");
+    expect(callEdges.some((e) => e.fromId === "src/a.ts#MemStore.put" && e.toId === "src/a.ts#Store.put" && e.kind === "overrides")).toBe(true);
+    expect(from("src/a.ts#api.run")).toContain("src/a.ts#api.run.inner");
+    expect(from("src/a.ts#default")).toContain("src/a.ts#Base.put");
+  });
+});

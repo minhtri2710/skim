@@ -1,0 +1,483 @@
+import { blastRadius, type BlastReport } from "./blast/blast.ts";
+import { defaultBase, diff, indexAtCommit, repoOf, revParse } from "./blast/git.ts";
+import { currentVerdict, decideFindings, type VerdictState } from "./decide/decide.ts";
+import { GUIDE } from "./guide.ts";
+import { indexProject, type IndexReport } from "./index/indexer.ts";
+import type { EffectFact, FindingFact, Provenance, SymbolFact } from "./model.ts";
+import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
+import { runChecks } from "./rules/check.ts";
+import { loadRulesConfig } from "./rules/config.ts";
+import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
+import { CallGraph } from "./slice/graph.ts";
+import type { IntraSlice } from "./slice/intra.ts";
+import { neighborhood, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
+import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
+import { SourceView } from "./slice/source.ts";
+import { displayTarget, lineTarget, normalizeFile, resolveTarget, TargetError } from "./slice/target.ts";
+import type { Store } from "./store/db.ts";
+
+/** Facts of one project root, refreshed incrementally before every read. */
+export class Session {
+  private graphCache: CallGraph | undefined;
+  private sourceCache: SourceView | undefined;
+
+  constructor(
+    readonly root: string,
+    readonly store: Store,
+  ) {}
+
+  refresh(): IndexReport {
+    const report = indexProject(this.root, this.store);
+    if (report.reextracted.length > 0 || report.removed.length > 0) {
+      this.graphCache = undefined;
+      this.sourceCache = undefined;
+    }
+    return report;
+  }
+
+  get graph(): CallGraph {
+    this.graphCache ??= new CallGraph(this.store);
+    return this.graphCache;
+  }
+
+  get source(): SourceView {
+    this.sourceCache ??= new SourceView(this.root);
+    return this.sourceCache;
+  }
+}
+
+const AST: EvidenceSource = { source: "ast", confidence: 1 };
+
+function ev(p: Pick<Provenance, "source" | "confidence">): EvidenceSource {
+  return { source: p.source, confidence: p.confidence };
+}
+
+function effectText(e: EffectFact): string {
+  return `${e.kind} ${e.operation} ${e.target}${e.idempotent ? " (idempotent)" : ""}`;
+}
+
+function intraLines(s: IntraSlice): string[] {
+  const lines = s.lines.map((l) => `${String(l.startLine).padStart(4)}${l.endLine !== l.startLine ? `-${l.endLine}` : ""} [${l.reason}] ${l.text}`);
+  if (s.inputs.length > 0) lines.push(`inputs from outside: ${s.inputs.join(", ")}`);
+  return lines;
+}
+
+// ---------------------------------------------------------------- index, search, outline
+
+export function indexPacket(r: IndexReport): Packet<IndexReport> {
+  return {
+    title: "index",
+    sections: [
+      {
+        title: "Summary",
+        lines: [
+          `files: ${r.scanned} scanned, ${r.reextracted.length} re-extracted, ${r.removed.length} removed`,
+          `facts: ${r.symbols} symbols, ${r.edges} edges, ${r.effects} effects, ${r.entryPoints} entry points`,
+        ],
+      },
+      ...(r.reextracted.length > 0 ? [{ title: "Re-extracted", lines: r.reextracted }] : []),
+      ...(r.removed.length > 0 ? [{ title: "Removed", lines: r.removed }] : []),
+    ],
+    evidence: [],
+    caveats: [],
+    next: [{ tool: "check", args: {} }, { tool: "guide", args: {} }],
+    data: r,
+  };
+}
+
+export function symbolSearch(session: Session, query: string, limit: number): Packet<SymbolHit[]> {
+  const hits = searchSymbols(session.store, query, limit);
+  const first = hits[0];
+  return {
+    title: `symbols matching "${query}"`,
+    sections: [{ title: `Matches (${hits.length})`, lines: hits.length > 0 ? hits.map((h) => `${h.target}  [${h.kind}${h.exported ? ", exported" : ""}] lines ${h.lines}${h.signature ? `  ${h.signature}` : ""}`) : ["no matches"] }],
+    evidence: hits.length > 0 ? [AST] : [],
+    caveats: [],
+    next: first ? [{ tool: "context", args: { target: first.target } }, { tool: "outline", args: { file: first.target.slice(0, first.target.lastIndexOf(":")) } }] : [],
+    data: hits,
+  };
+}
+
+interface OutlineData {
+  file: string;
+  symbols: { target: string; kind: string; exported: boolean; lines: string; depth: number; signature: string; entryPoints: string[]; effects: string[] }[];
+}
+
+export function outline(session: Session, fileText: string): Packet<OutlineData> {
+  const file = normalizeFile(fileText, session.root);
+  const all = session.store.listSymbols(file);
+  if (all.length === 0) throw new TargetError(`"${file}" is not an indexed source file`);
+  const graph = session.graph;
+  const stack: SymbolFact[] = [];
+  const symbols: OutlineData["symbols"] = [];
+  for (const s of all) {
+    if (s.kind === "module") continue;
+    while (stack.length > 0 && stack[stack.length - 1]!.range.endLine < s.range.startLine) stack.pop();
+    const depth = stack.length;
+    stack.push(s);
+    symbols.push({
+      target: displayTarget(s.id),
+      kind: s.kind,
+      exported: s.exported,
+      lines: `${s.range.startLine}-${s.range.endLine}`,
+      depth,
+      signature: s.signature,
+      entryPoints: graph.entryPointsOf(s.id).map((e) => `${e.kind} ${e.detail}`),
+      effects: graph.effectsOf(s.id).map(effectText),
+    });
+  }
+  const lines = symbols.map((s) => {
+    const marks = [...s.entryPoints.map((e) => `entry: ${e}`), ...s.effects.map((e) => `effect: ${e}`)];
+    return `${"  ".repeat(s.depth)}${s.target}  [${s.kind}${s.exported ? ", exported" : ""}] lines ${s.lines}${s.signature ? `  ${s.signature}` : ""}${marks.length > 0 ? `  {${marks.join("; ")}}` : ""}`;
+  });
+  const firstFn = symbols.find((s) => s.kind !== "variable" && s.kind !== "class") ?? symbols[0];
+  return {
+    title: `outline of ${file}`,
+    sections: [{ title: `Symbols (${symbols.length})`, lines: lines.length > 0 ? lines : ["no symbols besides top-level statements"] }],
+    evidence: [AST],
+    caveats: [],
+    next: firstFn ? [{ tool: "context", args: { target: firstFn.target } }] : [{ tool: "context", args: { target: `${file}:1` } }],
+    data: { file, symbols },
+  };
+}
+
+// ---------------------------------------------------------------- context
+
+interface ContextData {
+  target: string;
+  symbol: SymbolFact;
+  entryPoints: { kind: string; detail: string; retryable: boolean }[];
+  callers: QueryHit[];
+  callees: QueryHit[];
+  externalCalls: { target: string; lines: number[]; source: string; confidence: number }[];
+  effects: { own: string[]; transitive: { effect: string; path: string[] }[] };
+  flow: ReturnType<SourceView["flow"]>;
+  slices: IntraSlice[];
+}
+
+export function context(session: Session, targetText: string): Packet<ContextData> {
+  const { symbol, lines } = resolveTarget(session.store, session.root, targetText);
+  const { graph, source, store } = session;
+  const target = displayTarget(symbol.id);
+  const evidence: EvidenceSource[] = [AST];
+  const callers = neighborhood(graph, symbol.id, "callers", 1);
+  const callees = neighborhood(graph, symbol.id, "callees", 1);
+  for (const n of [...graph.neighbors(symbol.id, "callers"), ...graph.neighbors(symbol.id, "callees")]) evidence.push(ev(n.edge.provenance));
+  const external = new Map<string, ContextData["externalCalls"][number]>();
+  for (const e of store.edgesFrom(symbol.id)) {
+    if ((e.kind !== "calls" && e.kind !== "instantiates") || graph.symbol(e.toId)) continue;
+    const entry = external.get(e.toId) ?? { target: e.toId, lines: [], source: e.provenance.source, confidence: e.provenance.confidence };
+    entry.lines.push(e.provenance.startLine);
+    external.set(e.toId, entry);
+    evidence.push(ev(e.provenance));
+  }
+  const own = graph.effectsOf(symbol.id);
+  const transitive = graph.transitiveEffects(symbol.id, DEFAULT_DEPTH).filter((t) => t.effect.symbolId !== symbol.id);
+  for (const t of [...own.map((effect) => ({ effect })), ...transitive]) evidence.push(ev(t.effect.provenance));
+  const entryPoints = graph.entryPointsOf(symbol.id).map((e) => ({ kind: e.kind, detail: e.detail, retryable: e.retryable }));
+  const flow = source.flow(symbol);
+  const slices: IntraSlice[] = [];
+  if (lines) for (let l = lines.start; l <= lines.end; l++) slices.push(...source.lineSlices(symbol, l));
+
+  const isModule = symbol.kind === "module";
+  const srcStart = isModule ? (lines?.start ?? 1) : symbol.range.startLine;
+  const srcEnd = isModule ? (lines?.end ?? symbol.range.endLine) : symbol.range.endLine;
+  const sections: Section[] = [
+    {
+      title: "Symbol",
+      priority: 3,
+      lines: [
+        `${target}  [${symbol.kind}${symbol.exported ? ", exported" : ""}] lines ${symbol.range.startLine}-${symbol.range.endLine}`,
+        ...(symbol.signature ? [`signature: ${symbol.signature}`] : []),
+        ...entryPoints.map((e) => `entry point: ${e.kind} ${e.detail}${e.retryable ? " (retryable)" : ""}`),
+      ],
+    },
+    { title: `Source ${lineTarget(symbol.file, srcStart, srcEnd)}`, lines: source.snippet(symbol.file, srcStart, srcEnd).split("\n"), priority: -2 },
+    {
+      title: "Flow",
+      priority: -1,
+      lines: flow.map((n) => {
+        const parts = [n.reads.length > 0 && `reads ${n.reads.join(", ")}`, n.writes.length > 0 && `writes ${n.writes.join(", ")}`, n.calls.length > 0 && `calls ${n.calls.join(", ")}`].filter(Boolean);
+        return `${"  ".repeat(n.depth)}${n.kind} L${n.startLine}${n.endLine !== n.startLine ? `-${n.endLine}` : ""}: ${n.label}${parts.length > 0 ? `  {${parts.join("; ")}}` : ""}`;
+      }),
+    },
+    ...slices.map((s) => ({ title: `Statement slice of ${lineTarget(symbol.file, s.sink.startLine, s.sink.endLine)}: ${s.sink.text}`, lines: intraLines(s), priority: 2 })),
+    {
+      title: `Callers (${callers.length})`,
+      lines: callers.length > 0 ? callers.map((h) => `${h.target}  via ${h.via!.kind}${h.via!.dispatch ? " (dispatch)" : ""} at line ${h.via!.line}`) : ["none in the project"],
+    },
+    {
+      title: `Callees (${callees.length + external.size})`,
+      lines: [
+        ...callees.map((h) => `${h.target}  via ${h.via!.kind}${h.via!.dispatch ? " (dispatch)" : ""} at line ${h.via!.line}`),
+        ...[...external.values()].map((x) => `${x.target}  at line${x.lines.length > 1 ? "s" : ""} ${x.lines.join(", ")} [${x.source} ${x.confidence}]`),
+      ],
+    },
+    {
+      title: "Effects",
+      priority: 1,
+      lines: [
+        ...own.map((e) => `own: ${effectText(e)} at ${e.provenance.file}:${e.callSite.startLine} [${e.provenance.source} ${e.provenance.confidence}]`),
+        ...transitive.map((t) => `via ${t.path.map(displayTarget).join(" -> ")}: ${effectText(t.effect)}`),
+      ],
+    },
+  ].filter((s) => s.lines.length > 0);
+
+  const next: NextStep[] = [];
+  if (own.length + transitive.length > 0) next.push({ tool: "slice", args: { target, mode: "forward", effects: true } });
+  next.push({ tool: "slice", args: { target, mode: "backward" } });
+  if (callers.length > 0) next.push({ tool: "callers", args: { target, depth: 3 } });
+  next.push({ tool: "outline", args: { file: symbol.file } });
+  return {
+    title: `context of ${target}`,
+    sections,
+    evidence,
+    caveats: [STATIC_CAVEAT],
+    next,
+    data: {
+      target,
+      symbol,
+      entryPoints,
+      callers,
+      callees,
+      externalCalls: [...external.values()],
+      effects: { own: own.map(effectText), transitive: transitive.map((t) => ({ effect: effectText(t.effect), path: t.path.map(displayTarget) })) },
+      flow,
+      slices,
+    },
+  };
+}
+
+// ---------------------------------------------------------------- graph queries
+
+export function neighbors(session: Session, targetText: string, direction: "callers" | "callees", depth: number): Packet<QueryHit[]> {
+  const { symbol } = resolveTarget(session.store, session.root, targetText);
+  const target = displayTarget(symbol.id);
+  const reached = session.graph.traverse(symbol.id, direction, depth);
+  const hits = neighborhood(session.graph, symbol.id, direction, depth);
+  const evidence = [AST, ...reached.flatMap((r) => (r.via ? [ev(r.via.edge.provenance)] : []))];
+  const first = hits[0];
+  return {
+    title: `${direction} of ${target} (depth ${depth})`,
+    sections: [
+      {
+        title: `${direction === "callers" ? "Callers" : "Callees"} (${hits.length})`,
+        lines: hits.length > 0 ? hits.map((h) => `${"  ".repeat(h.depth - 1)}${h.target}  [${h.kind}] via ${h.via!.kind}${h.via!.dispatch ? " (dispatch)" : ""} at line ${h.via!.line}`) : ["none in the project"],
+      },
+    ],
+    evidence,
+    caveats: [STATIC_CAVEAT],
+    next: [
+      ...(first ? [{ tool: "context" as const, args: { target: first.target } }] : []),
+      { tool: direction, args: { target, depth: depth + 1 } },
+      { tool: "slice", args: { target, mode: direction === "callers" ? "backward" : "forward" } },
+    ],
+    data: hits,
+  };
+}
+
+interface PathData {
+  from: string;
+  to: string;
+  path: string[] | null;
+}
+
+export function callPath(session: Session, fromText: string, toText: string, depth: number): Packet<PathData> {
+  const from = resolveTarget(session.store, session.root, fromText).symbol;
+  const to = resolveTarget(session.store, session.root, toText).symbol;
+  const found = session.graph.shortestPath(from.id, to.id, depth);
+  const data = { from: displayTarget(from.id), to: displayTarget(to.id), path: found ? found.path.map(displayTarget) : null };
+  const steps = found ? session.graph.traverse(from.id, "callees", found.depth).filter((r) => found.path.includes(r.id) && r.via) : [];
+  return {
+    title: `call path ${data.from} -> ${data.to}`,
+    sections: [{ title: "Path", lines: data.path ? data.path.map((t, i) => `${i === 0 ? "" : "-> "}${t}`) : [`no call path within depth ${depth}`] }],
+    evidence: found ? [AST, ...steps.map((r) => ev(r.via!.edge.provenance))] : [],
+    caveats: [STATIC_CAVEAT],
+    next: found ? [{ tool: "slice", args: { target: data.from, mode: "forward", effects: true } }] : [{ tool: "callers", args: { target: data.to, depth: 3 } }],
+    data,
+  };
+}
+
+// ---------------------------------------------------------------- slices
+
+export type SliceMode = "forward" | "backward" | "intra";
+
+function sliceSections(slice: Slice): Section[] {
+  return slice.entries.map((e) => {
+    const lines = [`reason: ${e.reason}`];
+    if (e.depth > 0) lines.push(`path: ${e.path.join(" -> ")}`);
+    if (e.via) lines.push(`via ${e.via.kind}${e.via.dispatch ? " (dispatch)" : ""} at line ${e.via.line} [${e.via.source} ${e.via.confidence}]`);
+    for (const fx of e.effects) {
+      lines.push(`effect: ${fx.kind} ${fx.operation} ${fx.target} at ${fx.at} [${fx.provenance.source} ${fx.provenance.confidence}]`);
+      if (fx.intra) lines.push(...intraLines(fx.intra).map((l) => `  ${l}`));
+    }
+    if (!e.effects.some((fx) => fx.intra)) lines.push(...e.snippet.split("\n"));
+    return { title: `${e.target} [${e.kind}] lines ${e.range.startLine}-${e.range.endLine}, depth ${e.depth}`, lines };
+  });
+}
+
+export function slice(session: Session, targetText: string, mode: SliceMode, depth: number, effects: boolean): Packet<Slice | { target: string; slices: IntraSlice[] }> {
+  const { symbol, lines } = resolveTarget(session.store, session.root, targetText);
+  const { graph, source } = session;
+  if (mode === "intra") {
+    if (!lines) throw new TargetError("an intra slice needs a <relpath>:<line> target");
+    const slices: IntraSlice[] = [];
+    for (let l = lines.start; l <= lines.end; l++) slices.push(...source.lineSlices(symbol, l));
+    if (slices.length === 0) throw new TargetError(`no call starts on ${lineTarget(symbol.file, lines.start, lines.end)}`);
+    const target = lineTarget(symbol.file, lines.start, lines.end);
+    return {
+      title: `intra slice of ${target}`,
+      sections: slices.map((s) => ({ title: `${lineTarget(symbol.file, s.sink.startLine, s.sink.endLine)}: ${s.sink.text}`, lines: intraLines(s) })),
+      evidence: [AST, { source: "type", confidence: 1 }],
+      caveats: [STATIC_CAVEAT, "statement slice inside one function: values from callers enter through parameters, values from module scope are listed as inputs"],
+      next: [{ tool: "context", args: { target: displayTarget(symbol.id) } }, { tool: "slice", args: { target: displayTarget(symbol.id), mode: "backward" } }],
+      data: { target, slices },
+    };
+  }
+  const result = mode === "forward" ? forwardSlice(graph, source, symbol.id, depth, effects) : backwardSlice(graph, source, symbol.id, depth);
+  const evidence: EvidenceSource[] = [AST];
+  for (const e of result.entries) {
+    if (e.via) evidence.push({ source: e.via.source, confidence: e.via.confidence });
+    for (const fx of e.effects) evidence.push(ev(fx.provenance));
+  }
+  const next: NextStep[] = [];
+  if (mode === "forward") {
+    next.push({ tool: "slice", args: { target: result.start, mode: "backward" } });
+    for (const e of result.entries) if (e.effects.length > 0 && e.target !== result.start) next.push({ tool: "context", args: { target: e.target } });
+  } else {
+    for (const e of result.entries) if (e.entryPoints.length > 0) next.push({ tool: "slice", args: { target: e.target, mode: "forward", effects: true } });
+    next.push({ tool: "context", args: { target: result.start } });
+  }
+  const caveats = [STATIC_CAVEAT];
+  if (mode === "forward") caveats.push("branches without side effects are pruned");
+  if (result.entries.length === 1) caveats.push(mode === "forward" ? "no side effect is reachable from this symbol" : "no project caller found");
+  return {
+    title: `${mode} slice from ${result.start} (${result.entries.length} symbols)`,
+    sections: sliceSections(result),
+    evidence,
+    caveats,
+    next,
+    data: result,
+  };
+}
+
+// ---------------------------------------------------------------- blast
+
+export function blast(session: Session, baseRef: string | undefined, headRef: string | undefined): Packet<BlastReport> {
+  const root = session.root;
+  const repo = repoOf(root);
+  const base = baseRef === undefined ? defaultBase(root) : revParse(root, baseRef);
+  const head = headRef === undefined ? null : revParse(root, headRef);
+  const baseStore = indexAtCommit(root, repo, base, "base");
+  const headStore = head === null ? session.store : indexAtCommit(root, repo, head, "head");
+  let report: BlastReport;
+  try {
+    report = blastRadius(baseStore, headStore, diff(repo, base, head), base, head ?? "working tree");
+  } finally {
+    baseStore.close();
+    if (headStore !== session.store) headStore.close();
+  }
+  const sections: Section[] = [
+    {
+      title: "Summary",
+      lines: [`${report.classification}: ${report.changedFiles.length} source files, ${report.symbols.length} symbols changed, ${report.entryPoints.length} entry points changed`, ...report.changedFiles],
+    },
+    ...report.entryPoints.map((e) => ({ title: `${e.classification} entry point ${e.change}: ${e.kind} ${e.detail}`, lines: [`handler: ${e.target}`] })),
+    ...report.symbols.map((c) => ({
+      title: `${c.classification} ${c.change} ${c.target} [${c.kind}${c.exported ? ", exported" : ""}]`,
+      lines: [
+        `changed lines: ${c.lines}`,
+        ...c.reasons.map((r) => `- ${r}`),
+        ...(c.signature ? [`signature: ${c.signature.before}`, `       -> ${c.signature.after}`] : []),
+        ...(c.externalDependents.length > 0 ? [`used by: ${c.externalDependents.join(", ")}`] : []),
+        ...c.entryPoints.map((e) => `entry: ${e.detail}${e.retryable ? " (retryable)" : ""} via ${e.path.join(" -> ")}`),
+        ...c.effects.transitive.map((e) => `effect: ${e.kind} ${e.operation} ${e.target}`),
+        ...c.effects.added.map((e) => `+ effect: ${e.kind} ${e.operation} ${e.target}`),
+        ...c.effects.removed.map((e) => `- effect: ${e.kind} ${e.operation} ${e.target}`),
+      ],
+    })),
+  ];
+  const next: NextStep[] = [];
+  for (const c of report.symbols) {
+    if (c.classification === "SAFE") continue;
+    if (c.change === "removed") {
+      for (const d of c.externalDependents) next.push({ tool: "context", args: { target: d } });
+    } else if (c.classification === "BREAKING") {
+      next.push({ tool: "callers", args: { target: c.target, depth: 2 } });
+    } else {
+      next.push({ tool: "slice", args: { target: c.target, mode: c.effects.transitive.length > 0 ? "forward" : "backward" } });
+    }
+  }
+  next.push({ tool: "check", args: {} });
+  return {
+    title: `blast radius ${report.base.slice(0, 12)}..${head === null ? "working tree" : head.slice(0, 12)}: ${report.classification}`,
+    sections,
+    evidence: [{ source: "git", confidence: 1 }, AST, { source: "type", confidence: 1 }],
+    caveats: [STATIC_CAVEAT, "the base revision is analyzed with the currently installed node_modules"],
+    next,
+    data: report,
+  };
+}
+
+// ---------------------------------------------------------------- check
+
+interface CheckData {
+  findings: (FindingFact & { verdict: VerdictState })[];
+  hidden: number;
+}
+
+interface PathStep {
+  target: string;
+  at: string;
+}
+
+/** Static rules; with decision.enabled, the decision model judges each finding without a current cached verdict first. */
+export async function check(session: Session, opts: { rule?: string; hideRejected: boolean }): Promise<Packet<CheckData>> {
+  const { decision } = loadRulesConfig(session.root);
+  const all = runChecks(session.root, session.store)
+    .filter((f) => matchesRule(f, opts.rule))
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  if (decision.enabled) await decideFindings(all, session.store, session.root, session.source, decision);
+  // with the decision model off, stored verdicts are ignored too: the output is static only
+  const withVerdicts = all.map((f) => ({ ...f, verdict: decision.enabled ? currentVerdict(f, session.store, session.root, session.source) : null }));
+  // a stale verdict judged different evidence, so it never hides a finding
+  const shown = withVerdicts.filter((f) => !(opts.hideRejected && f.verdict?.verdict === "rejected" && !f.verdict.stale));
+  const evidence: EvidenceSource[] = [{ source: "rule", confidence: 1 }];
+  const next: NextStep[] = [];
+  const sections: Section[] = shown.map((f) => {
+    const e = f.evidence as { path?: PathStep[]; entryPoint?: { target: string }; effect?: { provenance: EvidenceSource }; members?: string[] };
+    if (e.effect) evidence.push(e.effect.provenance);
+    if (f.verdict && !f.verdict.stale) evidence.push(ev(f.verdict.provenance));
+    const lines = [f.message];
+    if (e.path && e.path.length > 0) lines.push(`path: ${e.path.map((p) => `${p.target} (${p.at})`).join(" -> ")}`);
+    if (f.verdict) {
+      const v = f.verdict;
+      lines.push(`decision: ${v.verdict} P(real)=${v.probability.toFixed(2)} by ${v.model}${v.stale ? " (stale: judged different evidence)" : ""}`);
+    }
+    lines.push(`id: ${f.id}`);
+    if (e.entryPoint) next.push({ tool: "slice", args: { target: e.entryPoint.target, mode: "forward", effects: true } });
+    else if (e.members) next.push({ tool: "outline", args: { file: e.members[0]! } });
+    else next.push({ tool: "context", args: { target: lineTarget(f.location.file, f.location.startLine) } });
+    return { title: `${f.severity} ${f.ruleId} ${lineTarget(f.location.file, f.location.startLine)}`, lines };
+  });
+  const counts = (["error", "warning", "note"] as const).map((s) => `${shown.filter((f) => f.severity === s).length} ${s}`);
+  const hidden = withVerdicts.length - shown.length;
+  const caveats = [STATIC_CAVEAT];
+  if (decision.enabled) caveats.push("verdicts are probabilities from a decision model over static evidence");
+  else if (opts.hideRejected) caveats.push("hide-rejected has no effect: the decision model is off (decision.enabled in .skim-rules.yaml)");
+  if (hidden > 0) caveats.push(`${hidden} finding(s) hidden as rejected by the decision model`);
+  return {
+    title: `check: ${shown.length} findings (${counts.join(", ")})${opts.rule ? ` for rule ${opts.rule}` : ""}`,
+    sections: sections.length > 0 ? sections : [{ title: "Findings", lines: ["no findings"] }],
+    evidence,
+    caveats,
+    next,
+    data: { findings: shown, hidden },
+  };
+}
+
+// ---------------------------------------------------------------- guide
+
+export function guide(): Packet<{ guide: string }> {
+  return { title: "skim guide", sections: [{ title: "Usage", lines: GUIDE.trimEnd().split("\n") }], evidence: [], caveats: [], next: [], data: { guide: GUIDE } };
+}

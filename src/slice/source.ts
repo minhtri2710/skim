@@ -1,0 +1,74 @@
+import ts from "typescript";
+import { loadProject, type Project } from "../extract/program.ts";
+import type { EffectFact, SymbolFact } from "../model.ts";
+import { callsAt, conditionsOf, flowMap, intraSlice, scopeOf, type Condition, type FlowNode, type IntraSlice } from "./intra.ts";
+
+/** Source access for slices: snippets from the indexed files, and the compiler-backed intra analyses (loaded on first use). */
+export class SourceView {
+  private project: Project | undefined;
+  private readonly texts = new Map<string, string[]>();
+
+  constructor(readonly root: string) {}
+
+  private lines(file: string): string[] {
+    let lines = this.texts.get(file);
+    if (!lines) {
+      lines = ts.sys.readFile(`${this.root}/${file}`)?.split(/\r?\n/) ?? [];
+      this.texts.set(file, lines);
+    }
+    return lines;
+  }
+
+  /** Lines start..end of a file, each prefixed with its line number. */
+  snippet(file: string, start: number, end: number): string {
+    const lines = this.lines(file);
+    const out: string[] = [];
+    for (let n = start; n <= Math.min(end, lines.length); n++) out.push(`${n}| ${lines[n - 1]}`);
+    return out.join("\n");
+  }
+
+  private loaded(): Project {
+    this.project ??= loadProject(this.root);
+    return this.project;
+  }
+
+  /** Statement-level backward slice of an effect's call site. */
+  effectSlice(symbol: SymbolFact, effect: EffectFact): IntraSlice {
+    const project = this.loaded();
+    const sf = project.sourceFile(symbol.file);
+    const scope = scopeOf(sf, symbol);
+    const call = callsAt(sf, scope, effect.callSite)[0];
+    if (!call) throw new Error(`no call at ${symbol.file}:${effect.callSite.startLine}:${effect.callSite.startCol}; re-run skim index`);
+    return intraSlice(sf, scope, call, project.checker(symbol.file));
+  }
+
+  /** Statement-level backward slices of the outermost calls starting on a line inside the symbol. */
+  lineSlices(symbol: SymbolFact, line: number): IntraSlice[] {
+    const project = this.loaded();
+    const sf = project.sourceFile(symbol.file);
+    const scope = scopeOf(sf, symbol);
+    const calls = callsAt(sf, scope, { startLine: line });
+    const outermost = calls.filter((c) => !calls.some((o) => o !== c && o.pos <= c.pos && c.end <= o.end));
+    return outermost.map((c) => intraSlice(sf, scope, c, project.checker(symbol.file)));
+  }
+
+  /** Conditions deciding whether the first call on a line of the symbol runs; empty when no call starts there. */
+  conditions(symbol: SymbolFact, line: number): Condition[] {
+    const project = this.loaded();
+    const sf = project.sourceFile(symbol.file);
+    const scope = scopeOf(sf, symbol);
+    const call = callsAt(sf, scope, { startLine: line })[0];
+    return call ? conditionsOf(sf, scope, call, project.checker(symbol.file)) : [];
+  }
+
+  /** Raw text of one line. */
+  line(file: string, n: number): string {
+    return this.lines(file)[n - 1] ?? "";
+  }
+
+  flow(symbol: SymbolFact): FlowNode[] {
+    const project = this.loaded();
+    const sf = project.sourceFile(symbol.file);
+    return flowMap(sf, scopeOf(sf, symbol), project.checker(symbol.file));
+  }
+}

@@ -1,0 +1,484 @@
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  EdgeFact,
+  EdgeKind,
+  EffectFact,
+  EffectKind,
+  EntryPointFact,
+  EntryPointKind,
+  FileFact,
+  FindingFact,
+  Provenance,
+  ProvenanceSource,
+  Severity,
+  SymbolFact,
+  SymbolKind,
+  VerdictFact,
+  VerdictValue,
+} from "../model.ts";
+import { DDL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
+
+export const SKIM_DIR = ".skim";
+
+type Row = Record<string, string | number>;
+
+interface ProvenanceRow {
+  prov_source: string;
+  prov_file: string;
+  prov_start_line: number;
+  prov_end_line: number;
+  prov_confidence: number;
+  prov_detail: string;
+}
+
+function provenanceParams(p: Provenance) {
+  return {
+    prov_source: p.source,
+    prov_file: p.file,
+    prov_start_line: p.startLine,
+    prov_end_line: p.endLine,
+    prov_confidence: p.confidence,
+    prov_detail: p.detail,
+  };
+}
+
+function toProvenance(r: ProvenanceRow): Provenance {
+  return {
+    source: r.prov_source as ProvenanceSource,
+    file: r.prov_file,
+    startLine: r.prov_start_line,
+    endLine: r.prov_end_line,
+    confidence: r.prov_confidence,
+    detail: r.prov_detail,
+  };
+}
+
+const PROV_COLS = "prov_source, prov_file, prov_start_line, prov_end_line, prov_confidence, prov_detail";
+const PROV_VALS = "$prov_source, $prov_file, $prov_start_line, $prov_end_line, $prov_confidence, $prov_detail";
+const PROV_SET =
+  "prov_source = excluded.prov_source, prov_file = excluded.prov_file, prov_start_line = excluded.prov_start_line, " +
+  "prov_end_line = excluded.prov_end_line, prov_confidence = excluded.prov_confidence, prov_detail = excluded.prov_detail";
+
+interface SymbolRow {
+  id: string;
+  kind: string;
+  name: string;
+  file: string;
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+  exported: number;
+  signature: string;
+  body_hash: string;
+}
+
+interface EdgeRow extends ProvenanceRow {
+  from_id: string;
+  to_id: string;
+  kind: string;
+}
+
+interface EffectRow extends ProvenanceRow {
+  symbol_id: string;
+  kind: string;
+  target: string;
+  operation: string;
+  idempotent: number;
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+}
+
+interface EntryPointRow extends ProvenanceRow {
+  symbol_id: string;
+  kind: string;
+  retryable: number;
+  detail: string;
+}
+
+interface FindingRow {
+  id: string;
+  rule_id: string;
+  severity: string;
+  message: string;
+  file: string;
+  start_line: number;
+  end_line: number;
+  evidence: string;
+}
+
+interface VerdictRow {
+  finding_id: string;
+  input_hash: string;
+  model: string;
+  verdict: string;
+  probability: number;
+}
+
+function toSymbol(r: SymbolRow): SymbolFact {
+  return {
+    id: r.id,
+    kind: r.kind as SymbolKind,
+    name: r.name,
+    file: r.file,
+    range: { startLine: r.start_line, startCol: r.start_col, endLine: r.end_line, endCol: r.end_col },
+    exported: r.exported === 1,
+    signature: r.signature,
+    bodyHash: r.body_hash,
+  };
+}
+
+function toEdge(r: EdgeRow): EdgeFact {
+  return { fromId: r.from_id, toId: r.to_id, kind: r.kind as EdgeKind, provenance: toProvenance(r) };
+}
+
+function toEffect(r: EffectRow): EffectFact {
+  return {
+    symbolId: r.symbol_id,
+    kind: r.kind as EffectKind,
+    target: r.target,
+    operation: r.operation,
+    idempotent: r.idempotent === 1,
+    callSite: { startLine: r.start_line, startCol: r.start_col, endLine: r.end_line, endCol: r.end_col },
+    provenance: toProvenance(r),
+  };
+}
+
+function toEntryPoint(r: EntryPointRow): EntryPointFact {
+  return {
+    symbolId: r.symbol_id,
+    kind: r.kind as EntryPointKind,
+    retryable: r.retryable === 1,
+    detail: r.detail,
+    provenance: toProvenance(r),
+  };
+}
+
+function toFinding(r: FindingRow): FindingFact {
+  return {
+    id: r.id,
+    ruleId: r.rule_id,
+    severity: r.severity as Severity,
+    message: r.message,
+    location: { file: r.file, startLine: r.start_line, endLine: r.end_line },
+    evidence: JSON.parse(r.evidence),
+  };
+}
+
+function toVerdict(r: VerdictRow): VerdictFact {
+  return {
+    findingId: r.finding_id,
+    inputHash: r.input_hash,
+    model: r.model,
+    verdict: r.verdict as VerdictValue,
+    probability: r.probability,
+  };
+}
+
+const SYMBOL_ORDER = "ORDER BY file, start_line, start_col, id";
+const EDGE_ORDER = "ORDER BY from_id, to_id, kind, prov_start_line";
+const EFFECT_ORDER = "ORDER BY symbol_id, start_line, start_col, kind, target, operation";
+const ENTRY_ORDER = "ORDER BY symbol_id, kind, detail";
+
+/** Deterministic ORDER BY for full-table dumps, by primary key. */
+const DUMP_ORDER: Record<TableName, string> = {
+  meta: "ORDER BY key",
+  files: "ORDER BY path",
+  symbols: "ORDER BY id",
+  edges: EDGE_ORDER,
+  effects: EFFECT_ORDER,
+  entry_points: ENTRY_ORDER,
+  findings: "ORDER BY id",
+  verdicts: "ORDER BY finding_id",
+};
+
+export class SchemaMismatchError extends Error {}
+
+export class Store {
+  readonly db: Database;
+
+  constructor(db: Database) {
+    this.db = db;
+    db.run("PRAGMA foreign_keys = ON");
+    db.run("PRAGMA journal_mode = WAL");
+    initSchema(db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Runs fn in one transaction (a savepoint when nested); rolls back on throw. */
+  transaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
+  }
+
+  getMeta(key: string): string | null {
+    return this.db.query<{ value: string }, { key: string }>("SELECT value FROM meta WHERE key = $key").get({ key })?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .query("INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+      .run({ key, value });
+  }
+
+  /** Row counts of every table. */
+  counts(): Record<TableName, number> {
+    const out = {} as Record<TableName, number>;
+    for (const table of TABLES) out[table] = this.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()?.n ?? 0;
+    return out;
+  }
+
+  upsertFile(f: FileFact): void {
+    this.db
+      .query(
+        `INSERT INTO files (path, content_hash, merkle_hash) VALUES ($path, $content_hash, $merkle_hash)
+         ON CONFLICT (path) DO UPDATE SET content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash`,
+      )
+      .run({ path: f.path, content_hash: f.contentHash, merkle_hash: f.merkleHash });
+  }
+
+  upsertSymbol(s: SymbolFact): void {
+    this.db
+      .query(
+        `INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash)
+         VALUES ($id, $kind, $name, $file, $start_line, $start_col, $end_line, $end_col, $exported, $signature, $body_hash)
+         ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, file = excluded.file,
+           start_line = excluded.start_line, start_col = excluded.start_col, end_line = excluded.end_line,
+           end_col = excluded.end_col, exported = excluded.exported, signature = excluded.signature,
+           body_hash = excluded.body_hash`,
+      )
+      .run({
+        id: s.id,
+        kind: s.kind,
+        name: s.name,
+        file: s.file,
+        start_line: s.range.startLine,
+        start_col: s.range.startCol,
+        end_line: s.range.endLine,
+        end_col: s.range.endCol,
+        exported: s.exported ? 1 : 0,
+        signature: s.signature,
+        body_hash: s.bodyHash,
+      });
+  }
+
+  upsertEdge(e: EdgeFact): void {
+    this.db
+      .query(
+        `INSERT INTO edges (from_id, to_id, kind, ${PROV_COLS}) VALUES ($from_id, $to_id, $kind, ${PROV_VALS})
+         ON CONFLICT (from_id, to_id, kind, prov_start_line) DO UPDATE SET ${PROV_SET}`,
+      )
+      .run({ from_id: e.fromId, to_id: e.toId, kind: e.kind, ...provenanceParams(e.provenance) });
+  }
+
+  upsertEffect(e: EffectFact): void {
+    this.db
+      .query(
+        `INSERT INTO effects (symbol_id, kind, target, operation, idempotent, start_line, start_col, end_line, end_col, ${PROV_COLS})
+         VALUES ($symbol_id, $kind, $target, $operation, $idempotent, $start_line, $start_col, $end_line, $end_col, ${PROV_VALS})
+         ON CONFLICT (symbol_id, start_line, start_col, kind, target, operation) DO UPDATE SET
+           idempotent = excluded.idempotent, end_line = excluded.end_line, end_col = excluded.end_col, ${PROV_SET}`,
+      )
+      .run({
+        symbol_id: e.symbolId,
+        kind: e.kind,
+        target: e.target,
+        operation: e.operation,
+        idempotent: e.idempotent ? 1 : 0,
+        start_line: e.callSite.startLine,
+        start_col: e.callSite.startCol,
+        end_line: e.callSite.endLine,
+        end_col: e.callSite.endCol,
+        ...provenanceParams(e.provenance),
+      });
+  }
+
+  upsertEntryPoint(e: EntryPointFact): void {
+    this.db
+      .query(
+        `INSERT INTO entry_points (symbol_id, kind, retryable, detail, ${PROV_COLS})
+         VALUES ($symbol_id, $kind, $retryable, $detail, ${PROV_VALS})
+         ON CONFLICT (symbol_id, kind, detail) DO UPDATE SET retryable = excluded.retryable, ${PROV_SET}`,
+      )
+      .run({
+        symbol_id: e.symbolId,
+        kind: e.kind,
+        retryable: e.retryable ? 1 : 0,
+        detail: e.detail,
+        ...provenanceParams(e.provenance),
+      });
+  }
+
+  upsertFinding(f: FindingFact): void {
+    this.db
+      .query(
+        `INSERT INTO findings (id, rule_id, severity, message, file, start_line, end_line, evidence)
+         VALUES ($id, $rule_id, $severity, $message, $file, $start_line, $end_line, $evidence)
+         ON CONFLICT (id) DO UPDATE SET rule_id = excluded.rule_id, severity = excluded.severity,
+           message = excluded.message, file = excluded.file, start_line = excluded.start_line,
+           end_line = excluded.end_line, evidence = excluded.evidence`,
+      )
+      .run({
+        id: f.id,
+        rule_id: f.ruleId,
+        severity: f.severity,
+        message: f.message,
+        file: f.location.file,
+        start_line: f.location.startLine,
+        end_line: f.location.endLine,
+        evidence: JSON.stringify(f.evidence),
+      });
+  }
+
+  upsertVerdict(v: VerdictFact): void {
+    this.db
+      .query(
+        `INSERT INTO verdicts (finding_id, input_hash, model, verdict, probability)
+         VALUES ($finding_id, $input_hash, $model, $verdict, $probability)
+         ON CONFLICT (finding_id) DO UPDATE SET input_hash = excluded.input_hash, model = excluded.model,
+           verdict = excluded.verdict, probability = excluded.probability`,
+      )
+      .run({
+        finding_id: v.findingId,
+        input_hash: v.inputHash,
+        model: v.model,
+        verdict: v.verdict,
+        probability: v.probability,
+      });
+  }
+
+  /**
+   * Removes the file row; its symbols cascade, and their edges, effects and entry points cascade from them.
+   * Entry points the file registers for handlers declared elsewhere are owned by the file through provenance.
+   */
+  deleteFactsForFile(path: string): void {
+    this.db.query("DELETE FROM entry_points WHERE prov_file = $path").run({ path });
+    this.db.query("DELETE FROM files WHERE path = $path").run({ path });
+  }
+
+  deleteAllFindings(): void {
+    this.db.run("DELETE FROM findings");
+  }
+
+  getFile(path: string): FileFact | null {
+    const r = this.db
+      .query<{ path: string; content_hash: string; merkle_hash: string }, { path: string }>(
+        "SELECT path, content_hash, merkle_hash FROM files WHERE path = $path",
+      )
+      .get({ path });
+    return r ? { path: r.path, contentHash: r.content_hash, merkleHash: r.merkle_hash } : null;
+  }
+
+  listFiles(): FileFact[] {
+    return this.db
+      .query<{ path: string; content_hash: string; merkle_hash: string }, []>(
+        "SELECT path, content_hash, merkle_hash FROM files ORDER BY path",
+      )
+      .all()
+      .map((r) => ({ path: r.path, contentHash: r.content_hash, merkleHash: r.merkle_hash }));
+  }
+
+  getSymbol(id: string): SymbolFact | null {
+    const r = this.db.query<SymbolRow, { id: string }>("SELECT * FROM symbols WHERE id = $id").get({ id });
+    return r ? toSymbol(r) : null;
+  }
+
+  listSymbols(file?: string): SymbolFact[] {
+    const rows =
+      file === undefined
+        ? this.db.query<SymbolRow, []>(`SELECT * FROM symbols ${SYMBOL_ORDER}`).all()
+        : this.db.query<SymbolRow, { file: string }>(`SELECT * FROM symbols WHERE file = $file ${SYMBOL_ORDER}`).all({ file });
+    return rows.map(toSymbol);
+  }
+
+  edgesFrom(fromId: string): EdgeFact[] {
+    return this.db
+      .query<EdgeRow, { id: string }>(`SELECT * FROM edges WHERE from_id = $id ${EDGE_ORDER}`)
+      .all({ id: fromId })
+      .map(toEdge);
+  }
+
+  edgesTo(toId: string): EdgeFact[] {
+    return this.db
+      .query<EdgeRow, { id: string }>(`SELECT * FROM edges WHERE to_id = $id ${EDGE_ORDER}`)
+      .all({ id: toId })
+      .map(toEdge);
+  }
+
+  listEdges(kind?: EdgeKind): EdgeFact[] {
+    const rows =
+      kind === undefined
+        ? this.db.query<EdgeRow, []>(`SELECT * FROM edges ${EDGE_ORDER}`).all()
+        : this.db.query<EdgeRow, { kind: string }>(`SELECT * FROM edges WHERE kind = $kind ${EDGE_ORDER}`).all({ kind });
+    return rows.map(toEdge);
+  }
+
+  effectsOf(symbolId: string): EffectFact[] {
+    return this.db
+      .query<EffectRow, { id: string }>(`SELECT * FROM effects WHERE symbol_id = $id ${EFFECT_ORDER}`)
+      .all({ id: symbolId })
+      .map(toEffect);
+  }
+
+  listEffects(): EffectFact[] {
+    return this.db.query<EffectRow, []>(`SELECT * FROM effects ${EFFECT_ORDER}`).all().map(toEffect);
+  }
+
+  listEntryPoints(): EntryPointFact[] {
+    return this.db.query<EntryPointRow, []>(`SELECT * FROM entry_points ${ENTRY_ORDER}`).all().map(toEntryPoint);
+  }
+
+  listFindings(): FindingFact[] {
+    return this.db
+      .query<FindingRow, []>("SELECT * FROM findings ORDER BY file, start_line, rule_id, id")
+      .all()
+      .map(toFinding);
+  }
+
+  getVerdict(findingId: string): VerdictFact | null {
+    const r = this.db
+      .query<VerdictRow, { id: string }>("SELECT * FROM verdicts WHERE finding_id = $id")
+      .get({ id: findingId });
+    return r ? toVerdict(r) : null;
+  }
+
+  /** Every row of every table in primary-key order; used to check index idempotency. */
+  dump(): Record<TableName, Row[]> {
+    const out = {} as Record<TableName, Row[]>;
+    for (const table of TABLES) {
+      out[table] = this.db.query<Row, []>(`SELECT * FROM ${table} ${DUMP_ORDER[table]}`).all();
+    }
+    return out;
+  }
+}
+
+function initSchema(db: Database): void {
+  const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
+  if (version === SCHEMA_VERSION) return;
+  const tables = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get()?.n ?? 0;
+  if (version === 0 && tables === 0) {
+    db.transaction(() => db.run(DDL))();
+    return;
+  }
+  throw new SchemaMismatchError(
+    `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}; delete the ${SKIM_DIR} directory and re-run skim index`,
+  );
+}
+
+/** Opens a database file (or ":memory:") and creates schema v1 when it is empty. */
+export function openDatabase(path: string): Store {
+  return new Store(new Database(path, { create: true, strict: true }));
+}
+
+/** Opens <root>/.skim/skim.db. */
+export function open(root: string): Store {
+  const dir = join(root, SKIM_DIR);
+  mkdirSync(dir, { recursive: true });
+  return openDatabase(join(dir, "skim.db"));
+}

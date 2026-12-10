@@ -1,0 +1,16 @@
+forbidden:
+  - name: ui-not-to-db
+    severity: error
+    from: { path: "^src/ui/" }
+    to: { path: "^src/db\\.ts$" }
+noCircular:
+  severity: warning
+layers:
+  - { name: ui, path: "^src/ui/" }
+  - { name: api, path: "^src/(routes|consumers)/|^src/server\\.ts$" }
+  - { name: infra, path: "^src/(db|events)\\.ts$|^src/clients/" }
+  - { name: domain, path: "^src/domain/" }
+idempotency:
+  enabled: true
+  severity: error
+  extraGuards: []
