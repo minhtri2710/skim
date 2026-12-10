@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { packageOfDeclaration, packageOfSpecifier } from "../extract/modules.ts";
+import { importedPackage, packageOfDeclaration } from "../extract/modules.ts";
 import type { Project } from "../extract/program.ts";
 import type { Language } from "../lang/registry.ts";
 import {
@@ -225,14 +225,8 @@ export class TsTaintAnalyzer {
 
   /** Package of the callee: the import its root name comes from, else the package of the member's declaration; "" for project code, "?" when unknown. */
   private moduleOf(callee: ts.Expression): string {
-    const root = rootIdentifier(callee);
-    const decl = root && this.checker.getSymbolAtLocation(root)?.declarations?.[0];
-    if (decl && (ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl) || ts.isImportEqualsDeclaration(decl))) {
-      let n: ts.Node = decl;
-      while (!ts.isImportDeclaration(n) && !ts.isImportEqualsDeclaration(n) && n.parent) n = n.parent;
-      const spec = ts.isImportDeclaration(n) ? n.moduleSpecifier : ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) ? n.moduleReference.expression : undefined;
-      if (spec && ts.isStringLiteralLike(spec) && !spec.text.startsWith(".") && !spec.text.startsWith("/")) return packageOfSpecifier(spec.text);
-    }
+    const imported = importedPackage(unwrap(callee), this.checker);
+    if (imported !== undefined) return imported;
     const x = unwrap(callee);
     const nameNode = ts.isPropertyAccessExpression(x) ? x.name : ts.isIdentifier(x) ? x : undefined;
     let sym = nameNode && this.checker.getSymbolAtLocation(nameNode);

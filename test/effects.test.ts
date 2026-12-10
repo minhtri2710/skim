@@ -175,18 +175,22 @@ describe("NestJS controllers and message handlers", () => {
   write(
     "src/stubs.d.ts",
     `declare module "@nestjs/common" { export function Controller(prefix?: string): ClassDecorator; export function Post(path?: string): MethodDecorator; export function Get(path?: string): MethodDecorator; }
-declare module "@nestjs/microservices" { export function EventPattern(pattern: string): MethodDecorator; }
+declare module "@nestjs/microservices" { export function EventPattern(pattern: string): MethodDecorator; export class ClientProxy { send(pattern: unknown, data: unknown): unknown; emit(pattern: unknown, data: unknown): unknown; } }
 `,
   );
   write(
     "src/payments.controller.ts",
     `import { Controller, Get, Post } from "@nestjs/common";
-import { EventPattern } from "@nestjs/microservices";
+import { ClientProxy, EventPattern } from "@nestjs/microservices";
 
 @Controller("webhooks")
 export class PaymentsController {
+  constructor(private readonly client: ClientProxy) {}
+
   @Post("stripe")
-  stripe() {}
+  stripe() {
+    this.client.emit("payment.captured", {});
+  }
 
   @Get()
   list() {}
@@ -196,7 +200,12 @@ export class PaymentsController {
 }
 `,
   );
-  const eps = analyze(dir).flatMap((f) => f.entryPoints).map((e) => [e.symbolId, e.kind, e.retryable, e.detail]);
+  const out = analyze(dir);
+  const eps = out.flatMap((f) => f.entryPoints).map((e) => [e.symbolId, e.kind, e.retryable, e.detail]);
+
+  test("ClientProxy emit publishes to the pattern its handler consumes", () => {
+    expect(out.flatMap((f) => f.effects).map((e) => [e.symbolId, e.kind, e.target])).toEqual([["src/payments.controller.ts#PaymentsController.stripe", "queue-publish", "nest:payment.captured"]]);
+  });
 
   test("route prefix from @Controller, retryable webhooks and event handlers", () => {
     expect(eps).toEqual([
@@ -204,5 +213,25 @@ export class PaymentsController {
       ["src/payments.controller.ts#PaymentsController.list", "webhook", false, "GET /webhooks"],
       ["src/payments.controller.ts#PaymentsController.stripe", "webhook", true, "POST /webhooks/stripe"],
     ]);
+  });
+});
+
+describe("NestJS resolved through tsconfig paths to project source", () => {
+  // the NestJS repository itself: @nestjs/common is a path alias of packages/common
+  const dir = mkdtempSync(join(tmpdir(), "skim-nest-src-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  };
+  write(
+    "tsconfig.json",
+    JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", experimentalDecorators: true, types: [], baseUrl: ".", paths: { "@nestjs/common": ["./packages/common"] } } }),
+  );
+  write("packages/common/index.ts", "export function Controller(prefix?: string): ClassDecorator { return () => { void prefix; }; }\nexport function Get(path?: string): MethodDecorator { return () => { void path; }; }\n");
+  write("sample/cats.controller.ts", `import { Controller, Get } from "@nestjs/common";\n\n@Controller("cats")\nexport class CatsController {\n  @Get()\n  list() {}\n}\n`);
+
+  test("decorators keep the package the import names", () => {
+    expect(analyze(dir).flatMap((f) => f.entryPoints).map((e) => [e.symbolId, e.detail])).toEqual([["sample/cats.controller.ts#CatsController.list", "GET /cats"]]);
   });
 });

@@ -7,6 +7,7 @@ import { languageOf, type Language } from "../lang/registry.ts";
 import { staticText, tsArg } from "./catalog.ts";
 import { routeEntry } from "./routes.ts";
 import type { Project } from "./program.ts";
+import { importedPackage } from "./modules.ts";
 import { lineOf, type SymbolTable } from "./symbols.ts";
 
 const ROUTE_PACKAGES = new Set(["express", "express-serve-static-core", "fastify", "hono", "koa-router", "@koa/router"]);
@@ -110,7 +111,8 @@ class EntryPointCollector {
       (ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []) : []).map((d) => {
         const call = ts.isCallExpression(d.expression) ? d.expression : undefined;
         const callee = call ? call.expression : d.expression;
-        const pkg = this.extractor.externalOf(callee, this.checker)?.pkg;
+        // the import names the framework even when tsconfig paths resolve it to project source (a monorepo of the framework)
+        const pkg = importedPackage(callee, this.checker) ?? this.extractor.externalOf(callee, this.checker)?.pkg;
         return { node: d, name: callee.getText(), args: (call?.arguments ?? []).map((a) => tsArg(a, this.checker)), modules: pkg ? [pkg] : [] };
       });
     const visit = (node: ts.Node): void => {

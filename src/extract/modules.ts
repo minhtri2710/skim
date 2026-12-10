@@ -38,6 +38,23 @@ export function packageOfDeclaration(displayPath: string, decl: ts.Node | undefi
   return first ?? displayPath;
 }
 
+/**
+ * Package named by the bare import an expression's root identifier comes from ("@nestjs/common" for Get in
+ * import { Get } from "@nestjs/common"), whether it resolves to node_modules or, through tsconfig paths, to
+ * project source; undefined for local names and relative imports.
+ */
+export function importedPackage(expr: ts.Expression, checker: ts.TypeChecker): string | undefined {
+  let root: ts.Expression = expr;
+  while (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root)) root = root.expression;
+  if (!ts.isIdentifier(root)) return undefined;
+  const decl = checker.getSymbolAtLocation(root)?.declarations?.[0];
+  if (!decl || !(ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl) || ts.isImportEqualsDeclaration(decl))) return undefined;
+  let n: ts.Node = decl;
+  while (!ts.isImportDeclaration(n) && !ts.isImportEqualsDeclaration(n) && n.parent) n = n.parent;
+  const spec = ts.isImportDeclaration(n) ? n.moduleSpecifier : ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) ? n.moduleReference.expression : undefined;
+  return spec && ts.isStringLiteralLike(spec) && !spec.text.startsWith(".") && !spec.text.startsWith("/") ? packageOfSpecifier(spec.text) : undefined;
+}
+
 function externalModuleId(pkg: string): string {
   return `ext:${pkg}#<module>`;
 }

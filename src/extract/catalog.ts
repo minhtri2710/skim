@@ -358,6 +358,11 @@ function amqp(ctx: SinkContext): SinkMatch | null {
   }
 }
 
+/** NestJS ClientProxy: send (request-response) and emit (event) publish to @MessagePattern/@EventPattern consumers. */
+function nestClient(ctx: SinkContext): SinkMatch {
+  return { kind: "queue-publish", operation: "publish", idempotent: false, target: `nest:${describe(args(ctx)[0], ctx.checker)}`, confidence: 1 };
+}
+
 function bullmq(ctx: SinkContext): SinkMatch | null {
   const [a0, , a2] = args(ctx);
   switch (ctx.ext.member) {
@@ -496,6 +501,7 @@ const CATALOG: readonly CatalogEntry[] = [
   { packages: ["kafkajs", "kafka-lite"], member: /^(send|sendBatch|run)$/, classify: kafka },
   { packages: ["amqplib"], member: /^(publish|sendToQueue|consume)$/, classify: amqp },
   { packages: ["bullmq"], member: /^(add|addBulk|Worker)$/, classify: bullmq },
+  { packages: ["@nestjs/microservices"], member: /^(send|emit)$/, classify: nestClient },
   {
     packages: ["@smithy/smithy-client", "@aws-sdk/smithy-client", "@aws-sdk/client-sqs", "@aws-sdk/client-sns", "@aws-sdk/client-s3"],
     member: /^send$/,
