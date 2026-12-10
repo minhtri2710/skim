@@ -42,6 +42,11 @@ export const RULES = {
     description:
       "An imported package has neither bundled type declarations nor a DefinitelyTyped @types package, so skim cannot resolve calls and side effects through it.",
   },
+  taint: {
+    title: "Untrusted input reaches a dangerous sink",
+    description:
+      "Request data (body, query, params, headers, cookies) flows without a sanitizer into a sink such as a raw SQL string, a shell command, eval, a file path, a redirect, an outbound URL, HTML or a deserializer.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

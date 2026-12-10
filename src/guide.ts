@@ -63,7 +63,10 @@ Which tool for which question (CLI command / MCP tool):
       forbidden imports, layers and cycles from .skim-rules.yaml, and idempotency: retryable
       webhooks and queue consumers that write without an upsert, dedupe check or idempotency key;
       package rules (undeclared, dev-in-prod, deprecated, types:missing) are on by default;
-      orphans, allowed and reachable (transitive) rules apply when configured
+      orphans, allowed and reachable (transitive) rules apply when configured;
+      taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
+      HTML or deserializers (TS/JS across calls; Python, Go, Java within one function, confidence
+      0.5); add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false
   Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
       System One decision model (Jev /v1/systemone API) for P(real) of each finding
 

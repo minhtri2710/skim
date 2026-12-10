@@ -190,7 +190,7 @@ export async function indexRevision(ws: Workspace, repo: Repo, rev: Exclude<Revi
     try {
       const at = loadWorkspace(join(worktree, relative(repo.top, ws.root)));
       await indexWorkspace(at, store);
-      runChecks(at, store);
+      await runChecks(at, store);
       store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
       store.db.run("PRAGMA journal_mode = DELETE");
     } finally {

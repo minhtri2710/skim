@@ -6,11 +6,14 @@ import type { Workspace } from "../workspace/workspace.ts";
 import { allowedFindings, cycleFindings, forbiddenFindings, layerFindings, orphanFindings, reachableFindings } from "./arch.ts";
 import { idempotencyFindings } from "./idempotency.ts";
 import { packageFindings } from "./packages.ts";
+import { taintFindings } from "./taint.ts";
 
 /** Evaluates every rule on the current index and replaces the stored findings in one transaction. */
-export function runChecks(ws: Workspace, store: Store): FindingFact[] {
+export async function runChecks(ws: Workspace, store: Store): Promise<FindingFact[]> {
   const config = ws.config;
   const graph = new CallGraph(store);
+  const source = new SourceView(ws);
+  const taint = await taintFindings(ws, store, source, config);
   const findings = [
     ...forbiddenFindings(store, config),
     ...layerFindings(store, config),
@@ -19,7 +22,8 @@ export function runChecks(ws: Workspace, store: Store): FindingFact[] {
     ...allowedFindings(store, config),
     ...reachableFindings(store, config),
     ...packageFindings(store, ws, config),
-    ...idempotencyFindings(graph, new SourceView(ws), config),
+    ...idempotencyFindings(graph, source, config),
+    ...taint,
   ];
   store.transaction(() => {
     store.deleteAllFindings();

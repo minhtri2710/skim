@@ -81,6 +81,33 @@ const entryPointRule = z
     path: ["language"],
   });
 
+/** A taint source, sink or sanitizer: a regex over the access chain or callee ("req\\.query\\..*", "subprocess\\.run"), and/or a call matcher. */
+const matcherShape = {
+  language: z.enum(LANGUAGES).optional(),
+  pattern: regex.optional(),
+  module: regex.optional(),
+  member: regex.optional(),
+};
+const hasMatcher = (m: { pattern?: string | undefined; module?: string | undefined; member?: string | undefined }) => m.pattern !== undefined || m.module !== undefined || m.member !== undefined;
+const MATCHER_HINT = "set pattern, or module and/or member";
+const taintMatcher = z.object(matcherShape).strict().refine(hasMatcher, MATCHER_HINT);
+/** arg: the positional argument (0-based) that must not be tainted; every argument when omitted. */
+const taintSink = z
+  .object({ ...matcherShape, arg: z.int().min(0).optional() })
+  .strict()
+  .refine(hasMatcher, MATCHER_HINT);
+
+const taintRule = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase letters, digits and '-'"),
+    severity: severity.default("error"),
+    title: z.string().min(1).optional(),
+    sources: z.array(taintMatcher).default([]),
+    sinks: z.array(taintSink).default([]),
+    sanitizers: z.array(taintMatcher).default([]),
+  })
+  .strict();
+
 const probability = z.number().min(0).max(1);
 
 /** Opt-in System One decision model (Jev /v1/systemone API); disabled by default, so skim stays static and offline. */
@@ -164,6 +191,9 @@ const RulesConfigSchema = z
     decision: decision.prefault({}),
     /** Extra side-effect and entry-point patterns, applied before the built-in catalog by the same matcher. */
     effects: z.array(effectRule).default([]),
+    /** Source-to-sink rules on top of the built-in catalog; a built-in id adds sources, sinks and sanitizers to that rule. */
+    taint: z.array(taintRule).default([]),
+    taintEnabled: z.boolean().default(true),
     entryPoints: z.array(entryPointRule).default([]),
   })
   .strict();

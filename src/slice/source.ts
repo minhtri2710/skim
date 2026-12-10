@@ -39,7 +39,8 @@ export class SourceView {
     return out.join("\n");
   }
 
-  private loaded(file: string): Project {
+  /** The TypeScript project owning a file, loaded once per workspace project. */
+  loaded(file: string): Project {
     const wp = this.workspace.projectOf(file);
     if (!wp) throw new Error(`no workspace project owns ${file}`);
     let project = this.projects.get(wp.name);

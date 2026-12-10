@@ -134,10 +134,10 @@ describe("tree-sitter languages", () => {
   });
 });
 
-describe("effects and entry points of python, go and java", () => {
+describe("effects and entry points of python, go and java", async () => {
   const effects = store.listEffects().map((e) => [e.symbolId, e.kind, e.operation, e.idempotent, e.target, e.provenance.source]);
   const entries = store.listEntryPoints().map((e) => [e.symbolId, e.kind, e.retryable, e.detail]);
-  const findings = runChecks(loadWorkspace(FIXTURE), store).filter((f) => f.ruleId === "idempotency");
+  const findings = (await runChecks(loadWorkspace(FIXTURE), store)).filter((f) => f.ruleId === "idempotency");
   const findingAt = (file: string) => findings.filter((f) => f.location.file === file).map((f) => f.location.startLine);
 
   test("sinks are classified from imports, receivers and SQL literals", () => {
@@ -197,7 +197,7 @@ describe("effects and entry points of python, go and java", () => {
     expect(s.listEntryPoints().filter((e) => e.symbolId === "py/hooks/billing.py#on_invoice").map((e) => [e.kind, e.retryable, e.detail])).toEqual([
       ["queue", true, "consumer.handler invoices"],
     ]);
-    const finding = runChecks(loadWorkspace(root), s).find((f) => f.location.file === "py/hooks/billing.py");
+    const finding = (await runChecks(loadWorkspace(root), s)).find((f) => f.location.file === "py/hooks/billing.py");
     expect(finding?.location.startLine).toBe(7);
   });
 });

@@ -44,7 +44,7 @@ function fixture(rules: string): string {
 async function findings(root: string, family: string): Promise<string[]> {
   const store = openDatabase(":memory:");
   await indexAt(root, store);
-  return runChecks(loadWorkspace(root), store)
+  return (await runChecks(loadWorkspace(root), store))
     .filter((f: FindingFact) => f.ruleId === family || f.ruleId.startsWith(`${family}:`))
     .map((f) => `${f.ruleId} ${f.location.file}:${f.location.startLine} ${f.message}`)
     .sort();

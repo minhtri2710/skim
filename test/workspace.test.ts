@@ -73,7 +73,7 @@ describe("workspace", () => {
     const store = openDatabase(":memory:");
     const session = new Session(root, store);
     await session.refresh();
-    const findings = runChecks(session.workspace, store).map((f) => `${f.ruleId} ${f.location.file}`);
+    const findings = (await runChecks(session.workspace, store)).map((f) => `${f.ruleId} ${f.location.file}`);
     expect(findings).toContain("idempotency alpha/src/routes/webhooks.ts");
     expect(findings).toContain("idempotency beta/src/routes/webhooks.ts");
     const data = outline(session, "beta/src/db.ts").data;

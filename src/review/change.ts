@@ -63,13 +63,13 @@ export interface Change {
 }
 
 /** Stores of base and head; the working tree is the session's own index. Closes cached stores afterwards. */
-async function withStores<T>(session: ChangeContext, repo: Repo, base: string, head: Revision, fn: (base: Store, head: Store) => T): Promise<T> {
+async function withStores<T>(session: ChangeContext, repo: Repo, base: string, head: Revision, fn: (base: Store, head: Store) => Promise<T>): Promise<T> {
   const ws = session.workspace;
   const baseStore = await indexRevision(ws, repo, { kind: "commit", sha: base }, "base");
   let headStore: Store | undefined;
   try {
     headStore = head.kind === "worktree" ? session.store : await indexRevision(ws, repo, head, "head");
-    return fn(baseStore, headStore);
+    return await fn(baseStore, headStore);
   } finally {
     baseStore.close();
     if (headStore !== undefined && headStore !== session.store) headStore.close();
@@ -83,10 +83,10 @@ async function withStores<T>(session: ChangeContext, repo: Repo, base: string, h
 export async function analyzeChange(session: ChangeContext, base: string, head: Revision, withFindings: boolean): Promise<Change> {
   const repo = repoOf(session.root);
   const diffs = diff(repo, pathMap(session.workspace, repo), base, head);
-  return withStores(session, repo, base, head, (baseStore, headStore) => {
+  return withStores(session, repo, base, head, async (baseStore, headStore) => {
     const report = blastRadius(baseStore, headStore, diffs, base, revisionLabel(head));
     if (!withFindings) return { repo, base, head, diffs, report, headFindings: [], findings: { introduced: [], resolved: [], moved: 0 } };
-    const headFindings = head.kind === "worktree" ? runChecks(session.workspace, session.store) : headStore.listFindings();
+    const headFindings = head.kind === "worktree" ? await runChecks(session.workspace, session.store) : headStore.listFindings();
     return { repo, base, head, diffs, report, headFindings, findings: diffFindings(baseStore.listFindings(), headFindings) };
   });
 }

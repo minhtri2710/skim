@@ -9,7 +9,7 @@ const BUILTINS = new Set(builtinModules.filter((m) => !m.startsWith("_")));
 const TS_LIB_FILE = /^lib(\.[\w-]+)*\.d\.ts$/;
 
 /** Package of a bare specifier: "@scope/name/sub" -> "@scope/name", "fs/promises" -> "node:fs/promises". */
-function packageOfSpecifier(spec: string): string {
+export function packageOfSpecifier(spec: string): string {
   const bare = spec.startsWith("node:") ? spec.slice(5) : spec;
   if (BUILTINS.has(bare)) return `node:${bare}`;
   const parts = spec.split("/");

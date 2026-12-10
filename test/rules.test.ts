@@ -26,7 +26,7 @@ function copyFixture(): string {
 async function check(root: string): Promise<FindingFact[]> {
   const store = openDatabase(":memory:");
   await indexAt(root, store);
-  return runChecks(loadWorkspace(root), store);
+  return await runChecks(loadWorkspace(root), store);
 }
 
 function edit(root: string, file: string, from: string, to: string): void {
@@ -41,9 +41,9 @@ const summary = (fs: readonly FindingFact[]) => fs.map((f) => `${f.ruleId} ${f.l
 const fixtureStore = openDatabase(":memory:");
 await indexAt(FIXTURE, fixtureStore);
 
-describe("rules on the fixture", () => {
+describe("rules on the fixture", async () => {
   const store = fixtureStore;
-  const findings = runChecks(loadWorkspace(FIXTURE), store);
+  const findings = await runChecks(loadWorkspace(FIXTURE), store);
 
   test("one forbidden ui->db finding, one cycle, and idempotency findings for the unguarded webhook and consumer only", async () => {
     expect(summary(findings)).toEqual([
@@ -68,7 +68,7 @@ describe("rules on the fixture", () => {
 
   test("findings are stored and identical across runs", async () => {
     expect(store.listFindings().map((f) => f.id)).toEqual(findings.map((f) => f.id));
-    expect(runChecks(loadWorkspace(FIXTURE), store).map((f) => f.id)).toEqual(findings.map((f) => f.id));
+    expect((await runChecks(loadWorkspace(FIXTURE), store)).map((f) => f.id)).toEqual(findings.map((f) => f.id));
     expect((await check(FIXTURE)).map((f) => f.id)).toEqual(findings.map((f) => f.id));
   });
 

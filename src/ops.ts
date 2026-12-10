@@ -430,7 +430,7 @@ interface PathStep {
  */
 export async function check(session: Session, opts: { rule?: string; hideRejected: boolean; newSince?: string }): Promise<Packet<CheckData>> {
   const { decision } = session.workspace.config;
-  const current = runChecks(session.workspace, session.store);
+  const current = await runChecks(session.workspace, session.store);
   const since = opts.newSince === undefined ? undefined : revParse(session.root, opts.newSince);
   const scoped = since === undefined ? current : diffFindings(await baseFindings(session, since), current).introduced;
   const all = scoped.filter((f) => matchesRule(f, opts.rule)).sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
@@ -442,11 +442,13 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
   const evidence: EvidenceSource[] = [{ source: "rule", confidence: 1 }];
   const next: NextStep[] = [];
   const sections: Section[] = shown.map((f) => {
-    const e = f.evidence as { path?: PathStep[]; entryPoint?: { target: string }; effect?: { provenance: EvidenceSource }; members?: string[] };
+    const e = f.evidence as { path?: PathStep[]; entryPoint?: { target: string }; effect?: { provenance: EvidenceSource }; provenance?: EvidenceSource; members?: string[]; steps?: string[] };
     if (e.effect) evidence.push(e.effect.provenance);
+    if (e.provenance) evidence.push({ source: e.provenance.source, confidence: e.provenance.confidence });
     if (f.verdict && !f.verdict.stale) evidence.push(ev(f.verdict.provenance));
     const lines = [f.message];
     if (e.path && e.path.length > 0) lines.push(`path: ${e.path.map((p) => `${p.target} (${p.at})`).join(" -> ")}`);
+    if (e.steps && e.steps.length > 0) lines.push(`flow: ${e.steps.join(" -> ")}`);
     if (f.verdict) {
       const v = f.verdict;
       lines.push(`decision: ${v.verdict} P(real)=${v.probability.toFixed(2)} by ${v.model}${v.stale ? " (stale: judged different evidence)" : ""}`);
