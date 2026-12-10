@@ -20,6 +20,8 @@ interface Installed {
 }
 
 const DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"] as const;
+/** Tool configuration (vite.config.ts, playwright.config.ts): it runs in development and CI, never in production. */
+const TOOL_CONFIG = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
 
 function keysOf(json: Record<string, unknown>, field: string): string[] {
   const v = json[field];
@@ -121,7 +123,7 @@ function finding(ruleId: string, severity: Severity, e: ImportEdge, message: str
 
 /**
  * Package rules for TypeScript and JavaScript files: imports of deprecated packages, of packages missing from the
- * nearest package.json, of devDependencies from non-test code, and of installed packages without types. Files
+ * nearest package.json, of devDependencies from code other than tests and tool config, and of installed packages without types. Files
  * without a package.json above them are not checked against a manifest.
  */
 export function packageFindings(store: Store, ws: Workspace, config: RulesConfig): FindingFact[] {
@@ -139,7 +141,7 @@ export function packageFindings(store: Store, ws: Workspace, config: RulesConfig
     if (undeclared && manifest && !manifest.dependencies.has(pkg) && !manifest.devOnly.has(pkg)) {
       out.push(finding("undeclared", undeclared.severity, e, `${e.from} imports ${pkg}, which ${manifest.path} does not declare`, { package: pkg, manifest: manifest.path }));
     }
-    if (devInProd && manifest?.devOnly.has(pkg) && !tests.test(e.from)) {
+    if (devInProd && manifest?.devOnly.has(pkg) && !tests.test(e.from) && !TOOL_CONFIG.test(e.from)) {
       out.push(
         finding("dev-in-prod", devInProd.severity, e, `${e.from} imports ${pkg}, declared only in devDependencies of ${manifest.path}`, { package: pkg, manifest: manifest.path }),
       );

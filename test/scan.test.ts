@@ -65,7 +65,7 @@ describe("secret scanner", () => {
     expect(where("secrets:generic")).toEqual([".env.local:1", ".env:1", "config/not-secrets.py:5", "config/settings.py:1"]);
   });
 
-  test("credential-named keys holding URLs, emails, placeholders, env var names or class names are not secrets; a URL with a password is", () => {
+  test("credential-named keys holding URLs, emails, file paths, placeholders, env var names or class names are not secrets; a URL with a password is", () => {
     expect(where("secrets:generic").filter((w) => w.startsWith("config/not-secrets.py") || w.startsWith("config/graph.json"))).toEqual(["config/not-secrets.py:5"]);
   });
 

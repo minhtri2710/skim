@@ -38,6 +38,7 @@ function fixture(rules: string): string {
   write(root, "src/util/legacy.ts", 'import { legacy } from "old-lib";\nimport untyped from "untyped-lib";\nexport const both = [legacy, untyped];\n');
   write(root, "src/util/unused.ts", "export const nothing = 0;\n");
   write(root, "src/db.test.ts", 'import { PrismaClient } from "prisma-lite";\nexport const client = new PrismaClient();\n');
+  write(root, "src/seed.config.ts", 'import { PrismaClient } from "prisma-lite";\nexport default new PrismaClient();\n');
   return root;
 }
 
@@ -87,7 +88,7 @@ typesMissing: null
     expect(await findings(defaults, "undeclared")).toEqual(["undeclared src/events.ts:1 src/events.ts imports kafka-lite, which package.json does not declare"]);
   });
 
-  test("dev-in-prod: non-test code importing a devDependency; test files may", async () => {
+  test("dev-in-prod: non-test code importing a devDependency; test files and tool config may", async () => {
     expect(await findings(defaults, "dev-in-prod")).toEqual(["dev-in-prod src/db.ts:2 src/db.ts imports prisma-lite, declared only in devDependencies of package.json"]);
   });
 

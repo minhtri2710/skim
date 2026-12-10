@@ -35,12 +35,14 @@ const NOT_A_CREDENTIAL = /[()[\]{}\\|<>;,\s]|^\$|^%\(/;
 /** A URL without a password in it (an endpoint, not a credential). */
 const PLAIN_URL = /^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)/i;
 const EMAIL = /^[^@\s]+@[\w-]+(\.[\w-]+)+$/;
+/** A relative file path with an extension ("playwright/.auth/user.json"); base64 and hex credentials end without one. */
+const FILE_PATH = /^(?:\.{1,2}\/)?(?:[\w@.-]+\/)+[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,5}$/;
 /** Digit-free words: snake, kebab or dotted words, CamelCase or camelCase names (env var names, DI tokens, placeholders). */
 const WORDS = /^(?:[A-Za-z]+(?:[_.-][A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]*)+)$/;
 
-/** Values a credential-named key holds that are not credentials: endpoints, addresses and identifier words. */
+/** Values a credential-named key holds that are not credentials: endpoints, addresses, file paths and identifier words. */
 function notACredential(value: string): boolean {
-  return NOT_A_CREDENTIAL.test(value) || PLAIN_URL.test(value) || EMAIL.test(value) || WORDS.test(value);
+  return NOT_A_CREDENTIAL.test(value) || PLAIN_URL.test(value) || EMAIL.test(value) || FILE_PATH.test(value) || WORDS.test(value);
 }
 const ENV_LIKE = /^\.env(\..+)?$|\.(properties|ini|cfg|conf)$/;
 /** Env files meant for committing: templates without real values. */
