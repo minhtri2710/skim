@@ -8,6 +8,8 @@ const FIXTURE = join(import.meta.dir, "fixtures", "app");
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 let repo: string;
 let base: string;
+// the CLI's own temp dir, so the worktree leak check sees only this file's runs
+let tmp: string;
 
 function sh(args: string[], cwd = repo): string {
   const r = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
@@ -16,7 +18,7 @@ function sh(args: string[], cwd = repo): string {
 }
 
 function blast(...extra: string[]) {
-  const r = Bun.spawnSync(["bun", CLI, "blast", "--root", repo, "--json", ...extra], { stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync(["bun", CLI, "blast", "--root", repo, "--json", ...extra], { stdout: "pipe", stderr: "pipe", env: { ...process.env, TMPDIR: tmp } });
   const out = r.stdout.toString();
   const stderr = r.stderr.toString();
   if (r.exitCode === 3 && !extra.includes("nope")) throw new Error(stderr);
@@ -30,10 +32,11 @@ function edit(file: string, from: string, to: string): void {
   writeFileSync(path, text.replace(from, to));
 }
 
-const worktrees = () => readdirSync(tmpdir()).filter((d) => d.startsWith("skim-worktree-"));
+const worktrees = () => readdirSync(tmp).filter((d) => d.startsWith("skim-worktree-"));
 
 beforeAll(() => {
   repo = mkdtempSync(join(tmpdir(), "skim-blast-"));
+  tmp = mkdtempSync(join(tmpdir(), "skim-blast-tmp-"));
   cpSync(FIXTURE, repo, { recursive: true, filter: (src) => !/\/\.skim(\/|$)/.test(src) });
   writeFileSync(join(repo, ".gitignore"), ".skim/\nnode_modules/\n");
   sh(["git", "init", "-q", "-b", "main"]);
@@ -43,7 +46,10 @@ beforeAll(() => {
   base = sh(["git", "rev-parse", "HEAD"]);
 });
 
-afterAll(() => rmSync(repo, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(repo, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true });
+});
 
 function reset(): void {
   sh(["git", "checkout", "-q", "--", "."]);
