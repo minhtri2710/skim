@@ -1,8 +1,5 @@
 # Triage decisions on skim findings, written by `skim triage <id> <status>`. Ids are skim finding ids.
 
-- id: 784904381c53966a0bb651271fd98ac24e07d324fd9008d3c0653c06a15fe76e
-  status: false-positive
-  note: "only tree-sitter-wasms/package.json (JSON) and its .wasm files are read; there is no code to type"
 - id: aec22619862432a1993ee12b31126cd72aaf2c961ae13dfa2e6f42f7e6c98808
   status: false-positive
   note: "table name comes from the constant TABLES list, not from input"

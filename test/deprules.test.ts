@@ -35,7 +35,8 @@ function fixture(rules: string): string {
   write(root, "node_modules/old-lib/package.json", JSON.stringify({ name: "old-lib", version: "1.0.0", deprecated: "use new-lib", types: "index.d.ts" }));
   write(root, "node_modules/old-lib/index.d.ts", "export declare const legacy: number;\n");
   write(root, "node_modules/untyped-lib/package.json", JSON.stringify({ name: "untyped-lib", version: "1.0.0", main: "index.js" }));
-  write(root, "src/util/legacy.ts", 'import { legacy } from "old-lib";\nimport untyped from "untyped-lib";\nexport const both = [legacy, untyped];\n');
+  write(root, "node_modules/untyped-lib/data.json", "{}\n");
+  write(root, "src/util/legacy.ts", 'import { legacy } from "old-lib";\nimport untyped from "untyped-lib";\nimport data from "untyped-lib/data.json" with { type: "json" };\nexport const both = [legacy, untyped, data];\n');
   write(root, "src/util/unused.ts", "export const nothing = 0;\n");
   write(root, "src/db.test.ts", 'import { PrismaClient } from "prisma-lite";\nexport const client = new PrismaClient();\n');
   write(root, "src/seed.config.ts", 'import { PrismaClient } from "prisma-lite";\nexport default new PrismaClient();\n');
@@ -92,7 +93,7 @@ typesMissing: null
     expect(await findings(defaults, "dev-in-prod")).toEqual(["dev-in-prod src/db.ts:2 src/db.ts imports prisma-lite, declared only in devDependencies of package.json"]);
   });
 
-  test("types:missing: a package with neither bundled types nor @types; @types/express counts as types", async () => {
+  test("types:missing: a package with neither bundled types nor @types; @types/express counts as types; its data files need none", async () => {
     expect(await findings(defaults, "types")).toEqual([
       "types:missing src/util/legacy.ts:2 untyped-lib has no type declarations, so calls and effects through it may be missed; install @types/untyped-lib if it exists",
     ]);

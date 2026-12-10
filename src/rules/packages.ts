@@ -111,6 +111,14 @@ class PackageIndex {
   }
 }
 
+/** Data files a package ships (a manifest, a wasm module, a stylesheet): importing one adds no calls that types could resolve. */
+const DATA_FILE = /^[^ ]+\/[^ /]+\.(json|jsonc|wasm|txt|toml|ya?ml|css|scss|svg|png|jpe?g|gif|webp|woff2?|ttf|html|md)( |$)/;
+
+/** An import of a package's data file; the edge detail starts with the import specifier. */
+function isDataImport(e: ImportEdge): boolean {
+  return DATA_FILE.test(e.edge.provenance.detail);
+}
+
 /** Packages that resolve to the platform, not to node_modules: node:fs, bun:test, and the TypeScript "global" pseudo-package. */
 function isPlatform(pkg: string): boolean {
   return pkg.includes(":") || pkg === "global" || pkg === "bun";
@@ -151,7 +159,7 @@ export function packageFindings(store: Store, ws: Workspace, config: RulesConfig
       const notice = installed.json.deprecated;
       out.push(finding("deprecated", deprecated.severity, e, `${e.from} imports the deprecated package ${pkg}: ${notice}`, { package: pkg, notice }));
     }
-    if (typesMissing && !index.hasTypes(e.from, pkg, installed)) {
+    if (typesMissing && !isDataImport(e) && !index.hasTypes(e.from, pkg, installed)) {
       const types = typesPackage(pkg);
       out.push(
         finding("types:missing", typesMissing.severity, e, `${pkg} has no type declarations, so calls and effects through it may be missed; install ${types} if it exists`, {
