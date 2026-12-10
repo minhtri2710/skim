@@ -106,7 +106,7 @@ function scriptRegions(file: string, text: string): Regions {
   return fromSpans(spans);
 }
 
-const STRING_NODE = /^(string|string_literal|raw_string_literal|interpreted_string_literal|char_literal|character_literal|concatenated_string|encapsed_string|heredoc|heredoc_body|text_block|verbatim_string_literal|interpolated_string_expression|template_string|system_lib_string)$/;
+const STRING_NODE = /^(string|string_literal|raw_string_literal|interpreted_string_literal|char_literal|character_literal|concatenated_string|encapsed_string|heredoc|heredoc_body|text_block|verbatim_string_literal|interpolated_string_expression|template_string|system_lib_string|line_string_literal|multi_line_string_literal)$/;
 
 /** Other languages: comment and string nodes of the tree-sitter tree (strings are not descended into). */
 async function syntaxRegions(file: string, text: string): Promise<Regions> {

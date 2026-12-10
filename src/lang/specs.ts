@@ -4,10 +4,13 @@ import type { SyntaxLanguage } from "./registry.ts";
 /**
  * Declarative per-language tree-sitter queries. Capture names:
  * - definitions: @class or @function (the definition node), @name (its name); @container marks a node
- *   that qualifies nested names without being a symbol itself (a Rust impl block).
+ *   that qualifies nested names without being a symbol itself (a Rust impl block, a Swift extension);
+ *   @body marks a body that is a sibling of the definition node (Dart), so the definition spans both.
  * - imports: @import (the import statement or call), read by the language's import reader.
- * - calls: @call (the call node), @callee (the called name), @new on constructor calls.
- * Receivers are not captured: the receiver of a member call is the first named child of the callee's parent.
+ * - calls: @call (the call node), @callee (the called name), @new on constructor calls, @args (the argument
+ *   list where the call node has no arguments field), @receiver (the receiver).
+ * A language whose calls query uses @receiver takes receivers from that capture only; otherwise the receiver of
+ * a member call is a receiver field of the callee's parent.
  */
 export interface LanguageSpec {
   definitions: string;
@@ -19,10 +22,30 @@ export interface LanguageSpec {
   exported(def: Node, name: string): boolean;
   /** Field holding a definition's body, used to cut the signature. */
   bodyField: string;
+  /** False for a captured call that is not a call site (an Elixir def head, a module attribute). */
+  isCall?(call: Node): boolean;
 }
+
+const ELIXIR_DEFS = /^(def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate)$/;
+const ELIXIR_FORMS =
+  "^(def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate|defmodule|defprotocol|defimpl|defstruct|defexception|defoverridable|alias|import|require|use|quote|unquote|case|cond|if|unless|with|for|try|receive|fn|raise|reraise|throw)$";
+
+/** True for the head of an Elixir definition (def f(x), def f(x) when ...) and calls inside module attributes. */
+function elixirNonCall(call: Node): boolean {
+  for (let a = call.parent; a; a = a.parent) if (a.type === "unary_operator" && a.children[0]?.type === "@") return true;
+  let head = call;
+  if (head.parent?.type === "binary_operator" && head.parent.childForFieldName("operator")?.text === "when") head = head.parent;
+  const args = head.parent;
+  if (args?.type !== "arguments" || args.namedChildren[0]?.startIndex !== head.startIndex) return false;
+  const def = args.parent;
+  return def?.type === "call" && ELIXIR_DEFS.test(def.childForFieldName("target")?.text ?? "");
+}
+
+
 
 const hasChildText = (n: Node, types: readonly string[], text: RegExp) =>
   n.children.some((c) => c !== null && types.includes(c.type) && text.test(c.text));
+const notPrivate = (re: RegExp) => (def: Node) => !hasChildText(def, ["modifiers"], re);
 
 const CPP: LanguageSpec = {
   definitions: `
@@ -166,5 +189,95 @@ export const SPECS: Record<SyntaxLanguage, LanguageSpec> = {
     selfNames: [],
     exported: () => true,
     bodyField: "body",
+  },
+  kotlin: {
+    definitions: `
+      (class_declaration (type_identifier) @name) @class
+      (object_declaration (type_identifier) @name) @class
+      (function_declaration (simple_identifier) @name) @function`,
+    imports: `(import_header) @import`,
+    calls: `
+      (call_expression . (simple_identifier) @callee (call_suffix) @args) @call
+      (call_expression . (navigation_expression . (_) @receiver . (navigation_suffix (simple_identifier) @callee)) (call_suffix) @args) @call`,
+    selfNames: ["this"],
+    exported: notPrivate(/\bprivate\b/),
+    bodyField: "body",
+  },
+  swift: {
+    definitions: `
+      (class_declaration declaration_kind: ["class" "struct" "enum" "actor"] name: (type_identifier) @name) @class
+      (class_declaration declaration_kind: "extension" name: (user_type) @name) @container
+      (protocol_declaration name: (type_identifier) @name) @class
+      (function_declaration name: (simple_identifier) @name) @function
+      (protocol_function_declaration name: (simple_identifier) @name) @function
+      (init_declaration "init" @name) @function`,
+    imports: `(import_declaration) @import`,
+    calls: `
+      (call_expression . (simple_identifier) @callee (call_suffix) @args) @call
+      (call_expression . (navigation_expression target: (_) @receiver suffix: (navigation_suffix suffix: (simple_identifier) @callee)) (call_suffix) @args) @call`,
+    selfNames: ["self"],
+    exported: notPrivate(/\b(private|fileprivate)\b/),
+    bodyField: "body",
+  },
+  scala: {
+    definitions: `
+      (class_definition name: (identifier) @name) @class
+      (object_definition name: (identifier) @name) @class
+      (trait_definition name: (identifier) @name) @class
+      (function_definition name: (identifier) @name) @function
+      (function_declaration name: (identifier) @name) @function`,
+    imports: `(import_declaration) @import`,
+    calls: `
+      (call_expression function: (identifier) @callee) @call
+      (call_expression function: (field_expression field: (identifier) @callee)) @call`,
+    selfNames: ["this"],
+    exported: notPrivate(/\bprivate\b/),
+    bodyField: "body",
+  },
+  dart: {
+    definitions: `
+      (class_definition name: (identifier) @name) @class
+      (mixin_declaration (identifier) @name) @class
+      (extension_declaration name: (identifier) @name) @class
+      (enum_declaration name: (identifier) @name) @class
+      (class_body
+        (method_signature [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)]) @function
+        .
+        (function_body) @body)
+      (extension_body
+        (method_signature [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)]) @function
+        .
+        (function_body) @body)
+      (class_body (declaration (function_signature name: (identifier) @name)) @function)
+      (program
+        [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)] @function
+        .
+        (function_body) @body)`,
+    imports: `(import_specification) @import`,
+    // a call is a selector with arguments after the called name: the name is a primary or the last member selector
+    calls: `
+      (_ (identifier) @callee . (selector (argument_part (arguments) @args)) @call)
+      (_ (_) @receiver . (selector [(unconditional_assignable_selector (identifier) @callee) (conditional_assignable_selector (identifier) @callee)]) . (selector (argument_part (arguments) @args)) @call)
+      (_ (_) @receiver . (unconditional_assignable_selector (identifier) @callee) . (selector (argument_part (arguments) @args)) @call)`,
+    selfNames: ["this"],
+    exported: (_def, name) => !name.startsWith("_"),
+    bodyField: "body",
+  },
+  elixir: {
+    definitions: `
+      (call target: (identifier) @kw (#eq? @kw "defmodule") (arguments . (alias) @name)) @class
+      (call
+        target: (identifier) @kw (#match? @kw "^(def|defp|defmacro|defmacrop)$")
+        (arguments . [(call target: (identifier) @name) (binary_operator left: (call target: (identifier) @name)) (identifier) @name])) @function`,
+    imports: `
+      (call target: (identifier) @kw (#match? @kw "^(alias|import|require|use)$")) @import
+      (call target: (dot left: [(alias) (atom)] @import))`,
+    calls: `
+      (call target: (identifier) @callee (#not-match? @callee "${ELIXIR_FORMS}")) @call
+      (call target: (dot left: (_) @receiver right: (identifier) @callee)) @call`,
+    selfNames: ["__MODULE__"],
+    exported: (def) => !/p$/.test(def.childForFieldName("target")?.text ?? ""),
+    bodyField: "body",
+    isCall: (call) => !elixirNonCall(call),
   },
 };

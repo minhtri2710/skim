@@ -2,7 +2,8 @@
 export const GUIDE = `skim answers questions about a codebase from a local fact graph (symbols, calls, imports,
 side effects, entry points). Depth per language:
   TS/JS: types (TypeScript compiler): exact call resolution, statement slices and flow maps.
-  Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash: syntax (tree-sitter): symbols and imports; calls
+  Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash, Kotlin, Swift, Scala, Dart, Elixir: syntax
+  (tree-sitter): symbols and imports; calls
   resolved through lexical scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75
   inherited, 0.7 interface dispatch, 0.6 bare name with one candidate; several candidates without type
   evidence stay unresolved:<name>). Python, Go and Java also get statement slices and flow maps

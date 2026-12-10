@@ -44,8 +44,8 @@ skim install        # register the MCP server with your coding agents (see below
 | TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint, unused files and exports |
 | Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more; Python also unused files |
 | C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above |
-| Ruby, PHP, C/C++, Bash | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares |
-| Other recognized languages (Kotlin, Swift, Scala, Lua, Dart, Elixir, Perl, SQL, CSS) | file only | language and hash |
+| Ruby, PHP, C/C++, Bash, Kotlin, Swift, Scala, Dart, Elixir | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares |
+| Other recognized languages (Lua, Perl, SQL, CSS) | file only | language and hash |
 
 With `lsp.enabled`, calls the scope resolver leaves unresolved or below 0.85 in Python, Go, Java, Rust and
 C# are asked of a local language server (pyright-langserver, gopls, jdtls, rust-analyzer, csharp-ls by

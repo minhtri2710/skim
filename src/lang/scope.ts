@@ -96,9 +96,13 @@ export interface FileScopes {
 
 const FUNCTION_SCOPED: ReadonlySet<SyntaxLanguage> = new Set(["python", "ruby", "php"]);
 /** Languages where a bare name inside a method can be a field or method of the enclosing class. */
-export const IMPLICIT_THIS: ReadonlySet<SyntaxLanguage> = new Set(["java", "csharp", "cpp", "c", "ruby"]);
+export const IMPLICIT_THIS: ReadonlySet<SyntaxLanguage> = new Set(["java", "csharp", "cpp", "c", "ruby", "kotlin", "swift", "scala", "dart", "elixir"]);
 const BLOCK =
-  /^(block|statement_list|constructor_body|compound_statement|declaration_list|source_file|program|translation_unit|compilation_unit|switch_block_statement_group|switch_section|class_body|enhanced_for_statement|foreach_statement|for_expression|for_statement|func_literal|closure_expression|lambda_expression|lambda)$/;
+  /^(block|statement_list|constructor_body|compound_statement|declaration_list|source_file|program|translation_unit|compilation_unit|switch_block_statement_group|switch_section|class_body|enhanced_for_statement|foreach_statement|for_expression|for_statement|func_literal|closure_expression|lambda_expression|lambda|statements|function_body|lambda_literal|template_body|extension_body|do_block)$/;
+/** Languages whose parameters are the "parameter" children of a list that also holds defaults and modifiers. */
+const PARAMETER_NODES: ReadonlySet<SyntaxLanguage> = new Set(["kotlin", "swift"]);
+/** Type nodes of Kotlin and Swift declarations (a declaration's type is its first such child). */
+const TYPE_NODE = /^(user_type|nullable_type|optional_type|type_annotation|function_type|array_type|dictionary_type)$/;
 const WRAPPERS = /^(Optional|Final|ClassVar|Annotated|Box|Arc|Rc|RefCell|Cell|Mutex|RwLock|unique_ptr|shared_ptr|weak_ptr)$/;
 const NONE = /^(None|null|nil|NoneType)$/;
 
@@ -125,6 +129,16 @@ export function typeRef(n: Node | null | undefined): TypeRef | null {
     case "catch_type":
     case "superclass":
       return typeRef(field(n, "type") ?? named(n)[0]);
+    case "type_annotation":
+    case "type_projection":
+    case "compound_type":
+      return typeRef(field(n, "base") ?? named(n)[0]);
+    case "user_type": {
+      const ids = named(n).filter((c) => c.type === "type_identifier");
+      return ids.length === 0 ? null : { name: ids.at(-1)!.text, qualifier: ids.length > 1 ? ids.slice(0, -1).map((c) => c.text).join(".") : null };
+    }
+    case "stable_type_identifier":
+      return splitQualified(n.text, /\./);
     case "reference_type":
     case "nullable_type":
     case "dynamic_type":
@@ -185,11 +199,26 @@ const PASS_THROUGH = new Set(["parenthesized_expression", "await", "await_expres
 /** Receiver node and called name of a call node, per grammar; null when the node is not a call. */
 function callParts(lang: SyntaxLanguage, n: Node): { recv: Node | null; name: string; args: Node | null } | null {
   const args = field(n, "arguments");
+  if (n.type === "call_expression" && (lang === "kotlin" || lang === "swift")) {
+    const [fn, suffix] = named(n);
+    const list = named(suffix).find((c) => c.type === "value_arguments") ?? null;
+    if (!fn) return null;
+    const member = memberParts(lang, fn);
+    if (member) return { recv: member.of, name: member.name, args: list };
+    return fn.type === "simple_identifier" ? { recv: null, name: fn.text, args: list } : null;
+  }
   switch (n.type) {
     case "call":
       if (lang === "ruby") {
         const m = field(n, "method");
         return m ? { recv: field(n, "receiver"), name: m.text, args } : null;
+      }
+      if (lang === "elixir") {
+        const target = field(n, "target");
+        const list = named(n).find((c) => c.type === "arguments") ?? null;
+        if (target?.type === "identifier") return { recv: null, name: target.text, args: list };
+        const right = target?.type === "dot" ? field(target, "right") : null;
+        return right ? { recv: field(target, "left"), name: right.text, args: list } : null;
       }
     // python
     // falls through
@@ -242,8 +271,20 @@ function memberParts(lang: SyntaxLanguage, n: Node): { of: Node; name: string } 
       name = field(n, "name");
       break;
     case "field_expression":
-      of = field(n, lang === "rust" ? "value" : "argument");
+      of = field(n, lang === "rust" || lang === "scala" ? "value" : "argument");
       name = field(n, "field");
+      break;
+    case "navigation_expression": {
+      // Kotlin has no fields here; Swift names them target and suffix
+      of = field(n, "target") ?? named(n)[0] ?? null;
+      const suffix = field(n, "suffix") ?? named(n).at(-1) ?? null;
+      name = suffix?.type === "navigation_suffix" ? (named(suffix).find((c) => c.type === "simple_identifier") ?? null) : null;
+      break;
+    }
+    case "dot":
+      if (lang !== "elixir") return null;
+      of = field(n, "left");
+      name = field(n, "right");
       break;
     case "scoped_identifier":
       of = field(n, "path");
@@ -268,17 +309,59 @@ function argCount(args: Node | null): number {
   return named(args).length;
 }
 
+/**
+ * A Dart postfix chain (a primary followed by selectors, siblings in the tree: this.store.save(o) is this,
+ * .store, .save, (o)) as an expression: a member selector is a field, an argument selector calls what precedes it.
+ */
+function dartChain(lang: SyntaxLanguage, chain: readonly Node[], selfNames: readonly string[]): Expr | null {
+  if (chain.length === 0) return null;
+  let e = exprOf(lang, chain[0], selfNames);
+  for (const s of chain.slice(1)) {
+    if (!e) return null;
+    const member = s.type === "selector" ? named(s)[0] : s;
+    const id = member && /assignable_selector$/.test(member.type) ? named(member).find((c) => c.type === "identifier") : null;
+    if (id) {
+      e = { k: "field", of: e, name: id.text, pos: s.startIndex };
+      continue;
+    }
+    const args = member?.type === "argument_part" ? named(member).find((c) => c.type === "arguments") : null;
+    if (!args) return null;
+    if (e.k === "field") e = { k: "call", recv: e.of, name: e.name, pos: e.pos, args: argCount(args) };
+    else if (e.k === "name") e = { k: "call", recv: null, name: e.name, pos: e.pos, args: argCount(args) };
+    else return null;
+  }
+  return e;
+}
+
 export function exprOf(lang: SyntaxLanguage, n: Node | null | undefined, selfNames: readonly string[]): Expr | null {
   if (!n) return null;
   const pos = n.startIndex;
   if (PASS_THROUGH.has(n.type)) return exprOf(lang, field(n, "value") ?? named(n).at(-1), selfNames);
+  if (lang === "dart" && /^(selector|unconditional_assignable_selector|conditional_assignable_selector)$/.test(n.type)) {
+    const chain = named(n.parent);
+    return dartChain(lang, chain.slice(0, chain.findIndex((c) => c.startIndex === n.startIndex && c.type === n.type) + 1), selfNames);
+  }
   switch (n.type) {
     case "this":
     case "self":
+    case "this_expression":
+    case "self_expression":
       return { k: "self", pos };
     case "super":
     case "base":
+    case "super_expression":
       return { k: "super", pos };
+    case "simple_identifier":
+    case "alias":
+      if (selfNames.includes(n.text)) return { k: "self", pos };
+      return { k: "name", name: n.text, pos };
+    case "atom":
+      return { k: "name", name: n.text, pos };
+    case "instance_expression": {
+      const inner = named(n)[0];
+      const t = typeRef(inner?.type === "call_expression" ? field(inner, "function") : inner);
+      return t ? { k: "new", type: t, pos } : null;
+    }
     case "relative_scope":
       return n.text === "parent" ? { k: "super", pos } : { k: "self", pos };
     case "identifier":
@@ -334,9 +417,23 @@ export function exprOf(lang: SyntaxLanguage, n: Node | null | undefined, selfNam
 
 // ------------------------------------------------------------------ declarations
 
-const RETURN_FIELD: Partial<Record<SyntaxLanguage, string>> = { python: "return_type", go: "result", java: "type", csharp: "returns", rust: "return_type", php: "return_type", cpp: "type", c: "type" };
+const RETURN_FIELD: Partial<Record<SyntaxLanguage, string>> = { python: "return_type", go: "result", java: "type", csharp: "returns", rust: "return_type", php: "return_type", cpp: "type", c: "type", scala: "return_type" };
 
 function returnsOf(lang: SyntaxLanguage, node: Node): TypeRef | null {
+  if (lang === "kotlin" || lang === "swift") {
+    // the type after the parameters (Swift labels it "name" like the function's name)
+    const kids = named(node);
+    const last = Math.max(
+      kids.findLastIndex((c) => c.type === "function_value_parameters" || c.type === "parameter"),
+      kids.findIndex((c) => c.type === "simple_identifier"),
+    );
+    return last < 0 ? null : typeRef(kids.slice(last + 1).find((c) => TYPE_NODE.test(c.type)));
+  }
+  if (lang === "dart") {
+    const sig = node.type === "function_signature" ? node : named(node).find((c) => c.type === "function_signature" || c.type === "getter_signature");
+    const t = named(sig)[0];
+    return t && t.type !== "identifier" ? typeRef(t) : null;
+  }
   const f = RETURN_FIELD[lang];
   if (!f) return null;
   const r = field(node, f);
@@ -345,6 +442,22 @@ function returnsOf(lang: SyntaxLanguage, node: Node): TypeRef | null {
 }
 
 function parametersOf(lang: SyntaxLanguage, node: Node): Node | null {
+  switch (lang) {
+    case "kotlin":
+      return named(node).find((c) => c.type === "function_value_parameters") ?? null;
+    case "swift":
+      return node;
+    case "dart":
+      return node.descendantsOfType("formal_parameter_list")[0] ?? null;
+    case "elixir": {
+      // def name(a, b) or def name(a, b) when guard: the arguments of the head call
+      let head = named(named(node).find((c) => c.type === "arguments"))[0];
+      if (head?.type === "binary_operator") head = field(head, "left") ?? undefined;
+      return head?.type === "call" ? (named(head).find((c) => c.type === "arguments") ?? null) : null;
+    }
+    default:
+      break;
+  }
   if (lang === "cpp" || lang === "c") {
     let d = field(node, "declarator");
     while (d && d.type !== "function_declarator") d = field(d, "declarator") ?? named(d)[0] ?? null;
@@ -365,10 +478,11 @@ interface Collector {
   field(owner: DefView | null, name: string, type: TypeRef | null, init: Expr | null): void;
 }
 
-function params(lang: SyntaxLanguage, fn: Node, list: Node | null, self: readonly string[], c: Collector, owner: DefView | null): number {
+function params(lang: SyntaxLanguage, fn: Node, list: Node | null, self: readonly string[], c: Collector, owner: DefView | null, end = fn.endIndex): number {
   let count = 0;
   const start = fn.startIndex;
   for (const p of named(list)) {
+    if (PARAMETER_NODES.has(lang) && p.type !== "parameter") continue;
     let name: Node | null = null;
     let type: TypeRef | null = null;
     let init: Expr | null = null;
@@ -394,7 +508,7 @@ function params(lang: SyntaxLanguage, fn: Node, list: Node | null, self: readonl
         if (lang === "go") {
           const t = typeRef(field(p, "type"));
           for (const nm of fields(p, "name")) {
-            c.local(nm.text, nm.startIndex, start, fn.endIndex, t, null);
+            c.local(nm.text, nm.startIndex, start, end, t, null);
             count++;
           }
           continue;
@@ -410,6 +524,11 @@ function params(lang: SyntaxLanguage, fn: Node, list: Node | null, self: readonl
       case "parameter":
       case "simple_parameter":
       case "catch_formal_parameter":
+        if (lang === "kotlin" || lang === "swift" || lang === "dart") {
+          name = field(p, "name") ?? named(p).find((c) => c.type === "simple_identifier" || c.type === "identifier") ?? null;
+          type = typeRef(named(p).find((c) => TYPE_NODE.test(c.type) || c.type === "type_identifier"));
+          break;
+        }
         name = field(p, "name") ?? field(p, "pattern");
         type = typeRef(field(p, "type"));
         break;
@@ -425,7 +544,7 @@ function params(lang: SyntaxLanguage, fn: Node, list: Node | null, self: readonl
         name = p.descendantsOfType("identifier")[0] ?? null;
     }
     count++;
-    if (name && /identifier|variable_name/.test(name.type)) c.local(name.text, name.startIndex, start, fn.endIndex, type, init);
+    if (name && /identifier|variable_name/.test(name.type)) c.local(name.text, name.startIndex, start, end, type, init);
   }
   if (lang === "python" && owner !== null && count > 0) {
     const first = named(list)[0];
@@ -483,6 +602,30 @@ function classInfo(lang: SyntaxLanguage, node: Node): ClassInfo {
     case "c":
       for (const b of named(named(node).find((c) => c.type === "base_class_clause"))) if (b.type !== "access_specifier") add(b);
       break;
+    case "kotlin":
+      iface = node.children.some((c) => c?.type === "interface");
+      for (const d of named(node).filter((c) => c.type === "delegation_specifier")) {
+        const inv = named(d)[0];
+        add(inv?.type === "constructor_invocation" ? named(inv)[0] : inv);
+      }
+      break;
+    case "swift":
+      iface = node.type === "protocol_declaration";
+      for (const s of named(node).filter((c) => c.type === "inheritance_specifier")) add(field(s, "inherits_from"));
+      break;
+    case "scala": {
+      iface = node.type === "trait_definition";
+      const t = field(field(node, "extend"), "type");
+      if (t?.type === "compound_type") for (const b of [...fields(t, "base"), ...fields(t, "extra")]) add(b);
+      else add(t);
+      break;
+    }
+    case "dart":
+      iface = node.children.some((c) => c?.type === "abstract");
+      add(named(field(node, "superclass")).find((c) => c.type === "type_identifier"));
+      for (const m of named(named(field(node, "superclass")).find((c) => c.type === "mixins"))) add(m);
+      for (const i of named(field(node, "interfaces"))) add(i);
+      break;
     default:
       break;
   }
@@ -493,6 +636,10 @@ function isAbstract(lang: SyntaxLanguage, node: Node, def: DefView, ownerIface: 
   if (node.type === "function_signature_item" || node.type === "method_elem") return true;
   if (lang === "python") return def.decorators.some((d) => /(^|\.)abstractmethod$/.test(d.name));
   if (lang === "java" || lang === "csharp" || lang === "php") return def.kind === "method" && (field(node, "body") === null || ownerIface);
+  if (lang === "kotlin") return def.kind === "method" && (!named(node).some((c) => c.type === "function_body") || ownerIface);
+  if (lang === "swift") return node.type === "protocol_function_declaration";
+  if (lang === "scala") return node.type === "function_declaration";
+  if (lang === "dart") return def.kind === "method" && node.type === "declaration";
   return false;
 }
 
@@ -546,7 +693,8 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
     const owner = d.owner !== null ? (classByQualified.get(d.owner) ?? null) : null;
     d.returns = returnsOf(lang, node);
     d.abstract = isAbstract(lang, node, d, owner?.cls?.iface ?? false);
-    d.params = params(lang, node, parametersOf(lang, node), selfNames, collector, owner);
+    // a Dart body is a sibling of its signature node: parameters are visible to the end of the definition
+    d.params = params(lang, node, parametersOf(lang, node), selfNames, collector, owner, d.end);
     if (lang === "go" && node.type === "method_declaration") params(lang, node, field(node, "receiver"), selfNames, collector, owner);
   }
 
@@ -559,6 +707,12 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
     const global = innermost(at.startIndex, (d) => d.kind !== "class") === null;
     collector.local(nameNode.text, at.startIndex, global ? 0 : after(at), global ? root.endIndex : scopeEnd(at), type, init, global);
   };
+  /** A declaration directly in a class body is a field of the class; elsewhere a local or module-level binding. */
+  const member = (at: Node, nameNode: Node | null, type: TypeRef | null, init: Expr | null) => {
+    if (!nameNode) return;
+    if (innermost(at.startIndex, () => true)?.kind === "class") collector.field(ownerClass(at.startIndex), nameNode.text, type, init);
+    else declare(nameNode, at, type, init);
+  };
   /** Bindings of a loop or pattern: shadow outer names with an unknown type. */
   const shadow = (pattern: Node | null, at: Node, start: number, end = scopeEnd(at)) => {
     if (!pattern) return;
@@ -567,9 +721,9 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
   };
   const returned = (n: Node) => {
     const fn = innermost(n.startIndex, (d) => d.kind === "function" || d.kind === "method");
-    let v = named(n)[0];
+    let v = field(n, "result") ?? named(n)[0];
     if (v?.type === "expression_list") v = named(v)[0];
-    const e = exprOf(lang, v, self);
+    const e = lang === "dart" ? dartChain(lang, named(n), self) : exprOf(lang, v, self);
     if (fn && e) fn.returnExprs.push(e);
   };
   // Python, Ruby and PHP declare by assignment: a class-body assignment is a field, one through self is a field of the owner
@@ -626,10 +780,24 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
         break;
       case "return_statement":
       case "return_expression":
+      case "control_transfer_statement":
         returned(n);
         break;
+      case "jump_expression":
+        if (n.children[0]?.type === "return") returned(n);
+        break;
       case "property_declaration":
-        if (lang === "php") {
+        if (lang === "kotlin") {
+          const v = named(n).find((c) => c.type === "variable_declaration");
+          const nm = named(v).find((c) => c.type === "simple_identifier") ?? null;
+          const t = typeRef(named(v).find((c) => TYPE_NODE.test(c.type)));
+          const init = named(n).find((c) => !/^(modifiers|binding_pattern_kind|variable_declaration|property_delegate|getter|setter)$/.test(c.type));
+          member(n, nm, t, t === null ? exprOf(lang, init, self) : null);
+        } else if (lang === "swift") {
+          const nm = named(field(n, "name")).find((c) => c.type === "simple_identifier") ?? null;
+          const t = typeRef(named(n).find((c) => c.type === "type_annotation"));
+          member(n, nm, t, t === null ? exprOf(lang, field(n, "value"), self) : null);
+        } else if (lang === "php") {
           const t = typeRef(field(n, "type"));
           for (const el of named(n).filter((c) => c.type === "property_element")) {
             const v = field(el, "name") ?? named(el)[0];
@@ -640,6 +808,26 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
           if (nm) collector.field(ownerClass(n.startIndex), nm.text, typeRef(field(n, "type")), null);
         }
         break;
+      // ---- kotlin, scala, dart
+      case "class_parameter": {
+        const nm = field(n, "name") ?? named(n).find((c) => c.type === "simple_identifier") ?? null;
+        const declared = lang === "scala" || named(n).some((c) => c.type === "binding_pattern_kind");
+        if (nm && declared) collector.field(ownerClass(n.startIndex), nm.text, typeRef(field(n, "type") ?? named(n).find((c) => TYPE_NODE.test(c.type))), null);
+        break;
+      }
+      case "val_definition":
+      case "var_definition": {
+        const pat = field(n, "pattern");
+        const t = typeRef(field(n, "type"));
+        if (pat?.type === "identifier") member(n, pat, t, t === null ? exprOf(lang, field(n, "value"), self) : null);
+        else shadow(pat, n, after(n));
+        break;
+      }
+      case "initialized_variable_definition": {
+        const t = typeRef(named(n).find((c) => c.type === "type_identifier"));
+        declare(field(n, "name"), n, t, t === null ? dartChain(lang, fields(n, "value"), self) : null);
+        break;
+      }
       // ---- go
       case "short_var_declaration": {
         const left = named(field(n, "left"));
@@ -746,8 +934,17 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
         if (trait && type) traitImpls.push({ type: type.name, trait, start: n.startIndex, end: n.endIndex });
         break;
       }
-      // ---- c/c++
+      // ---- c/c++, dart
       case "declaration":
+        if (lang === "dart" && innermost(n.startIndex, () => true)?.kind === "class") {
+          const t = typeRef(named(n).find((c) => c.type === "type_identifier"));
+          for (const list of named(n).filter((c) => /^initialized_identifier_list|static_final_declaration_list$/.test(c.type))) {
+            for (const item of named(list)) {
+              const [nm, ...init] = named(item);
+              if (nm?.type === "identifier") collector.field(ownerClass(n.startIndex), nm.text, t, t === null ? dartChain(lang, init, self) : null);
+            }
+          }
+        }
         if (lang === "cpp" || lang === "c") {
           const t = typeRef(field(n, "type"));
           const auto = field(n, "type")?.type === "placeholder_type_specifier";

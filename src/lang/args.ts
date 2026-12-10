@@ -80,6 +80,15 @@ export function argsOf(list: Node | null): Arg[] {
       const k = c.childForFieldName(c.type === "keyword_argument" ? "name" : "key");
       const v = c.childForFieldName("value");
       if (k && v) out.push(arg(k.text, v));
+    } else if (c.type === "value_argument" || c.type === "argument") {
+      // Kotlin (name = value), Swift (label: value) and Dart (name: value) wrap each argument
+      const kids = c.namedChildren.filter((k): k is Node => k !== null && !/comment/.test(k.type));
+      const v = c.childForFieldName("value") ?? kids.at(-1);
+      const label = c.childForFieldName("name") ?? (kids.length > 1 ? kids[0] : null) ?? c.namedChildren.find((k) => k?.type === "named_argument") ?? null;
+      if (v) out.push(arg(label ? label.text.replace(/[:=\s]+$/, "") : null, v));
+    } else if (c.type === "named_argument") {
+      const kids = c.namedChildren.filter((k): k is Node => k !== null);
+      if (kids.length >= 2) out.push(arg(kids[0]!.text.replace(/[:\s]+$/, ""), kids.at(-1)!));
     } else out.push(arg(null, c));
   }
   return out;

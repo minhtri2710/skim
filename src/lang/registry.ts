@@ -28,7 +28,7 @@ export type Language = (typeof LANGUAGES)[number];
 export const DECORATOR_LANGUAGES: readonly Language[] = ["typescript", "javascript", "python", "java"];
 
 /** Languages analyzed with tree-sitter (provenance "syntax"); TS/JS use the compiler (provenance "type"). */
-export type SyntaxLanguage = "python" | "go" | "java" | "rust" | "ruby" | "php" | "csharp" | "cpp" | "c" | "bash";
+export type SyntaxLanguage = "python" | "go" | "java" | "rust" | "ruby" | "php" | "csharp" | "cpp" | "c" | "bash" | "kotlin" | "swift" | "scala" | "dart" | "elixir";
 
 const BY_EXTENSION: Record<string, Language> = {
   ts: "typescript",
@@ -72,7 +72,7 @@ const BY_EXTENSION: Record<string, Language> = {
   sql: "sql",
 };
 
-const SYNTAX: ReadonlySet<Language> = new Set<SyntaxLanguage>(["python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash"]);
+const SYNTAX: ReadonlySet<Language> = new Set<SyntaxLanguage>(["python", "go", "java", "rust", "ruby", "php", "csharp", "cpp", "c", "bash", "kotlin", "swift", "scala", "dart", "elixir"]);
 
 /** Language of a path by its extension, or null when skim does not record it. */
 export function languageOf(path: string): Language | null {

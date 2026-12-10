@@ -472,7 +472,8 @@ export class SyntaxProject {
   }
 
   private definitions(lang: SyntaxLanguage, spec: LanguageSpec, root: Node): { defs: Def[]; nodes: Node[] } {
-    interface Raw { node: Node; nameNode: Node; role: "class" | "function" | "container" }
+    /** end: the end of the definition, past node when its body is a sibling (Dart). */
+    interface Raw { node: Node; nameNode: Node; role: "class" | "function" | "container"; body: Node | null; end: number }
     const seen = new Set<string>();
     const raws: Raw[] = [];
     for (const m of this.grammars.query(lang, spec.definitions).matches(root)) {
@@ -482,9 +483,10 @@ export class SyntaxProject {
       const key = `${node.node.startIndex}:${node.node.endIndex}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      raws.push({ node: node.node, nameNode, role: node.name as Raw["role"] });
+      const body = m.captures.find((c) => c.name === "body")?.node ?? null;
+      raws.push({ node: node.node, nameNode, role: node.name as Raw["role"], body, end: body?.endIndex ?? node.node.endIndex });
     }
-    const sorted = sortBy(raws, (r) => [r.node.startIndex, -r.node.endIndex]);
+    const sorted = sortBy(raws, (r) => [r.node.startIndex, -r.end]);
     const out: Def[] = [];
     const nodes: Node[] = [];
     const used = new Set<string>();
@@ -492,7 +494,7 @@ export class SyntaxProject {
     const stack: { raw: Raw; qualified: string; role: Raw["role"] }[] = [];
     const defIndex = new Map<Raw, number>();
     for (const raw of sorted) {
-      while (stack.length > 0 && stack[stack.length - 1]!.raw.node.endIndex <= raw.node.startIndex) stack.pop();
+      while (stack.length > 0 && stack[stack.length - 1]!.raw.end <= raw.node.startIndex) stack.pop();
       const parent = stack[stack.length - 1];
       const segments = raw.nameNode.text.split(/::|\\/).map((s) => s.trim()).filter((s) => s !== "");
       if (segments.length === 0) continue;
@@ -516,16 +518,18 @@ export class SyntaxProject {
       const owner = kind === "method" ? qualified.slice(0, qualified.length - name.length - 1) || null : null;
       const nestedInFunction = stack.some((s) => s.role === "function");
       const body = raw.node.childForFieldName(spec.bodyField);
-      const head = body ? raw.node.text.slice(0, body.startIndex - raw.node.startIndex) : raw.node.text.split("\n")[0]!;
+      const head = body ? raw.node.text.slice(0, body.startIndex - raw.node.startIndex) : raw.body ? raw.node.text : raw.node.text.split("\n")[0]!;
+      const range = rangeOf(raw.node);
+      if (raw.body) Object.assign(range, { endLine: raw.body.endPosition.row + 1, endCol: raw.body.endPosition.column + 1 });
       defIndex.set(raw, out.length);
       nodes.push(raw.node);
       out.push({
         qualified,
         name,
         kind,
-        range: rangeOf(raw.node),
+        range,
         start: raw.node.startIndex,
-        end: raw.node.endIndex,
+        end: raw.end,
         exported: !nestedInFunction && spec.exported(raw.node, name),
         signature: collapse(head).replace(/[{:]$/, "").trim().slice(0, 200),
         bodyHash: "",
@@ -561,6 +565,7 @@ export class SyntaxProject {
         for (const c of n.children) if (c) walk(c);
       };
       walk(raw.node);
+      if (raw.body) walk(raw.body);
       d.bodyHash = sha256(tokens.join(" "));
     }
     return { defs: out, nodes };
@@ -600,16 +605,20 @@ export class SyntaxProject {
   private calls(lang: SyntaxLanguage, spec: LanguageSpec, root: Node, defs: readonly Def[]): Call[] {
     const out: Call[] = [];
     const seen = new Set<string>();
-    for (const m of this.grammars.query(lang, spec.calls).matches(root)) {
+    const query = this.grammars.query(lang, spec.calls);
+    const capturesReceiver = query.captureNames.includes("receiver");
+    for (const m of query.matches(root)) {
       const call = m.captures.find((c) => c.name === "call")?.node;
       const callee = m.captures.find((c) => c.name === "callee")?.node;
-      if (!call || !callee) continue;
+      if (!call || !callee || spec.isCall?.(call) === false) continue;
       const key = `${call.startIndex}:${callee.startIndex}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const parent = callee.parent;
       let receiver: Node | null = null;
-      if (parent && !parent.equals(call)) {
+      if (capturesReceiver) {
+        receiver = m.captures.find((c) => c.name === "receiver")?.node ?? null;
+      } else if (parent && !parent.equals(call)) {
         for (const f of RECEIVER_FIELDS) {
           const r = parent.childForFieldName(f);
           if (r && !r.equals(callee)) {
@@ -633,9 +642,13 @@ export class SyntaxProject {
       }
       const calleeText = callee.text.split(/::|\\/).pop()!;
       const recv = receiver ? exprOf(lang, receiver, spec.selfNames) : null;
+      // a Dart call node is the argument selector after the called name: the call starts at the receiver or name
+      const range = rangeOf(call);
+      const first = receiver && receiver.startIndex < callee.startIndex ? receiver : callee;
+      if (first.startIndex < call.startIndex) Object.assign(range, { startLine: first.startPosition.row + 1, startCol: first.startPosition.column + 1 });
       out.push({
-        line: call.startPosition.row + 1,
-        startCol: call.startPosition.column + 1,
+        line: range.startLine,
+        startCol: range.startCol,
         pos: call.startIndex,
         nameLine: callee.endPosition.row,
         nameCol: Math.max(0, callee.endPosition.column - calleeText.length),
@@ -645,8 +658,8 @@ export class SyntaxProject {
         opaque: receiver !== null && recv === null,
         isNew: m.captures.some((c) => c.name === "new"),
         def,
-        range: rangeOf(call),
-        args: argsOf(call.childForFieldName("arguments")),
+        range,
+        args: argsOf(m.captures.find((c) => c.name === "args")?.node ?? call.childForFieldName("arguments")),
       });
     }
     return sortBy(out, (c) => [c.line, c.startCol, c.callee]);
@@ -712,6 +725,52 @@ export class SyntaxProject {
           if (!spec) break;
           const files = this.firstExisting([...this.relative(file, spec, [""]), `${this.prefix}${spec.replace(/^\.\//, "")}`]);
           out.push({ line, specifier: spec, files, ext: null, bindings: [], star: true });
+          break;
+        }
+        case "kotlin": {
+          const path = n.namedChildren.find((c) => c?.type === "identifier")?.text.replace(/\s+/g, "");
+          if (!path) break;
+          const alias = n.namedChildren.find((c) => c?.type === "import_alias")?.namedChildren.at(-1)?.text ?? null;
+          out.push(this.packagedImport(path, alias, n.namedChildren.some((c) => c?.type === "wildcard_import"), ".kt", line));
+          break;
+        }
+        case "scala":
+          for (const path of n.childrenForFieldName("path")) {
+            if (!path) continue;
+            const base = path.text.replace(/\s+/g, "");
+            const selectors = n.namedChildren.find((c) => c?.type === "import_selectors");
+            const wildcard = n.namedChildren.some((c) => c?.type === "wildcard");
+            if (!selectors) {
+              out.push(this.packagedImport(base, null, wildcard, ".scala", line));
+              continue;
+            }
+            for (const sel of selectors.namedChildren) {
+              if (!sel) continue;
+              if (sel.type === "renamed_identifier") {
+                const name = sel.childForFieldName("name")?.text;
+                const alias = sel.childForFieldName("alias")?.text ?? null;
+                if (name && alias !== "_") out.push(this.packagedImport(`${base}.${name}`, alias, false, ".scala", line));
+              } else if (sel.type === "wildcard" || sel.text === "_") out.push(this.packagedImport(base, null, true, ".scala", line));
+              else out.push(this.packagedImport(`${base}.${sel.text}`, null, false, ".scala", line));
+            }
+          }
+          break;
+        case "swift": {
+          // a Swift module is a SwiftPM target directory (Sources/<Module>); its declarations are all visible
+          const module = n.namedChildren.find((c) => c?.type === "identifier")?.text.split(".")[0];
+          if (!module) break;
+          const files = this.dirSuffixMatch(`Sources/${module}`).flatMap((d) => this.filesIn(d, ".swift"));
+          out.push({ line, specifier: module, files, ext: files.length === 0 ? module : null, bindings: [], star: true });
+          break;
+        }
+        case "dart":
+          out.push(this.dartImport(file, n, line));
+          break;
+        case "elixir": {
+          // a module named in a remote call through an alias is already bound by the alias
+          if (n.type === "alias" && out.some((o) => o.bindings.some(([l]) => l === n.text.split(".")[0]))) break;
+          const imp = this.elixirImport(n, line);
+          if (imp && !out.some((o) => o.specifier === imp.specifier && o.bindings.every(([l]) => imp.bindings.some(([k]) => k === l)))) out.push(imp);
           break;
         }
       }
@@ -969,6 +1028,79 @@ export class SyntaxProject {
     return out;
   }
 
+  /**
+   * A Kotlin or Scala import of a.b.C (or a.b.* with star): the file a/b/C.<ext> when one exists (a class per
+   * file), else the files of the package directory a/b, among which the name is looked up.
+   */
+  private packagedImport(path: string, alias: string | null, star: boolean, ext: string, line: number): Import {
+    const segs = path.split(".");
+    if (star) {
+      const files = this.dirSuffixMatch(segs.join("/")).flatMap((d) => this.filesIn(d, ext));
+      return { line, specifier: `${path}.*`, files, ext: files.length === 0 ? path : null, bindings: [], star: true };
+    }
+    const name = segs[segs.length - 1]!;
+    const pkg = segs.slice(0, -1);
+    const own = this.suffixMatch(`${segs.join("/")}${ext}`);
+    const files = own.length > 0 ? own : pkg.length > 0 ? this.dirSuffixMatch(pkg.join("/")).flatMap((d) => this.filesIn(d, ext)) : [];
+    const external = files.length === 0 ? pkg.join(".") || name : null;
+    return { line, specifier: path, files, ext: external, bindings: [[alias ?? name, { kind: "name", files, name, ext: external }]], star: false };
+  }
+
+  /** A Dart import: relative or package: URI (package:<name>/<path> is lib/<path>), dart: libraries are external. */
+  private dartImport(file: string, n: Node, line: number): Import {
+    const uri = stringContent(n.namedChildren.find((c) => c?.type === "configurable_uri")) ?? "";
+    const prefix = n.namedChildren.find((c) => c?.type === "identifier")?.text ?? null;
+    const shown = n.namedChildren.filter((c): c is Node => c?.type === "combinator" && c.text.startsWith("show")).flatMap((c) => c.namedChildren.filter((x): x is Node => x?.type === "identifier").map((x) => x.text));
+    const pkg = /^package:[^/]+\/(.+)$/.exec(uri);
+    const files = uri.startsWith("dart:") ? [] : pkg ? this.suffixMatch(`lib/${pkg[1]}`) : this.firstExisting(this.relative(file, uri, [""]));
+    const ext = files.length === 0 ? uri : null;
+    const bindings: [string, Binding][] = prefix
+      ? [[prefix, { kind: "module", files, ext }]]
+      : shown.map((name) => [name, { kind: "name", files, name, ext }] as [string, Binding]);
+    return { line, specifier: uri, files, ext, bindings, star: prefix === null && shown.length === 0 };
+  }
+
+  /** Project files of an Elixir module by the Mix convention: Shop.OrderService lives in .../shop/order_service.ex. */
+  private elixirModule(name: string): string[] {
+    const path = name
+      .split(".")
+      .map((s) => s.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase())
+      .join("/");
+    return this.suffixMatch(`lib/${path}.ex`);
+  }
+
+  /**
+   * An Elixir alias, import, require or use, or a module named in a remote call (Shop.Store.save(x) needs no
+   * alias). A module binds as a name so calls resolve to the members of its defmodule.
+   */
+  private elixirImport(n: Node, line: number): Import | null {
+    const module = (name: string, local: string): Import => {
+      const erlang = name.startsWith(":");
+      const files = erlang ? [] : this.elixirModule(name);
+      if (files.length === 0) {
+        const ext = name.replace(/^:/, "");
+        return { line, specifier: name, files, ext, bindings: [[local, { kind: "module", files, ext }]], star: false };
+      }
+      return { line, specifier: name, files, ext: null, bindings: [[local, { kind: "name", files, name, ext: null }]], star: false };
+    };
+    if (n.type !== "call") return n.type === "alias" || n.type === "atom" ? module(n.text, n.text) : null;
+    const kw = n.childForFieldName("target")?.text;
+    const args = n.namedChildren.find((c) => c?.type === "arguments");
+    const first = args?.namedChildren[0];
+    if (!first) return null;
+    if (first.type === "dot" && first.childForFieldName("right")?.type === "tuple") {
+      // alias A.{B, C}: one import per module, merged into one record with every binding
+      const base = first.childForFieldName("left")?.text ?? "";
+      const parts = (first.childForFieldName("right")?.namedChildren ?? []).filter((c): c is Node => c?.type === "alias").map((c) => module(`${base}.${c.text}`, c.text.split(".").at(-1)!));
+      return parts.length === 0 ? null : { line, specifier: `${base}.{${parts.map((p) => p.bindings[0]![0]).join(", ")}}`, files: parts.flatMap((p) => p.files), ext: parts.every((p) => p.ext !== null) ? base : null, bindings: parts.flatMap((p) => p.bindings), star: false };
+    }
+    if (first.type !== "alias" && first.type !== "atom") return null;
+    const as = args?.namedChildren.find((c) => c?.type === "keywords")?.namedChildren.find((p) => p?.childForFieldName("key")?.text.replace(/[:\s]+$/, "") === "as")?.childForFieldName("value")?.text;
+    const imp = module(first.text, as ?? (kw === "alias" ? first.text.split(".").at(-1)! : first.text));
+    // import makes the module's functions callable unqualified
+    return kw === "import" ? { ...imp, star: true } : imp;
+  }
+
   private namespaceImport(ns: string, ext: string, line: number): Import {
     const alias = /^(\w+)\s*=\s*(.+)$/.exec(ns);
     const path = (alias ? alias[2]! : ns).trim();
@@ -1087,9 +1219,9 @@ export class SyntaxProject {
   // ------------------------------------------------------------------ scope resolution
 
   private packageSiblings(p: { file: string; lang: SyntaxLanguage }): string[] {
-    if (p.lang !== "go" && p.lang !== "java" && p.lang !== "csharp") return [];
+    const ext = PACKAGE_EXT[p.lang];
+    if (ext === undefined) return [];
     const dir = p.file.includes("/") ? p.file.slice(0, p.file.lastIndexOf("/")) : "";
-    const ext = p.lang === "go" ? ".go" : p.lang === "java" ? ".java" : ".cs";
     return this.filesIn(dir, ext).filter((f) => f !== p.file && (p.lang !== "go" || f.endsWith("_test.go") === p.file.endsWith("_test.go") || !f.endsWith("_test.go")));
   }
 
@@ -1552,6 +1684,9 @@ export class SyntaxProject {
     return out;
   }
 }
+
+/** Languages whose files see the declarations of the other files of their directory (a package or module) without imports. */
+const PACKAGE_EXT: Partial<Record<SyntaxLanguage, string>> = { go: ".go", java: ".java", csharp: ".cs", kotlin: ".kt", scala: ".scala", swift: ".swift" };
 
 /** An "overrides" edge found by the scope resolver. */
 interface Override {

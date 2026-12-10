@@ -33,8 +33,8 @@ describe("tree-sitter languages", () => {
     expect(files.get("py/app/db.py")).toBe("python");
     expect(files.get("go/store/store.go")).toBe("go");
     expect(files.get("java/src/main/java/com/shop/App.java")).toBe("java");
-    expect(files.get("kt/Main.kt")).toBe("kotlin");
-    expect(store.listSymbols("kt/Main.kt")).toEqual([]);
+    expect(files.get("lua/main.lua")).toBe("lua");
+    expect(store.listSymbols("lua/main.lua")).toEqual([]);
     expect(files.has("README.md")).toBe(false);
   });
 
@@ -101,6 +101,46 @@ describe("tree-sitter languages", () => {
       ["sh/run.sh#main", "sh/lib.sh#greet", "calls"],
     ];
     for (const [from, to, kind] of expected) expect([from, to, kind, edge(from, to, kind)?.provenance.source]).toEqual([from, to, kind, kind === "imports" ? "syntax" : "scope"]);
+  });
+
+  test("kotlin, swift, scala, dart and elixir: symbols, imports to project files and calls through declared types", () => {
+    const sym = (id: string) => {
+      const s = store.getSymbol(id);
+      return s && [s.kind, s.exported];
+    };
+    expect(sym("kt/src/main/kotlin/com/shop/App.kt#App.helper")).toEqual(["method", false]);
+    expect(sym("swift/Sources/Shop/App.swift#App.helper")).toEqual(["method", false]);
+    expect(sym("scala/src/main/scala/com/shop/App.scala#Main")).toEqual(["class", true]);
+    expect(sym("dart/lib/app.dart#App._helper")).toEqual(["method", false]);
+    expect(sym("ex/lib/shop/app.ex#Shop.App.helper")).toEqual(["method", false]);
+    const kt = "kt/src/main/kotlin/com/shop/";
+    const sc = "scala/src/main/scala/com/shop/";
+    const expected: [string, string, EdgeFact["kind"]][] = [
+      [`${kt}App.kt#<module>`, `${kt}store/OrderStore.kt#<module>`, "imports"],
+      [`${kt}App.kt#App.run`, `${kt}store/OrderStore.kt#OrderStore.save`, "calls"],
+      [`${kt}App.kt#App.run`, `${kt}App.kt#App.helper`, "calls"],
+      [`${kt}App.kt#main`, `${kt}store/OrderStore.kt#OrderStore`, "instantiates"],
+      ["swift/Sources/Shop/App.swift#<module>", "swift/Sources/Store/OrderStore.swift#<module>", "imports"],
+      ["swift/Sources/Shop/App.swift#App.run", "swift/Sources/Store/OrderStore.swift#OrderStore.save", "calls"],
+      ["swift/Sources/Shop/App.swift#main", "swift/Sources/Shop/App.swift#App.run", "calls"],
+      [`${sc}App.scala#<module>`, `${sc}store/OrderStore.scala#<module>`, "imports"],
+      [`${sc}App.scala#App.run`, `${sc}store/OrderStore.scala#OrderStore.save`, "calls"],
+      [`${sc}App.scala#Main.main`, `${sc}App.scala#App.run`, "calls"],
+      ["dart/lib/app.dart#<module>", "dart/lib/store.dart#<module>", "imports"],
+      ["dart/lib/app.dart#<module>", "ext:dart:convert#<module>", "imports"],
+      ["dart/lib/app.dart#App.run", "dart/lib/store.dart#OrderStore.save", "calls"],
+      ["dart/lib/app.dart#App.run", "dart/lib/app.dart#App._helper", "calls"],
+      ["ex/lib/shop/app.ex#<module>", "ex/lib/shop/store.ex#<module>", "imports"],
+      ["ex/lib/shop/app.ex#Shop.App.run", "ex/lib/shop/store.ex#Shop.Store.save", "calls"],
+      ["ex/lib/shop/app.ex#Shop.App.run", "ex/lib/shop/app.ex#Shop.App.helper", "calls"],
+      ["ex/lib/shop/app.ex#Shop.App.helper", "ext:Logger#info", "calls"],
+    ];
+    for (const [from, to, kind] of expected) {
+      const e = edge(from, to, kind);
+      expect([from, to, kind, e?.provenance.source, e?.provenance.confidence]).toEqual([from, to, kind, kind === "imports" ? "syntax" : "scope", kind === "imports" ? 0.9 : TYPED_CONFIDENCE]);
+    }
+    // an Elixir definition head is not a call
+    expect(edges.filter((e) => e.fromId.startsWith("ex/") && e.kind === "calls" && e.toId.endsWith("#Shop.App.run"))).toEqual([]);
   });
 
   test("a call on a receiver of unknown type with several same-name candidates stays unresolved", () => {

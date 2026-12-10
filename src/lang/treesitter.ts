@@ -3,21 +3,36 @@ import { dirname, join } from "node:path";
 import { Language, Parser, Query, type Tree } from "@vscode/tree-sitter-wasm";
 import type { SyntaxLanguage } from "./registry.ts";
 
-const WASM_DIR = dirname(createRequire(import.meta.url).resolve("@vscode/tree-sitter-wasm"));
+const require = createRequire(import.meta.url);
+/** The runtime and the grammars VS Code ships. */
+const WASM_DIR = dirname(require.resolve("@vscode/tree-sitter-wasm"));
+/** Grammars @vscode/tree-sitter-wasm lacks (Kotlin, Swift, Scala, Dart, Elixir), built for the same runtime ABI range. */
+const EXTRA_DIR = join(dirname(require.resolve("tree-sitter-wasms/package.json")), "out");
 
 /** C files use the C++ grammar (the package ships no C grammar; C++ parses nearly all C). */
-const GRAMMAR: Record<SyntaxLanguage, string> = {
-  python: "python",
-  go: "go",
-  java: "java",
-  rust: "rust",
-  ruby: "ruby",
-  php: "php",
-  csharp: "c-sharp",
-  cpp: "cpp",
-  c: "cpp",
-  bash: "bash",
+const GRAMMAR: Record<SyntaxLanguage, { dir: string; name: string }> = {
+  python: { dir: WASM_DIR, name: "python" },
+  go: { dir: WASM_DIR, name: "go" },
+  java: { dir: WASM_DIR, name: "java" },
+  rust: { dir: WASM_DIR, name: "rust" },
+  ruby: { dir: WASM_DIR, name: "ruby" },
+  php: { dir: WASM_DIR, name: "php" },
+  csharp: { dir: WASM_DIR, name: "c-sharp" },
+  cpp: { dir: WASM_DIR, name: "cpp" },
+  c: { dir: WASM_DIR, name: "cpp" },
+  bash: { dir: WASM_DIR, name: "bash" },
+  kotlin: { dir: EXTRA_DIR, name: "kotlin" },
+  swift: { dir: EXTRA_DIR, name: "swift" },
+  scala: { dir: EXTRA_DIR, name: "scala" },
+  dart: { dir: EXTRA_DIR, name: "dart" },
+  elixir: { dir: EXTRA_DIR, name: "elixir" },
 };
+
+/** The wasm file of a language's grammar: the one place grammar files are located. */
+function grammarFile(lang: SyntaxLanguage): string {
+  const g = GRAMMAR[lang];
+  return join(g.dir, `tree-sitter-${g.name}.wasm`);
+}
 
 let runtime: Promise<void> | undefined;
 const grammars = new Map<string, Promise<Language>>();
@@ -28,11 +43,11 @@ const queries = new Map<string, Query>();
 async function grammar(lang: SyntaxLanguage): Promise<Language> {
   runtime ??= Parser.init({ locateFile: (file: string) => join(WASM_DIR, file) });
   await runtime;
-  const name = GRAMMAR[lang];
-  let loaded = grammars.get(name);
+  const file = grammarFile(lang);
+  let loaded = grammars.get(file);
   if (!loaded) {
-    loaded = Language.load(join(WASM_DIR, `tree-sitter-${name}.wasm`));
-    grammars.set(name, loaded);
+    loaded = Language.load(file);
+    grammars.set(file, loaded);
   }
   return loaded;
 }
@@ -45,27 +60,27 @@ export interface Grammars {
 
 export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Grammars> {
   const loaded = new Map<string, Language>();
-  for (const lang of [...new Set(langs)].sort()) loaded.set(GRAMMAR[lang], await grammar(lang));
+  for (const lang of [...new Set(langs)].sort()) loaded.set(grammarFile(lang), await grammar(lang));
   const languageOf = (lang: SyntaxLanguage): Language => {
-    const l = loaded.get(GRAMMAR[lang]);
+    const l = loaded.get(grammarFile(lang));
     if (!l) throw new Error(`grammar for ${lang} was not loaded`);
     return l;
   };
   return {
     parse(lang, text) {
-      const name = GRAMMAR[lang];
-      let parser = parsers.get(name);
+      const file = grammarFile(lang);
+      let parser = parsers.get(file);
       if (!parser) {
         parser = new Parser();
         parser.setLanguage(languageOf(lang));
-        parsers.set(name, parser);
+        parsers.set(file, parser);
       }
       const tree = parser.parse(text);
       if (!tree) throw new Error(`tree-sitter could not parse a ${lang} file`);
       return tree;
     },
     query(lang, source) {
-      const key = `${GRAMMAR[lang]}\0${source}`;
+      const key = `${grammarFile(lang)}\0${source}`;
       let q = queries.get(key);
       if (!q) {
         q = new Query(languageOf(lang), source);
@@ -76,5 +91,6 @@ export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Gra
   };
 }
 
-/** Package version of the grammars, folded into index hashes so a grammar update re-extracts every syntax file. */
-export const GRAMMAR_VERSION: string = (createRequire(import.meta.url)("@vscode/tree-sitter-wasm/package.json") as { version: string }).version;
+type Manifest = { version: string };
+/** Package versions of the grammars, folded into index hashes so a grammar update re-extracts every syntax file. */
+export const GRAMMAR_VERSION = `${(require("@vscode/tree-sitter-wasm/package.json") as Manifest).version}+${(require("tree-sitter-wasms/package.json") as Manifest).version}`;
