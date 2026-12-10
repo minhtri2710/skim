@@ -34,9 +34,10 @@ interface Change {
   entry?: string;
 }
 
-/** The MCP server command of the running skim: this runtime, the absolute cli.ts, and the absolute root. */
+/** The MCP server command of the running skim: the compiled binary, or this runtime and the absolute cli.ts; then the absolute root. */
 export function serverCommand(root: string): string[] {
-  return [process.execPath, resolve(import.meta.dir, "..", "cli.ts"), "mcp", "--root", resolve(root)];
+  const program = Bun.isStandaloneExecutable ? [process.execPath] : [process.execPath, resolve(import.meta.dir, "..", "cli.ts")];
+  return [...program, "mcp", "--root", resolve(root)];
 }
 
 function detectTargets(root: string): Target[] {

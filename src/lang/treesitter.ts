@@ -1,38 +1,47 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import { Language, Parser, Query, type Tree } from "@vscode/tree-sitter-wasm";
+import vscodePkg from "@vscode/tree-sitter-wasm/package.json" with { type: "json" };
+import extraPkg from "tree-sitter-wasms/package.json" with { type: "json" };
 import type { SyntaxLanguage } from "./registry.ts";
-
-const require = createRequire(import.meta.url);
-/** The runtime and the grammars VS Code ships. */
-const WASM_DIR = dirname(require.resolve("@vscode/tree-sitter-wasm"));
-/** Grammars @vscode/tree-sitter-wasm lacks (Kotlin, Swift, Scala, Dart, Elixir), built for the same runtime ABI range. */
-const EXTRA_DIR = join(dirname(require.resolve("tree-sitter-wasms/package.json")), "out");
+/*
+ * The runtime and every grammar are imported with type "file": under bun each import is the file's path in
+ * node_modules, and `bun build --compile` embeds the files so that in the binary it is their embedded path.
+ * @vscode/tree-sitter-wasm ships the runtime and most grammars; tree-sitter-wasms adds Kotlin, Swift, Scala, Dart
+ * and Elixir, built for the same runtime ABI range.
+ */
+import runtimeWasm from "@vscode/tree-sitter-wasm/wasm/tree-sitter.wasm" with { type: "file" };
+import bash from "@vscode/tree-sitter-wasm/wasm/tree-sitter-bash.wasm" with { type: "file" };
+import csharp from "@vscode/tree-sitter-wasm/wasm/tree-sitter-c-sharp.wasm" with { type: "file" };
+import cpp from "@vscode/tree-sitter-wasm/wasm/tree-sitter-cpp.wasm" with { type: "file" };
+import go from "@vscode/tree-sitter-wasm/wasm/tree-sitter-go.wasm" with { type: "file" };
+import java from "@vscode/tree-sitter-wasm/wasm/tree-sitter-java.wasm" with { type: "file" };
+import php from "@vscode/tree-sitter-wasm/wasm/tree-sitter-php.wasm" with { type: "file" };
+import python from "@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm" with { type: "file" };
+import ruby from "@vscode/tree-sitter-wasm/wasm/tree-sitter-ruby.wasm" with { type: "file" };
+import rust from "@vscode/tree-sitter-wasm/wasm/tree-sitter-rust.wasm" with { type: "file" };
+import dart from "tree-sitter-wasms/out/tree-sitter-dart.wasm" with { type: "file" };
+import elixir from "tree-sitter-wasms/out/tree-sitter-elixir.wasm" with { type: "file" };
+import kotlin from "tree-sitter-wasms/out/tree-sitter-kotlin.wasm" with { type: "file" };
+import scala from "tree-sitter-wasms/out/tree-sitter-scala.wasm" with { type: "file" };
+import swift from "tree-sitter-wasms/out/tree-sitter-swift.wasm" with { type: "file" };
 
 /** C files use the C++ grammar (the package ships no C grammar; C++ parses nearly all C). */
-const GRAMMAR: Record<SyntaxLanguage, { dir: string; name: string }> = {
-  python: { dir: WASM_DIR, name: "python" },
-  go: { dir: WASM_DIR, name: "go" },
-  java: { dir: WASM_DIR, name: "java" },
-  rust: { dir: WASM_DIR, name: "rust" },
-  ruby: { dir: WASM_DIR, name: "ruby" },
-  php: { dir: WASM_DIR, name: "php" },
-  csharp: { dir: WASM_DIR, name: "c-sharp" },
-  cpp: { dir: WASM_DIR, name: "cpp" },
-  c: { dir: WASM_DIR, name: "cpp" },
-  bash: { dir: WASM_DIR, name: "bash" },
-  kotlin: { dir: EXTRA_DIR, name: "kotlin" },
-  swift: { dir: EXTRA_DIR, name: "swift" },
-  scala: { dir: EXTRA_DIR, name: "scala" },
-  dart: { dir: EXTRA_DIR, name: "dart" },
-  elixir: { dir: EXTRA_DIR, name: "elixir" },
+const GRAMMAR: Record<SyntaxLanguage, string> = {
+  python,
+  go,
+  java,
+  rust,
+  ruby,
+  php,
+  csharp,
+  cpp,
+  c: cpp,
+  bash,
+  kotlin,
+  swift,
+  scala,
+  dart,
+  elixir,
 };
-
-/** The wasm file of a language's grammar: the one place grammar files are located. */
-function grammarFile(lang: SyntaxLanguage): string {
-  const g = GRAMMAR[lang];
-  return join(g.dir, `tree-sitter-${g.name}.wasm`);
-}
 
 let runtime: Promise<void> | undefined;
 const grammars = new Map<string, Promise<Language>>();
@@ -41,9 +50,9 @@ const queries = new Map<string, Query>();
 
 /** Loads the runtime and a grammar once per process. */
 async function grammar(lang: SyntaxLanguage): Promise<Language> {
-  runtime ??= Parser.init({ locateFile: (file: string) => join(WASM_DIR, file) });
+  runtime ??= Parser.init({ locateFile: () => runtimeWasm });
   await runtime;
-  const file = grammarFile(lang);
+  const file = GRAMMAR[lang];
   let loaded = grammars.get(file);
   if (!loaded) {
     loaded = Language.load(file);
@@ -60,15 +69,15 @@ export interface Grammars {
 
 export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Grammars> {
   const loaded = new Map<string, Language>();
-  for (const lang of [...new Set(langs)].sort()) loaded.set(grammarFile(lang), await grammar(lang));
+  for (const lang of [...new Set(langs)].sort()) loaded.set(GRAMMAR[lang], await grammar(lang));
   const languageOf = (lang: SyntaxLanguage): Language => {
-    const l = loaded.get(grammarFile(lang));
+    const l = loaded.get(GRAMMAR[lang]);
     if (!l) throw new Error(`grammar for ${lang} was not loaded`);
     return l;
   };
   return {
     parse(lang, text) {
-      const file = grammarFile(lang);
+      const file = GRAMMAR[lang];
       let parser = parsers.get(file);
       if (!parser) {
         parser = new Parser();
@@ -80,7 +89,7 @@ export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Gra
       return tree;
     },
     query(lang, source) {
-      const key = `${grammarFile(lang)}\0${source}`;
+      const key = `${GRAMMAR[lang]}\0${source}`;
       let q = queries.get(key);
       if (!q) {
         q = new Query(languageOf(lang), source);
@@ -91,6 +100,5 @@ export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Gra
   };
 }
 
-type Manifest = { version: string };
 /** Package versions of the grammars, folded into index hashes so a grammar update re-extracts every syntax file. */
-export const GRAMMAR_VERSION = `${(require("@vscode/tree-sitter-wasm/package.json") as Manifest).version}+${(require("tree-sitter-wasms/package.json") as Manifest).version}`;
+export const GRAMMAR_VERSION = `${vscodePkg.version}+${extraPkg.version}`;

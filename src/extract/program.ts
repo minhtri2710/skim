@@ -1,6 +1,7 @@
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { languageOf } from "../lang/registry.ts";
+import { TS_LIB_DIR } from "./tslibs.ts";
 import { sortBy } from "../sort.ts";
 import type { WorkspaceProject } from "../workspace/workspace.ts";
 
@@ -73,6 +74,9 @@ const SOURCE_FILE_OPTIONS: readonly string[] = (() => {
  */
 function sharingHost(options: ts.CompilerOptions, cache: Map<string, ts.SourceFile>): ts.CompilerHost {
   const host = ts.createCompilerHost(options, true);
+  // the default library files skim embeds (TypeScript's own lookup is relative to typescript.js, absent in a binary)
+  host.getDefaultLibLocation = () => TS_LIB_DIR;
+  host.getDefaultLibFileName = (o) => join(TS_LIB_DIR, ts.getDefaultLibFileName(o));
   const parse = host.getSourceFile.bind(host);
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
     const o = typeof languageVersionOrOptions === "object" ? languageVersionOrOptions : { languageVersion: languageVersionOrOptions };
@@ -190,11 +194,9 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
     absPath,
     displayPath(fileName) {
       const posix = toPosix(fileName);
+      if (dirname(fileName) === TS_LIB_DIR) return posix.slice(posix.lastIndexOf("/") + 1);
       const nm = posix.lastIndexOf("/node_modules/");
-      if (nm !== -1) {
-        const inNm = posix.slice(nm + 1);
-        return inNm.startsWith("node_modules/typescript/lib/") ? posix.slice(posix.lastIndexOf("/") + 1) : inNm;
-      }
+      if (nm !== -1) return posix.slice(nm + 1);
       return relPath(fileName) ?? toPosix(relative(root, fileName));
     },
   };

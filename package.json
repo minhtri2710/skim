@@ -7,6 +7,7 @@
     "skim": "src/cli.ts"
   },
   "scripts": {
+    "build": "bun build --compile --asset-naming=[name].[ext] --outfile dist/skim src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
