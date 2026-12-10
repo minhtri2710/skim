@@ -15,6 +15,7 @@ import { GRAPH_LEVELS, graphPacket } from "../graph/graph.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
 import { open } from "../store/db.ts";
+import { startWatch } from "../watch.ts";
 
 const TARGET = z
   .string()
@@ -42,7 +43,7 @@ function failure(err: unknown): CallToolResult {
 }
 
 /** Builds the MCP server for one project root; read tools refresh the index first, so they never answer from stale facts. */
-function createServer(root: string): { server: McpServer; close: () => void } {
+function createServer(root: string): { server: McpServer; session: Session; close: () => void } {
   const store = open(root);
   const session = new Session(root, store);
   const server = new McpServer({ name: "skim", version: pkg.version });
@@ -248,12 +249,15 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     },
     read((a: { mode: "worktree" | "staged" | "branch"; budget?: number | undefined }) => review(session, a.mode)),
   );
-  return { server, close: () => store.close() };
+  return { server, session, close: () => store.close() };
 }
 
-/** Serves MCP over stdio until the client disconnects. Only protocol messages go to stdout. */
-export async function serveStdio(root: string): Promise<void> {
-  const { server, close } = createServer(root);
+/**
+ * Serves MCP over stdio until the client disconnects. Only protocol messages go to stdout. With
+ * watchIntervalMs, a polling watcher keeps the index current between calls and logs to stderr.
+ */
+export async function serveStdio(root: string, watchIntervalMs?: number): Promise<void> {
+  const { server, session, close } = createServer(root);
   const transport = new StdioServerTransport();
   const closed = new Promise<void>((resolve) => {
     transport.onclose = resolve;
@@ -261,6 +265,8 @@ export async function serveStdio(root: string): Promise<void> {
   await server.connect(transport);
   log(`serving ${root}`);
   process.stdin.on("end", () => void server.close());
+  const watcher = watchIntervalMs === undefined ? undefined : startWatch(session, watchIntervalMs, (line) => log(`watch: ${line}`));
   await closed;
+  await watcher?.stop();
   close();
 }

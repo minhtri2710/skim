@@ -31,6 +31,7 @@ export class Session {
   private graphCache: CallGraph | undefined;
   private sourceCache: SourceView | undefined;
   private current: Workspace;
+  private refreshing: Promise<unknown> = Promise.resolve();
 
   constructor(
     readonly root: string,
@@ -43,7 +44,14 @@ export class Session {
     return this.current;
   }
 
-  async refresh(): Promise<IndexReport> {
+  /** Refreshes run one at a time: a watcher and MCP tool calls share one session. */
+  refresh(): Promise<IndexReport> {
+    const run = this.refreshing.then(() => this.refreshNow());
+    this.refreshing = run.catch(() => undefined);
+    return run;
+  }
+
+  private async refreshNow(): Promise<IndexReport> {
     this.current = loadWorkspace(this.root);
     const report = await indexWorkspace(this.current, this.store);
     if (report.reextracted.length > 0 || report.removed.length > 0) {
