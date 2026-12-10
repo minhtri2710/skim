@@ -1,12 +1,11 @@
 import { blastRadius, type BlastReport } from "./blast/blast.ts";
-import { defaultBase, diff, indexAtCommit, repoOf, revParse } from "./blast/git.ts";
+import { defaultBase, diff, indexAtCommit, pathMap, repoOf, revParse } from "./blast/git.ts";
 import { currentVerdict, decideFindings, type VerdictState } from "./decide/decide.ts";
 import { GUIDE } from "./guide.ts";
-import { indexProject, type IndexReport } from "./index/indexer.ts";
+import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
 import type { EffectFact, FindingFact, Provenance, SymbolFact } from "./model.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
 import { runChecks } from "./rules/check.ts";
-import { loadRulesConfig } from "./rules/config.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
 import type { IntraSlice } from "./slice/intra.ts";
@@ -15,19 +14,31 @@ import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/
 import { SourceView } from "./slice/source.ts";
 import { displayTarget, lineTarget, normalizeFile, resolveTarget, TargetError } from "./slice/target.ts";
 import type { Store } from "./store/db.ts";
+import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
 
-/** Facts of one project root, refreshed incrementally before every read. */
+/**
+ * Facts of one workspace, refreshed incrementally before every read. Every refresh reloads the workspace
+ * file and .skim-rules.yaml, so a long-running MCP server sees edits to either.
+ */
 export class Session {
   private graphCache: CallGraph | undefined;
   private sourceCache: SourceView | undefined;
+  private current: Workspace;
 
   constructor(
     readonly root: string,
     readonly store: Store,
-  ) {}
+  ) {
+    this.current = loadWorkspace(root);
+  }
+
+  get workspace(): Workspace {
+    return this.current;
+  }
 
   refresh(): IndexReport {
-    const report = indexProject(this.root, this.store);
+    this.current = loadWorkspace(this.root);
+    const report = indexWorkspace(this.current, this.store);
     if (report.reextracted.length > 0 || report.removed.length > 0) {
       this.graphCache = undefined;
       this.sourceCache = undefined;
@@ -41,7 +52,7 @@ export class Session {
   }
 
   get source(): SourceView {
-    this.sourceCache ??= new SourceView(this.root);
+    this.sourceCache ??= new SourceView(this.workspace);
     return this.sourceCache;
   }
 }
@@ -104,7 +115,7 @@ interface OutlineData {
 }
 
 export function outline(session: Session, fileText: string): Packet<OutlineData> {
-  const file = normalizeFile(fileText, session.root);
+  const file = normalizeFile(fileText, session.workspace);
   const all = session.store.listSymbols(file);
   if (all.length === 0) throw new TargetError(`"${file}" is not an indexed source file`);
   const graph = session.graph;
@@ -156,7 +167,7 @@ interface ContextData {
 }
 
 export function context(session: Session, targetText: string): Packet<ContextData> {
-  const { symbol, lines } = resolveTarget(session.store, session.root, targetText);
+  const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
   const { graph, source, store } = session;
   const target = displayTarget(symbol.id);
   const evidence: EvidenceSource[] = [AST];
@@ -251,7 +262,7 @@ export function context(session: Session, targetText: string): Packet<ContextDat
 // ---------------------------------------------------------------- graph queries
 
 export function neighbors(session: Session, targetText: string, direction: "callers" | "callees", depth: number): Packet<QueryHit[]> {
-  const { symbol } = resolveTarget(session.store, session.root, targetText);
+  const { symbol } = resolveTarget(session.store, session.workspace, targetText);
   const target = displayTarget(symbol.id);
   const reached = session.graph.traverse(symbol.id, direction, depth);
   const hits = neighborhood(session.graph, symbol.id, direction, depth);
@@ -283,8 +294,8 @@ interface PathData {
 }
 
 export function callPath(session: Session, fromText: string, toText: string, depth: number): Packet<PathData> {
-  const from = resolveTarget(session.store, session.root, fromText).symbol;
-  const to = resolveTarget(session.store, session.root, toText).symbol;
+  const from = resolveTarget(session.store, session.workspace, fromText).symbol;
+  const to = resolveTarget(session.store, session.workspace, toText).symbol;
   const found = session.graph.shortestPath(from.id, to.id, depth);
   const data = { from: displayTarget(from.id), to: displayTarget(to.id), path: found ? found.path.map(displayTarget) : null };
   const steps = found ? session.graph.traverse(from.id, "callees", found.depth).filter((r) => found.path.includes(r.id) && r.via) : [];
@@ -317,7 +328,7 @@ function sliceSections(slice: Slice): Section[] {
 }
 
 export function slice(session: Session, targetText: string, mode: SliceMode, depth: number, effects: boolean): Packet<Slice | { target: string; slices: IntraSlice[] }> {
-  const { symbol, lines } = resolveTarget(session.store, session.root, targetText);
+  const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
   const { graph, source } = session;
   if (mode === "intra") {
     if (!lines) throw new TargetError("an intra slice needs a <relpath>:<line> target");
@@ -368,11 +379,12 @@ export function blast(session: Session, baseRef: string | undefined, headRef: st
   const repo = repoOf(root);
   const base = baseRef === undefined ? defaultBase(root) : revParse(root, baseRef);
   const head = headRef === undefined ? null : revParse(root, headRef);
-  const baseStore = indexAtCommit(root, repo, base, "base");
-  const headStore = head === null ? session.store : indexAtCommit(root, repo, head, "head");
+  const ws = session.workspace;
+  const baseStore = indexAtCommit(ws, repo, base, "base");
+  const headStore = head === null ? session.store : indexAtCommit(ws, repo, head, "head");
   let report: BlastReport;
   try {
-    report = blastRadius(baseStore, headStore, diff(repo, base, head), base, head ?? "working tree");
+    report = blastRadius(baseStore, headStore, diff(repo, pathMap(ws, repo), base, head), base, head ?? "working tree");
   } finally {
     baseStore.close();
     if (headStore !== session.store) headStore.close();
@@ -433,13 +445,13 @@ interface PathStep {
 
 /** Static rules; with decision.enabled, the decision model judges each finding without a current cached verdict first. */
 export async function check(session: Session, opts: { rule?: string; hideRejected: boolean }): Promise<Packet<CheckData>> {
-  const { decision } = loadRulesConfig(session.root);
-  const all = runChecks(session.root, session.store)
+  const { decision } = session.workspace.config;
+  const all = runChecks(session.workspace, session.store)
     .filter((f) => matchesRule(f, opts.rule))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-  if (decision.enabled) await decideFindings(all, session.store, session.root, session.source, decision);
+  if (decision.enabled) await decideFindings(all, session.store, session.workspace, session.source, decision);
   // with the decision model off, stored verdicts are ignored too: the output is static only
-  const withVerdicts = all.map((f) => ({ ...f, verdict: decision.enabled ? currentVerdict(f, session.store, session.root, session.source) : null }));
+  const withVerdicts = all.map((f) => ({ ...f, verdict: decision.enabled ? currentVerdict(f, session.store, session.workspace, session.source) : null }));
   // a stale verdict judged different evidence, so it never hides a finding
   const shown = withVerdicts.filter((f) => !(opts.hideRejected && f.verdict?.verdict === "rejected" && !f.verdict.stale));
   const evidence: EvidenceSource[] = [{ source: "rule", confidence: 1 }];

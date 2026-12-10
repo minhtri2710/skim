@@ -6,11 +6,11 @@ import { CallExtractor } from "../src/extract/calls.ts";
 import { classifySql } from "../src/extract/catalog.ts";
 import { extractEffects } from "../src/extract/effects.ts";
 import { extractEntryPoints } from "../src/extract/entrypoints.ts";
-import { loadProject } from "../src/extract/program.ts";
 import { SymbolTable } from "../src/extract/symbols.ts";
+import { projectAt } from "./helpers.ts";
 
 function analyze(root: string) {
-  const project = loadProject(root);
+  const project = projectAt(root);
   const symbols = new SymbolTable(project);
   const extractor = new CallExtractor(project, symbols);
   return project.files.map((file) => {

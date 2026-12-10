@@ -158,7 +158,7 @@ class FileSymbolCollector {
           : [];
       text = sigs.map((s) => c.signatureToString(s, node, SIGNATURE_FLAGS)).join("; ");
     }
-    return text.split(this.project.root + "/").join("");
+    return text.split(this.project.root + "/").join(this.project.prefix);
   }
 
   private add(

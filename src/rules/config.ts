@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
-const RULES_FILE = ".skim-rules.yaml";
+export const RULES_FILE = ".skim-rules.yaml";
 
 const regex = z.string().refine((s) => {
   try {
@@ -72,6 +72,8 @@ export type DecisionConfig = { enabled: false } | EnabledDecisionConfig;
 
 const RulesConfigSchema = z
   .object({
+    /** Regexes over logical paths; matching files are neither indexed nor scanned. */
+    exclude: z.array(regex).default([]),
     forbidden: z.array(forbidden).default([]),
     noCircular: z.object({ severity: severity.default("warning") }).strict().nullable().default({ severity: "warning" }),
     /** Ordered top to bottom: a file in a lower layer must not import a file in a higher one. */

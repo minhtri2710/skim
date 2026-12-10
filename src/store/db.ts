@@ -10,6 +10,7 @@ import type {
   EntryPointKind,
   FileFact,
   FindingFact,
+  ProjectFact,
   Provenance,
   ProvenanceSource,
   Severity,
@@ -18,6 +19,7 @@ import type {
   VerdictFact,
   VerdictValue,
 } from "../model.ts";
+import type { Language } from "../lang/registry.ts";
 import { DDL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
 
 export const SKIM_DIR = ".skim";
@@ -60,6 +62,18 @@ const PROV_VALS = "$prov_source, $prov_file, $prov_start_line, $prov_end_line, $
 const PROV_SET =
   "prov_source = excluded.prov_source, prov_file = excluded.prov_file, prov_start_line = excluded.prov_start_line, " +
   "prov_end_line = excluded.prov_end_line, prov_confidence = excluded.prov_confidence, prov_detail = excluded.prov_detail";
+
+interface FileRow {
+  path: string;
+  project: string;
+  language: string;
+  content_hash: string;
+  merkle_hash: string;
+}
+
+function toFile(r: FileRow): FileFact {
+  return { path: r.path, project: r.project, language: r.language as Language, contentHash: r.content_hash, merkleHash: r.merkle_hash };
+}
 
 interface SymbolRow {
   id: string;
@@ -187,6 +201,7 @@ const ENTRY_ORDER = "ORDER BY symbol_id, kind, detail";
 /** Deterministic ORDER BY for full-table dumps, by primary key. */
 const DUMP_ORDER: Record<TableName, string> = {
   meta: "ORDER BY key",
+  projects: "ORDER BY name",
   files: "ORDER BY path",
   symbols: "ORDER BY id",
   edges: EDGE_ORDER,
@@ -234,13 +249,30 @@ export class Store {
     return out;
   }
 
+  upsertProject(p: ProjectFact): void {
+    this.db
+      .query("INSERT INTO projects (name, path) VALUES ($name, $path) ON CONFLICT (name) DO UPDATE SET path = excluded.path")
+      .run({ name: p.name, path: p.path });
+  }
+
+  /** Removes a project; its files cascade, and their facts cascade from them. */
+  deleteProject(name: string): void {
+    for (const f of this.listFiles().filter((f) => f.project === name)) this.deleteFactsForFile(f.path);
+    this.db.query("DELETE FROM projects WHERE name = $name").run({ name });
+  }
+
+  listProjects(): ProjectFact[] {
+    return this.db.query<ProjectFact, []>("SELECT name, path FROM projects ORDER BY name").all();
+  }
+
   upsertFile(f: FileFact): void {
     this.db
       .query(
-        `INSERT INTO files (path, content_hash, merkle_hash) VALUES ($path, $content_hash, $merkle_hash)
-         ON CONFLICT (path) DO UPDATE SET content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash`,
+        `INSERT INTO files (path, project, language, content_hash, merkle_hash) VALUES ($path, $project, $language, $content_hash, $merkle_hash)
+         ON CONFLICT (path) DO UPDATE SET project = excluded.project, language = excluded.language,
+           content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash`,
       )
-      .run({ path: f.path, content_hash: f.contentHash, merkle_hash: f.merkleHash });
+      .run({ path: f.path, project: f.project, language: f.language, content_hash: f.contentHash, merkle_hash: f.merkleHash });
   }
 
   upsertSymbol(s: SymbolFact): void {
@@ -367,21 +399,12 @@ export class Store {
   }
 
   getFile(path: string): FileFact | null {
-    const r = this.db
-      .query<{ path: string; content_hash: string; merkle_hash: string }, { path: string }>(
-        "SELECT path, content_hash, merkle_hash FROM files WHERE path = $path",
-      )
-      .get({ path });
-    return r ? { path: r.path, contentHash: r.content_hash, merkleHash: r.merkle_hash } : null;
+    const r = this.db.query<FileRow, { path: string }>("SELECT * FROM files WHERE path = $path").get({ path });
+    return r ? toFile(r) : null;
   }
 
   listFiles(): FileFact[] {
-    return this.db
-      .query<{ path: string; content_hash: string; merkle_hash: string }, []>(
-        "SELECT path, content_hash, merkle_hash FROM files ORDER BY path",
-      )
-      .all()
-      .map((r) => ({ path: r.path, contentHash: r.content_hash, merkleHash: r.merkle_hash }));
+    return this.db.query<FileRow, []>("SELECT * FROM files ORDER BY path").all().map(toFile);
   }
 
   getSymbol(id: string): SymbolFact | null {
@@ -476,7 +499,7 @@ export function openDatabase(path: string): Store {
   return new Store(new Database(path, { create: true, strict: true }));
 }
 
-/** Opens <root>/.skim/skim.db. */
+/** Opens <root>/.skim/skim.db, the one index of the workspace at root. */
 export function open(root: string): Store {
   const dir = join(root, SKIM_DIR);
   mkdirSync(dir, { recursive: true });

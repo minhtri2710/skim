@@ -14,11 +14,21 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 ) STRICT;
 
+-- Workspace projects; name "" is the implicit single project at the workspace root.
+CREATE TABLE projects (
+  name TEXT PRIMARY KEY,
+  path TEXT NOT NULL
+) STRICT;
+
+-- path is the logical path: join(project name, project-relative path).
 CREATE TABLE files (
   path TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name) ON DELETE CASCADE,
+  language TEXT NOT NULL,
   content_hash TEXT NOT NULL,
   merkle_hash TEXT NOT NULL
 ) STRICT;
+CREATE INDEX files_project ON files(project);
 
 CREATE TABLE symbols (
   id TEXT PRIMARY KEY,
@@ -92,5 +102,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 /** Table names in dump order. */
-export const TABLES = ["meta", "files", "symbols", "edges", "effects", "entry_points", "findings", "verdicts"] as const;
+export const TABLES = ["meta", "projects", "files", "symbols", "edges", "effects", "entry_points", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];

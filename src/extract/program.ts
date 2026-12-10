@@ -1,20 +1,24 @@
-import { readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import ts from "typescript";
+import { languageOf } from "../lang/registry.ts";
 import { sortBy } from "../sort.ts";
+import type { WorkspaceProject } from "../workspace/workspace.ts";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".skim"]);
-const SOURCE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXT = /\.d\.[mc]?ts$/;
 const NO_INPUTS_DIAGNOSTIC = 18003;
+/** Options of the inferred program for a project without any tsconfig.json. */
+const INFERRED_OPTIONS = { allowJs: true, target: "ESNext", module: "ESNext", moduleResolution: "Bundler", noEmit: true, skipLibCheck: true };
 
 export interface Project {
+  /** Absolute real path of the project directory. */
   readonly root: string;
-  /** Project source files as sorted root-relative posix paths. */
+  /** Logical path prefix of the project's files: "" or "<name>/". */
+  readonly prefix: string;
+  /** TS/JS source files as sorted logical paths. */
   readonly files: readonly string[];
-  /** Absolute paths of the tsconfig.json files that define the programs, shallowest first. */
+  /** Absolute paths of the tsconfig.json files that define the programs, shallowest first; empty for an inferred program. */
   readonly configs: readonly string[];
-  /** Non-source files the programs read from inside root (ambient .d.ts, tsconfig.json), sorted; they affect every file's facts. */
+  /** Non-source files the programs read from inside the project (ambient .d.ts, tsconfig.json) as sorted logical paths; they affect every file's facts. */
   readonly ambientFiles: readonly string[];
   isProjectFile(file: string): boolean;
   /** Compiler options of the config that owns a project file; does not create the program. */
@@ -22,29 +26,16 @@ export interface Project {
   sourceFile(file: string): ts.SourceFile;
   checker(file: string): ts.TypeChecker;
   program(file: string): ts.Program;
-  /** Root-relative posix path of an absolute file name, or null when it lies outside root. */
+  /** Logical path of an absolute file name, or null when it lies outside the project. */
   relPath(fileName: string): string | null;
-  /** Machine-independent path for any file: root-relative, "node_modules/...", or a lib file name. */
+  /** Absolute path of a logical path of this project. */
+  absPath(file: string): string;
+  /** Machine-independent path for any file: logical, "node_modules/...", or a lib file name. */
   displayPath(fileName: string): string;
 }
 
 function toPosix(p: string): string {
   return sep === "/" ? p : p.split(sep).join("/");
-}
-
-function findTsconfigs(root: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) walk(join(dir, entry.name));
-      } else if (entry.name === "tsconfig.json") {
-        out.push(join(dir, entry.name));
-      }
-    }
-  };
-  walk(root);
-  return sortBy(out, (p) => [toPosix(relative(root, p)).split("/").length, p]);
 }
 
 function formatDiagnostics(diagnostics: readonly ts.Diagnostic[]): string {
@@ -65,23 +56,37 @@ function parseTsconfig(path: string): ts.ParsedCommandLine {
 }
 
 /**
- * Loads every tsconfig.json under root; each project file belongs to the first config (shallowest) that lists it.
- * Programs are created lazily, so listing files and hashing them stays cheap.
+ * The TypeScript side of one workspace project. Programs come from the discovered tsconfig.json files
+ * (each source file belongs to the shallowest config that lists it), or from one inferred program over
+ * the discovered TS/JS files when the project has no tsconfig.json. Only discovered files are project
+ * files, so git-ignored and excluded files never are. Programs are created lazily.
  */
-export function loadProject(rootDir: string): Project {
-  const root = realpathSync(rootDir);
+export function loadProject(project: WorkspaceProject, discovered: readonly string[]): Project {
+  const { root, prefix } = project;
   const relPath = (fileName: string): string | null => {
     const rel = toPosix(relative(root, fileName));
-    return rel.startsWith("../") || rel === ".." || isAbsolute(rel) ? null : rel;
+    return rel.startsWith("../") || rel === ".." || isAbsolute(rel) ? null : prefix + rel;
   };
-  const isSourcePath = (rel: string): boolean =>
-    SOURCE_EXT.test(rel) && !DECLARATION_EXT.test(rel) && !rel.split("/").includes("node_modules");
+  const absPath = (file: string): string => {
+    if (!file.startsWith(prefix)) throw new Error(`not a file of this project: ${file}`);
+    return join(root, file.slice(prefix.length));
+  };
+  const known = new Set(discovered.map((f) => prefix + f));
+  const isSourcePath = (rel: string): boolean => known.has(rel) && languageOf(rel) !== null && !DECLARATION_EXT.test(rel);
 
+  const configs = sortBy(
+    discovered.filter((f) => f === "tsconfig.json" || f.endsWith("/tsconfig.json")).map((f) => join(root, f)),
+    (p) => [toPosix(relative(root, p)).split("/").length, p],
+  );
+  const inferredFiles = configs.length > 0 ? [] : discovered.filter((f) => isSourcePath(prefix + f));
+  const parsedConfigs =
+    configs.length > 0
+      ? configs.map(parseTsconfig)
+      : inferredFiles.length > 0
+        ? [ts.parseJsonConfigFileContent({ compilerOptions: INFERRED_OPTIONS, files: inferredFiles }, ts.sys, root)]
+        : [];
   const owner = new Map<string, ts.ParsedCommandLine>();
-  const configs = findTsconfigs(root);
-  if (configs.length === 0) throw new Error(`no tsconfig.json found under ${root}`);
-  for (const config of configs) {
-    const parsed = parseTsconfig(config);
+  for (const parsed of parsedConfigs) {
     for (const f of parsed.fileNames) {
       const rel = relPath(f);
       if (rel !== null && isSourcePath(rel) && !owner.has(rel)) owner.set(rel, parsed);
@@ -113,6 +118,7 @@ export function loadProject(rootDir: string): Project {
 
   return {
     root,
+    prefix,
     files,
     configs,
     ambientFiles,
@@ -124,7 +130,7 @@ export function loadProject(rootDir: string): Project {
     },
     program: programOf,
     sourceFile(file) {
-      const sf = programOf(file).getSourceFile(join(root, file));
+      const sf = programOf(file).getSourceFile(absPath(file));
       if (!sf) throw new Error(`source file missing from program: ${file}`);
       return sf;
     },
@@ -138,12 +144,13 @@ export function loadProject(rootDir: string): Project {
       return checker;
     },
     relPath,
+    absPath,
     displayPath(fileName) {
       const posix = toPosix(fileName);
       const nm = posix.lastIndexOf("/node_modules/");
       if (nm !== -1) {
         const inNm = posix.slice(nm + 1);
-        return inNm.startsWith("node_modules/typescript/lib/") ? basename(posix) : inNm;
+        return inNm.startsWith("node_modules/typescript/lib/") ? posix.slice(posix.lastIndexOf("/") + 1) : inNm;
       }
       return relPath(fileName) ?? toPosix(relative(root, fileName));
     },

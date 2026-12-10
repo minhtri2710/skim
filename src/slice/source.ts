@@ -1,19 +1,24 @@
-import ts from "typescript";
+import { readFileSync } from "node:fs";
 import { loadProject, type Project } from "../extract/program.ts";
 import type { EffectFact, SymbolFact } from "../model.ts";
+import { discoverFiles, type Workspace } from "../workspace/workspace.ts";
 import { callsAt, conditionsOf, flowMap, intraSlice, scopeOf, type Condition, type FlowNode, type IntraSlice } from "./intra.ts";
 
-/** Source access for slices: snippets from the indexed files, and the compiler-backed intra analyses (loaded on first use). */
+/** Source access for slices: snippets from the indexed files, and the compiler-backed intra analyses (loaded per project on first use). */
 export class SourceView {
-  private project: Project | undefined;
+  private readonly projects = new Map<string, Project>();
   private readonly texts = new Map<string, string[]>();
 
-  constructor(readonly root: string) {}
+  constructor(readonly workspace: Workspace) {}
 
   private lines(file: string): string[] {
     let lines = this.texts.get(file);
     if (!lines) {
-      lines = ts.sys.readFile(`${this.root}/${file}`)?.split(/\r?\n/) ?? [];
+      try {
+        lines = readFileSync(this.workspace.absPath(file), "utf8").split(/\r?\n/);
+      } catch {
+        lines = [];
+      }
       this.texts.set(file, lines);
     }
     return lines;
@@ -27,14 +32,20 @@ export class SourceView {
     return out.join("\n");
   }
 
-  private loaded(): Project {
-    this.project ??= loadProject(this.root);
-    return this.project;
+  private loaded(file: string): Project {
+    const wp = this.workspace.projectOf(file);
+    if (!wp) throw new Error(`no workspace project owns ${file}`);
+    let project = this.projects.get(wp.name);
+    if (!project) {
+      project = loadProject(wp, discoverFiles(this.workspace, wp));
+      this.projects.set(wp.name, project);
+    }
+    return project;
   }
 
   /** Statement-level backward slice of an effect's call site. */
   effectSlice(symbol: SymbolFact, effect: EffectFact): IntraSlice {
-    const project = this.loaded();
+    const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
     const call = callsAt(sf, scope, effect.callSite)[0];
@@ -44,7 +55,7 @@ export class SourceView {
 
   /** Statement-level backward slices of the outermost calls starting on a line inside the symbol. */
   lineSlices(symbol: SymbolFact, line: number): IntraSlice[] {
-    const project = this.loaded();
+    const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
     const calls = callsAt(sf, scope, { startLine: line });
@@ -54,7 +65,7 @@ export class SourceView {
 
   /** Conditions deciding whether the first call on a line of the symbol runs; empty when no call starts there. */
   conditions(symbol: SymbolFact, line: number): Condition[] {
-    const project = this.loaded();
+    const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     const scope = scopeOf(sf, symbol);
     const call = callsAt(sf, scope, { startLine: line })[0];
@@ -67,7 +78,7 @@ export class SourceView {
   }
 
   flow(symbol: SymbolFact): FlowNode[] {
-    const project = this.loaded();
+    const project = this.loaded(symbol.file);
     const sf = project.sourceFile(symbol.file);
     return flowMap(sf, scopeOf(sf, symbol), project.checker(symbol.file));
   }

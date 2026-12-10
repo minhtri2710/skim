@@ -5,13 +5,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import type { EdgeFact } from "../src/model.ts";
 import { CallExtractor } from "../src/extract/calls.ts";
 import { ModuleResolver } from "../src/extract/modules.ts";
-import { loadProject } from "../src/extract/program.ts";
 import { SymbolTable } from "../src/extract/symbols.ts";
+import { projectAt } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "app");
 
 function extract(root: string) {
-  const project = loadProject(root);
+  const project = projectAt(root);
   const symbols = new SymbolTable(project);
   const modules = new ModuleResolver(project);
   const calls = new CallExtractor(project, symbols);

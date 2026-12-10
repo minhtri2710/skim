@@ -1,6 +1,7 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { symbolId, type SymbolFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
+import type { Workspace } from "../workspace/workspace.ts";
 
 /**
  * The one user-facing target syntax: "<relpath>:<qualifiedName>", "<relpath>:<line>" or
@@ -33,16 +34,16 @@ export function lineTarget(file: string, start: number, end = start): string {
   return end === start ? `${file}:${start}` : `${file}:${start}-${end}`;
 }
 
-/** Root-relative posix path of a file argument (absolute, ./-prefixed or relative). */
-export function normalizeFile(file: string, root: string): string {
-  const rel = isAbsolute(file) ? relative(root, file) : file;
+/** Logical path of a file argument: absolute paths map through the workspace projects; relative ones are logical already. */
+export function normalizeFile(file: string, ws: Workspace): string {
+  const rel = isAbsolute(file) ? (ws.fromAbsolute(file) ?? relative(ws.root, file)) : file;
   return rel.split(sep).join("/").replace(/^(\.\/)+/, "");
 }
 
-export function parseTarget(text: string, root: string): ParsedTarget {
+export function parseTarget(text: string, ws: Workspace): ParsedTarget {
   const i = text.lastIndexOf(":");
   if (i <= 0 || i === text.length - 1) throw new TargetError(`invalid target "${text}": ${TARGET_HINT}`);
-  const file = normalizeFile(text.slice(0, i), root);
+  const file = normalizeFile(text.slice(0, i), ws);
   const rest = text.slice(i + 1);
   const lines = /^(\d+)(?:-(\d+))?$/.exec(rest);
   if (!lines) return { file, name: rest };
@@ -70,8 +71,8 @@ function span(s: SymbolFact): number {
   return s.range.endLine - s.range.startLine;
 }
 
-export function resolveTarget(store: Store, root: string, text: string): ResolvedTarget {
-  const parsed = parseTarget(text, resolve(root));
+export function resolveTarget(store: Store, ws: Workspace, text: string): ResolvedTarget {
+  const parsed = parseTarget(text, ws);
   const symbols = store.listSymbols(parsed.file);
   if (symbols.length === 0) throw new TargetError(`"${parsed.file}" is not an indexed source file`);
   if (parsed.lines) {

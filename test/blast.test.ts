@@ -162,7 +162,8 @@ describe("diff parsing", () => {
       "+++ b/other/x.ts",
       "@@ -1 +1 @@",
     ].join("\n");
-    expect(parseDiff(text, "app")).toEqual([
+    const toLogical = (p: string) => (p.startsWith("app/") ? p.slice(4) : null);
+    expect(parseDiff(text, toLogical)).toEqual([
       { oldPath: "src/a.ts", newPath: "src/a.ts", oldRanges: [{ start: 3, end: 3 }, { start: 10, end: 11 }], newRanges: [{ start: 3, end: 4 }, { start: 11, end: 11 }] },
       { oldPath: null, newPath: "src/new.ts", oldRanges: [], newRanges: [{ start: 1, end: 4 }] },
     ]);

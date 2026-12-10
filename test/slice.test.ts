@@ -1,36 +1,38 @@
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { indexProject } from "../src/index/indexer.ts";
 import { CallGraph } from "../src/slice/graph.ts";
 import { backwardSlice, forwardSlice } from "../src/slice/slice.ts";
 import { SourceView } from "../src/slice/source.ts";
 import { displayTarget, parseTarget, resolveTarget, TargetError } from "../src/slice/target.ts";
 import { openDatabase } from "../src/store/db.ts";
+import { loadWorkspace } from "../src/workspace/workspace.ts";
+import { indexAt } from "./helpers.ts";
 
 const ROOT = join(import.meta.dir, "fixtures", "app");
 const store = openDatabase(":memory:");
-indexProject(ROOT, store);
+const WS = loadWorkspace(ROOT);
+indexAt(ROOT, store);
 const graph = new CallGraph(store);
-const source = new SourceView(ROOT);
+const source = new SourceView(WS);
 const ORDERS = "src/routes/orders.ts#callback@9";
 
 describe("targets", () => {
   test("parse names, lines and ranges", () => {
-    expect(parseTarget("src/db.ts:saveOrder", ROOT)).toEqual({ file: "src/db.ts", name: "saveOrder" });
-    expect(parseTarget("./src/db.ts:8", ROOT)).toEqual({ file: "src/db.ts", lines: { start: 8, end: 8 } });
-    expect(parseTarget(`${ROOT}/src/db.ts:7-9`, ROOT)).toEqual({ file: "src/db.ts", lines: { start: 7, end: 9 } });
-    expect(() => parseTarget("src/db.ts", ROOT)).toThrow(TargetError);
+    expect(parseTarget("src/db.ts:saveOrder", WS)).toEqual({ file: "src/db.ts", name: "saveOrder" });
+    expect(parseTarget("./src/db.ts:8", WS)).toEqual({ file: "src/db.ts", lines: { start: 8, end: 8 } });
+    expect(parseTarget(`${ROOT}/src/db.ts:7-9`, WS)).toEqual({ file: "src/db.ts", lines: { start: 7, end: 9 } });
+    expect(() => parseTarget("src/db.ts", WS)).toThrow(TargetError);
   });
 
   test("lines resolve to the innermost symbol and printed targets resolve back to the same symbol", () => {
-    expect(resolveTarget(store, ROOT, "src/db.ts:8").symbol.id).toBe("src/db.ts#saveOrder");
-    expect(resolveTarget(store, ROOT, "src/consumers/payment.ts:10").symbol.id).toBe("src/consumers/payment.ts#startPaymentConsumer.callback@8");
-    expect(resolveTarget(store, ROOT, "src/db.ts:2").symbol.id).toBe("src/db.ts#<module>");
-    for (const s of store.listSymbols()) expect(resolveTarget(store, ROOT, displayTarget(s.id)).symbol.id).toBe(s.id);
+    expect(resolveTarget(store, WS, "src/db.ts:8").symbol.id).toBe("src/db.ts#saveOrder");
+    expect(resolveTarget(store, WS, "src/consumers/payment.ts:10").symbol.id).toBe("src/consumers/payment.ts#startPaymentConsumer.callback@8");
+    expect(resolveTarget(store, WS, "src/db.ts:2").symbol.id).toBe("src/db.ts#<module>");
+    for (const s of store.listSymbols()) expect(resolveTarget(store, WS, displayTarget(s.id)).symbol.id).toBe(s.id);
   });
 
   test("unknown names fail with candidates", () => {
-    expect(() => resolveTarget(store, ROOT, "src/db.ts:saveOrdr")).toThrow(/candidates: src\/db\.ts:saveOrder/);
+    expect(() => resolveTarget(store, WS, "src/db.ts:saveOrdr")).toThrow(/candidates: src\/db\.ts:saveOrder/);
   });
 });
 
@@ -87,7 +89,7 @@ describe("slices", () => {
 
 describe("intra slice", () => {
   const sliceOf = (target: string) => {
-    const { symbol, lines } = resolveTarget(store, ROOT, target);
+    const { symbol, lines } = resolveTarget(store, WS, target);
     return source.lineSlices(symbol, lines!.start)[0]!;
   };
 

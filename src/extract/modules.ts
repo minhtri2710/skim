@@ -102,7 +102,7 @@ export class ModuleResolver {
   resolve(file: string, specifier: string, mode: ts.ResolutionMode): ResolvedImport {
     const project = this.project;
     const options = project.options(file);
-    const containing = `${project.root}/${file}`;
+    const containing = project.absPath(file);
     const resolved = ts.resolveModuleName(specifier, containing, options, ts.sys, this.cache(options), undefined, mode).resolvedModule;
     const rel = resolved ? project.relPath(resolved.resolvedFileName) : null;
     if (resolved && !resolved.isExternalLibraryImport && rel !== null && project.isProjectFile(rel)) return { kind: "project", file: rel };

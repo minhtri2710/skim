@@ -1,0 +1,3 @@
+# skim's own rules. Fixtures are sample code with intentional findings, so they are not analyzed.
+exclude:
+  - "^test/fixtures/"

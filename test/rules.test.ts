@@ -2,12 +2,13 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { indexProject } from "../src/index/indexer.ts";
 import type { FindingFact } from "../src/model.ts";
 import { loadRulesConfig } from "../src/rules/config.ts";
 import { runChecks } from "../src/rules/check.ts";
 import { toSarif } from "../src/rules/sarif.ts";
 import { openDatabase } from "../src/store/db.ts";
+import { loadWorkspace } from "../src/workspace/workspace.ts";
+import { indexAt } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "app");
 const tmps: string[] = [];
@@ -24,8 +25,8 @@ function copyFixture(): string {
 
 function check(root: string): FindingFact[] {
   const store = openDatabase(":memory:");
-  indexProject(root, store);
-  return runChecks(root, store);
+  indexAt(root, store);
+  return runChecks(loadWorkspace(root), store);
 }
 
 function edit(root: string, file: string, from: string, to: string): void {
@@ -39,8 +40,8 @@ const summary = (fs: readonly FindingFact[]) => fs.map((f) => `${f.ruleId} ${f.l
 
 describe("rules on the fixture", () => {
   const store = openDatabase(":memory:");
-  indexProject(FIXTURE, store);
-  const findings = runChecks(FIXTURE, store);
+  indexAt(FIXTURE, store);
+  const findings = runChecks(loadWorkspace(FIXTURE), store);
 
   test("one forbidden ui->db finding, one cycle, and idempotency findings for the unguarded webhook and consumer only", () => {
     expect(summary(findings)).toEqual([
@@ -65,7 +66,7 @@ describe("rules on the fixture", () => {
 
   test("findings are stored and identical across runs", () => {
     expect(store.listFindings().map((f) => f.id)).toEqual(findings.map((f) => f.id));
-    expect(runChecks(FIXTURE, store).map((f) => f.id)).toEqual(findings.map((f) => f.id));
+    expect(runChecks(loadWorkspace(FIXTURE), store).map((f) => f.id)).toEqual(findings.map((f) => f.id));
     expect(check(FIXTURE).map((f) => f.id)).toEqual(findings.map((f) => f.id));
   });
 

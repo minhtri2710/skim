@@ -1,3 +1,5 @@
+import type { Language } from "./lang/registry.ts";
+
 export type ProvenanceSource = "ast" | "type" | "rule" | "decision" | "git";
 
 export interface Provenance {
@@ -18,8 +20,18 @@ export interface Range {
   endCol: number;
 }
 
-export interface FileFact {
+export interface ProjectFact {
+  /** "" for the implicit single project. */
+  name: string;
+  /** Configured path, relative to the workspace root. */
   path: string;
+}
+
+export interface FileFact {
+  /** Logical path: join(project name, project-relative path). */
+  path: string;
+  project: string;
+  language: Language;
   contentHash: string;
   merkleHash: string;
 }

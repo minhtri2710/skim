@@ -7,6 +7,11 @@ Targets (one syntax everywhere, paste them back verbatim):
   <relpath>:<line>            src/db.ts:8   (the innermost symbol containing the line)
   <relpath>:<start>-<end>     src/db.ts:7-9
 
+Workspaces: without <root>/skim.workspace.yaml the root is one project and paths are root-relative.
+With it ({projects: [{name, path}]}), every path is <project name>/<path in the project>, e.g. orders/src/db.ts.
+Files: git-tracked and untracked-but-not-ignored files (a directory walk outside git), minus the
+exclude regexes of .skim-rules.yaml.
+
 Which tool for which question (CLI command / MCP tool):
   Where is X defined?                 skim query symbol X           / skim_symbol_search
   What is in this file?               skim outline <file>            / skim_outline

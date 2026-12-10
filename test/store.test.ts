@@ -13,8 +13,9 @@ const route = symbolId("src/routes/orders.ts", "createOrder");
 
 function writeFacts(store: Store): void {
   store.transaction(() => {
-    store.upsertFile({ path: "src/db.ts", contentHash: "c1", merkleHash: "m1" });
-    store.upsertFile({ path: "src/routes/orders.ts", contentHash: "c2", merkleHash: "m2" });
+    store.upsertProject({ name: "", path: "." });
+    store.upsertFile({ path: "src/db.ts", project: "", language: "typescript", contentHash: "c1", merkleHash: "m1" });
+    store.upsertFile({ path: "src/routes/orders.ts", project: "", language: "typescript", contentHash: "c2", merkleHash: "m2" });
     const range = { startLine: 1, startCol: 1, endLine: 5, endCol: 2 };
     store.upsertSymbol({ id: moduleId("src/db.ts"), kind: "module", name: "<module>", file: "src/db.ts", range, exported: false, signature: "", bodyHash: "h0" });
     store.upsertSymbol({ id: save, kind: "function", name: "saveOrder", file: "src/db.ts", range, exported: true, signature: "(o: Order) => Promise<void>", bodyHash: "h1" });

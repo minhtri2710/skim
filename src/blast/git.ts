@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { indexProject } from "../index/indexer.ts";
+import { indexWorkspace } from "../index/indexer.ts";
 import { openDatabase, SKIM_DIR, type Store } from "../store/db.ts";
+import { loadWorkspace, type Workspace } from "../workspace/workspace.ts";
 
 class GitError extends Error {}
 
@@ -21,18 +22,38 @@ function tryGit(cwd: string, args: readonly string[]): string | null {
   }
 }
 
-interface Repo {
-  /** Absolute path of the git top level. */
+export interface Repo {
+  /** Absolute real path of the git top level. */
   top: string;
-  /** Path of the analyzed root inside the repo ("" when the root is the top level), posix. */
-  prefix: string;
 }
 
 export function repoOf(root: string): Repo {
   const top = tryGit(root, ["rev-parse", "--show-toplevel"]);
   if (top === null) throw new GitError(`${root} is not inside a git repository`);
-  const prefix = relative(realpathSync(top), realpathSync(root)).split("\\").join("/");
-  return { top, prefix };
+  return { top: realpathSync(top) };
+}
+
+/** Maps repo-relative paths to workspace logical paths for the projects inside the repo. */
+export interface PathMap {
+  /** Repo-relative project directories ("" for the repo top), for git pathspecs. */
+  dirs: string[];
+  toLogical(repoPath: string): string | null;
+}
+
+export function pathMap(ws: Workspace, repo: Repo): PathMap {
+  const projects = ws.projects
+    .map((p) => ({ prefix: p.prefix, dir: relative(repo.top, p.root).split("\\").join("/") }))
+    .filter((p) => p.dir !== ".." && !p.dir.startsWith("../"));
+  return {
+    dirs: projects.map((p) => p.dir),
+    toLogical(repoPath) {
+      for (const p of projects) {
+        if (p.dir === "") return p.prefix + repoPath;
+        if (repoPath.startsWith(`${p.dir}/`)) return p.prefix + repoPath.slice(p.dir.length + 1);
+      }
+      return null;
+    },
+  };
 }
 
 export function revParse(cwd: string, ref: string): string {
@@ -52,9 +73,9 @@ export function defaultBase(cwd: string): string {
 }
 
 export interface FileDiff {
-  /** Path in the old revision, relative to the analyzed root; null for added files. */
+  /** Logical path in the old revision; null for added files. */
   oldPath: string | null;
-  /** Path in the new revision, relative to the analyzed root; null for deleted files. */
+  /** Logical path in the new revision; null for deleted files. */
   newPath: string | null;
   /** Changed line ranges in the old revision (deleted or replaced lines). */
   oldRanges: { start: number; end: number }[];
@@ -64,13 +85,8 @@ export interface FileDiff {
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
-function stripPrefix(path: string, prefix: string): string | null {
-  if (prefix === "") return path;
-  return path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : null;
-}
-
-/** Parses `git diff -U0 --no-renames` output into per-file changed ranges, relative to the analyzed root. */
-export function parseDiff(text: string, prefix: string): FileDiff[] {
+/** Parses `git diff -U0 --no-renames` output into per-file changed ranges, with paths mapped to logical paths. */
+export function parseDiff(text: string, toLogical: (repoPath: string) => string | null): FileDiff[] {
   const out: FileDiff[] = [];
   let cur: FileDiff | null = null;
   for (const raw of text.split("\n")) {
@@ -78,9 +94,9 @@ export function parseDiff(text: string, prefix: string): FileDiff[] {
       cur = { oldPath: null, newPath: null, oldRanges: [], newRanges: [] };
       out.push(cur);
     } else if (cur && raw.startsWith("--- ")) {
-      cur.oldPath = raw === "--- /dev/null" ? null : stripPrefix(raw.slice(6), prefix);
+      cur.oldPath = raw === "--- /dev/null" ? null : toLogical(raw.slice(6));
     } else if (cur && raw.startsWith("+++ ")) {
-      cur.newPath = raw === "+++ /dev/null" ? null : stripPrefix(raw.slice(6), prefix);
+      cur.newPath = raw === "+++ /dev/null" ? null : toLogical(raw.slice(6));
     } else if (cur) {
       const m = HUNK.exec(raw);
       if (!m) continue;
@@ -96,17 +112,17 @@ export function parseDiff(text: string, prefix: string): FileDiff[] {
   return out.filter((d) => d.oldPath !== null || d.newPath !== null);
 }
 
-/** Diff between base and head (a commit, or the working tree when head is null), limited to the analyzed root. */
-export function diff(repo: Repo, base: string, head: string | null): FileDiff[] {
+/** Diff between base and head (a commit, or the working tree when head is null), limited to the workspace projects inside the repo. */
+export function diff(repo: Repo, paths: PathMap, base: string, head: string | null): FileDiff[] {
   const range = head === null ? [base] : [base, head];
-  const scope = repo.prefix === "" ? [] : ["--", repo.prefix];
+  const scope = paths.dirs.includes("") ? [] : ["--", ...paths.dirs];
   const text = git(repo.top, ["-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", ...range, ...scope]);
-  const files = parseDiff(text, repo.prefix);
+  const files = parseDiff(text, paths.toLogical);
   if (head !== null) return files;
   // the working tree diff omits untracked files: treat them as added
   const untracked = git(repo.top, ["ls-files", "--others", "--exclude-standard", "-z", ...scope]).split("\0").filter((f) => f !== "");
   for (const f of untracked) {
-    const rel = stripPrefix(f, repo.prefix);
+    const rel = paths.toLogical(f);
     if (rel !== null) files.push({ oldPath: null, newPath: rel, oldRanges: [], newRanges: [{ start: 1, end: Number.MAX_SAFE_INTEGER }] });
   }
   return files;
@@ -114,34 +130,41 @@ export function diff(repo: Repo, base: string, head: string | null): FileDiff[] 
 
 /**
  * Installed packages are untracked, so a fresh worktree has none and external calls would not resolve.
- * Link the working tree's node_modules (repo top and analyzed root) into the worktree where the commit has none.
+ * Link the working tree's node_modules (repo top and each project root) into the worktree where the commit has none.
  * Constraint: the commit is analyzed against the currently installed typings, not the ones it locked.
  */
-function linkDependencies(root: string, repo: Repo, worktree: string): void {
-  const pairs: [string, string][] = [[join(repo.top, "node_modules"), join(worktree, "node_modules")]];
-  if (repo.prefix !== "") pairs.push([join(root, "node_modules"), join(worktree, repo.prefix, "node_modules")]);
-  for (const [from, to] of pairs) {
+function linkDependencies(ws: Workspace, repo: Repo, worktree: string): void {
+  const dirs = new Set([repo.top, ...ws.projects.map((p) => p.root)]);
+  for (const dir of dirs) {
+    const rel = relative(repo.top, dir);
+    if (rel.startsWith("..")) continue;
+    const from = join(dir, "node_modules");
+    const to = join(worktree, rel, "node_modules");
     if (existsSync(from) && !existsSync(to) && existsSync(join(to, ".."))) symlinkSync(from, to, "dir");
   }
 }
 
 /**
- * Index of a commit, cached at <root>/.skim/<name>-<sha>.db. A cache miss checks the commit out with
- * `git worktree add --detach` into a temporary directory that is always removed afterwards, and
- * builds the cache under a temporary name before renaming it into place.
+ * Index of the workspace at a commit, cached at <root>/.skim/<name>-<sha>.db. A cache miss checks the commit out
+ * with `git worktree add --detach` into a temporary directory that is always removed afterwards, loads the
+ * workspace from the checkout, and builds the cache under a temporary name before renaming it into place.
  */
-export function indexAtCommit(root: string, repo: Repo, sha: string, name: string): Store {
-  const dir = join(root, SKIM_DIR);
+export function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name: string): Store {
+  const dir = join(ws.root, SKIM_DIR);
   const path = join(dir, `${name}-${sha}.db`);
   if (existsSync(path)) return openDatabase(path);
+  const outside = ws.projects.filter((p) => relative(repo.top, p.root).startsWith(".."));
+  if (outside.length > 0) {
+    throw new GitError(`blast needs every workspace project inside the repository at ${repo.top}; outside: ${outside.map((p) => p.name).join(", ")}`);
+  }
   const worktree = mkdtempSync(join(tmpdir(), "skim-worktree-"));
   const partial = `${path}.${process.pid}.partial`;
   try {
     git(repo.top, ["worktree", "add", "--detach", "--quiet", worktree, sha]);
-    linkDependencies(root, repo, worktree);
+    linkDependencies(ws, repo, worktree);
     const store = openDatabase(partial);
     try {
-      indexProject(join(worktree, repo.prefix), store);
+      indexWorkspace(loadWorkspace(join(worktree, relative(repo.top, ws.root))), store);
       store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
       store.db.run("PRAGMA journal_mode = DELETE");
     } finally {
