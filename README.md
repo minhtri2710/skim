@@ -10,13 +10,15 @@ what confidence). The index updates incrementally before every read. Nothing lea
 
 One tool and one index cover work that is usually spread over several tools:
 
-- Code navigation (symbol search, outline, show, callers/callees, call paths, context), like an LSP-backed agent toolkit.
+- Code navigation (symbol search, outline, show, callers/callees, call paths, references, context), like an LSP-backed agent toolkit.
+- A ranked repo map (`map`): files ordered by PageRank over references toward your focus or your uncommitted changes, with their key signatures, within a token budget.
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
 - Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
 - Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
 - Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
 - Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
+- Structural pattern rules (code snippets with metavariables, like Semgrep or ast-grep) and a built-in pack: hard-coded JWT secrets, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell subprocesses.
 - Secret scanning (provider keys, private keys, JWTs, high-entropy credentials, committed `.env`).
 - IaC checks for Dockerfile, docker-compose, Kubernetes and Terraform (heuristic).
 - Known vulnerabilities of locked packages from OSV, with reachability.
@@ -39,9 +41,16 @@ skim install        # register the MCP server with your coding agents (see below
 
 | Language | Depth | What you get |
 | --- | --- | --- |
-| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact call resolution, statement slices, flow maps, cross-function taint |
-| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved); Python, Go and Java also get side effects, entry points, statement slices, flow maps and taint across calls along scope or lsp edges of confidence 0.75 or more |
+| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint, unused files and exports |
+| Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more; Python also unused files |
+| C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above |
+| Ruby, PHP, C/C++, Bash | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares |
 | Other recognized languages (Kotlin, Swift, Scala, Lua, Dart, Elixir, Perl, SQL, CSS) | file only | language and hash |
+
+With `lsp.enabled`, calls the scope resolver leaves unresolved or below 0.85 in Python, Go, Java, Rust and
+C# are asked of a local language server (pyright-langserver, gopls, jdtls, rust-analyzer, csharp-ls by
+default) and its answers become `lsp` edges of confidence 0.95, cached in `.skim/lsp-cache.json`. A
+server that is missing or fails leaves the scope edges as they are and says so in the index report.
 
 Built-in side effects and entry points: TS/JS (pg, mysql2, Prisma, TypeORM, Mongoose, knex, drizzle,
 Redis, Kafka, AMQP, BullMQ, AWS SDK, fetch/axios/undici, node:fs, child_process; Express, Fastify, Koa,
@@ -65,6 +74,10 @@ skim deps <file>                                   imports, external modules and
 skim overview [--scope dir]                        languages, directories, entry points, hubs, effects
 skim compare <a> <b>                               two targets side by side
 skim context <target>                              source, flow map, callers, callees and effects
+skim refs <target> [--kind call|read|write|type|import|all]
+                                                   every reference to a symbol, grouped by file
+skim map [--focus target,...] [--budget n]         files ranked by PageRank toward the focus (else the
+                                                   working-tree changes), with top signatures
 skim graph [--level symbol|module|project] [--format dot|mermaid|json] [--focus t] [--depth n]
 skim slice <target> --forward [--effects]          call paths from the target to side effects
 skim slice <target> --backward                     callers up to entry points
@@ -113,7 +126,7 @@ All keys are optional. Paths are regular expressions over workspace paths. Sever
 
 ```yaml
 exclude: ["^test/fixtures/"]            # neither indexed nor scanned
-testFiles: "(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$"   # default shown
+testFiles: "(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$"   # default shown
 
 # Architecture
 forbidden:                              # an import that must not exist
@@ -128,7 +141,10 @@ layers:                                 # top to bottom: a lower layer must not 
   - { name: domain, path: "^src/domain/" }
 layerSeverity: error
 noCircular: { severity: warning }       # null turns the cycle check off
-entries: ["^scripts/"]                  # extra entry files for the unused rules
+entries: ["^scripts/"]                  # extra entry files for the unused rules, on top of package.json
+                                        # main/exports/bin/scripts, pyproject scripts, entry points, tests,
+                                        # index/main/cli/server/app, *.config.*, Python __main__ guards,
+                                        # alembic and Django migrations
 unusedFile: { severity: warning }       # TS/JS and Python files no entry file reaches through imports
 unusedExport: { severity: warning }     # exports no other file uses; null turns a rule off
 unusedDependency: { severity: warning } # dependencies no file imports, no script runs, no config names
@@ -165,6 +181,27 @@ taint:
     sources: [{ pattern: "^readTicket$" }]
     sinks: [{ pattern: "^audit$", arg: 0 }]
     sanitizers: [{ pattern: "^cleanTicket$" }]
+
+# Structural patterns (findings pattern:<id>). A pattern is code in the rule's language: $X binds one
+# node, $$$X any number (arguments, statements), $_ anything. any/all/not combine snippets; inside and
+# notInside constrain the context; where checks a bound node's text (regex) or inferred type (type);
+# redact hides bound secrets. TS/JS match the compiler tree, other languages the tree-sitter tree.
+builtinPatterns: true                   # the pattern:builtin/* pack
+patterns:
+  - id: no-console-in-api
+    language: typescript
+    severity: warning
+    message: "console.$M in an API handler: use the logger"
+    pattern: console.$M($$$ARGS)
+    inside: "router.$VERB($PATH, $$$H)"
+    where: { M: { regex: "^(log|debug)$" } }
+
+# Language servers (off by default; local processes only)
+lsp:
+  enabled: false
+  servers: { go: { command: ["gopls"] } }   # overrides the default command per language
+  timeoutMs: 10000
+  concurrency: 4
 
 # Scanners
 secrets: { enabled: true, severity: error, allow: ["^EXAMPLE"] }   # allow: regexes over values to ignore
@@ -230,7 +267,7 @@ makes `check` exit 3 with the endpoint in the message, and no verdict is invente
 
 `skim mcp --root <repo>` serves these tools over stdio: `skim_guide`, `skim_index`, `skim_symbol_search`,
 `skim_outline`, `skim_show`, `skim_discover`, `skim_deps`, `skim_graph`, `skim_overview`, `skim_compare`,
-`skim_context`, `skim_callers`, `skim_callees`, `skim_path`, `skim_slice`, `skim_blast`, `skim_check`,
+`skim_context`, `skim_refs`, `skim_map`, `skim_callers`, `skim_callees`, `skim_path`, `skim_slice`, `skim_blast`, `skim_check`,
 `skim_audit` and `skim_review`. Read tools accept `budget` and return text plus structured content with
 confidence, caveats and next calls. `skim mcp --watch` also keeps the index current between calls.
 
@@ -294,10 +331,17 @@ jobs:
 
 - All facts are static. Dynamic dispatch, reflection, config-driven wiring and runtime-registered
   routes are not seen, and every answer says so in its caveats.
-- Only TS/JS get compiler-resolved calls. Python, Go and Java resolve calls through scopes and declared
-  types; their taint follows only edges of confidence 0.75 or more, and a call it cannot follow passes
-  its arguments' taint through. Rust, Ruby, PHP, C#, C/C++ and Bash get no statement slices, flow maps
-  or taint.
+- Only TS/JS get compiler-resolved calls without a language server. Other languages resolve calls
+  through scopes and declared types: a call on a value whose type the code never states (an untyped
+  Python parameter, a chained call on an unknown return type) resolves only when exactly one project
+  symbol has that name, else it stays unresolved. Taint follows only edges of confidence 0.75 or more,
+  and a call it cannot follow passes its arguments' taint through. Rust, Ruby, PHP, C#, C/C++ and Bash
+  get no references, statement slices, flow maps or taint.
+- The unused rules see static imports and references only. Files loaded by computed paths, framework
+  conventions skim does not know (file-based routes, plugin directories) or tools that read files by
+  glob show up as unused until `entries` names them. unused:export covers TS/JS only.
+- Pattern rules match syntax, not data flow: a pattern for `exec($CMD)` does not know where `$CMD`
+  came from. Use taint for that.
 - Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a
   `sanitizers` entry. Guards are recognized for allowlist checks (includes/has/test) and prefix checks
   (startsWith).
