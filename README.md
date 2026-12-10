@@ -1,10 +1,28 @@
 # skim
 
-Local-first code intelligence for TypeScript and JavaScript repositories. skim indexes a project with
-the TypeScript compiler into an SQLite fact graph (`.skim/skim.db`: symbols, calls, imports, side
-effects, entry points) and answers questions from it: program slices, blast radius of a change,
-architecture and idempotency rules, and an optional decision model that judges findings. It runs as a CLI and as
-an MCP server for coding agents.
+Local code intelligence for coding agents and CI. skim indexes a repository into an SQLite fact graph
+(`.skim/skim.db`: symbols, calls, imports, side effects, entry points, services) and answers questions
+from it as a CLI and as an MCP server. Every fact carries its provenance (how it was derived and with
+what confidence). The index updates incrementally before every read. Nothing leaves the machine except
+`skim audit` and the opt-in decision model.
+
+## What it combines
+
+One tool and one index cover work that is usually spread over several tools:
+
+- Code navigation (symbol search, outline, show, callers/callees, call paths, context), like an LSP-backed agent toolkit.
+- Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
+- Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
+- Architecture rules (forbidden imports, layers, cycles, orphans, allow-lists, reachability), at parity with dependency-cruiser.
+- Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
+- Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
+- Secret scanning (provider keys, private keys, JWTs, high-entropy credentials, committed `.env`).
+- IaC checks for Dockerfile, docker-compose, Kubernetes and Terraform (heuristic).
+- Known vulnerabilities of locked packages from OSV, with reachability.
+- Idempotency checks for retryable webhooks and queue consumers.
+- Cross-service links over HTTP routes and queue topics, with service-level rules.
+- Risk ranking, CODEOWNERS/blame ownership, triage, SARIF and a CI gate.
+- A self-contained HTML report.
 
 ## Install
 
@@ -13,96 +31,276 @@ Requires [Bun](https://bun.sh) 1.4+.
 ```sh
 bun install
 bun link            # puts `skim` on PATH; or run `bun src/cli.ts <command>`
+skim install        # register the MCP server with your coding agents (see below)
 ```
+
+## Languages
+
+| Language | Depth | What you get |
+| --- | --- | --- |
+| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact call resolution, statement slices, flow maps, cross-function taint |
+| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved by name (confidence 0.6, 0.4 when ambiguous); Python, Go and Java also get side effects, entry points and taint within one function (confidence 0.5) |
+| Other recognized languages (Kotlin, Swift, Scala, Lua, Dart, Elixir, Perl, SQL, CSS) | file only | language and hash |
+
+Built-in side effects and entry points: TS/JS (pg, mysql2, Prisma, TypeORM, Mongoose, knex, drizzle,
+Redis, Kafka, AMQP, BullMQ, AWS SDK, fetch/axios/undici, node:fs, child_process; Express, Fastify, Koa,
+Hono, Next.js routes, NestJS controllers and message handlers), Python (requests/httpx, DB-API, SQLAlchemy,
+Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go (net/http, database/sql,
+sarama/kafka-go; gin, echo, chi) and Java (Spring JdbcTemplate, RestTemplate, WebClient, KafkaTemplate;
+`@*Mapping`, `@KafkaListener`, `@RabbitListener`). Add your own with `effects` and `entryPoints`.
 
 ## Commands
 
 ```text
-skim index [path]                               index incrementally (only changed files and their dependents)
-skim query symbol <text>                        find symbols
-skim query callers|callees <target> [--depth n] transitive callers or callees
-skim query path <from> <to>                     shortest call path
-skim outline <file>                             symbols of a file with entry points and effects
-skim context <target>                           source, flow map, callers, callees and effects
-skim slice <target> --forward [--effects]       call paths from the target to side effects
-skim slice <target> --backward                  callers up to entry points
-skim slice <file>:<line> --intra                statement slice of the calls on a line
-skim blast [--base ref] [--head ref]            SAFE (exit 0), WATCH (1), BREAKING (2); failures exit 3
-skim check [--format text|json|sarif] [--rule id] [--hide-rejected]
-                                                exit 0 no error finding, 1 error findings, 3 failure
-skim guide                                      which command answers which question
-skim mcp                                        stdio MCP server
+skim index [path]                                  index incrementally (changed files and their dependents)
+skim query symbol <text> [--limit n]               find symbols
+skim query callers|callees <target> [--depth n]    transitive callers or callees
+skim query path <from> <to>                        shortest call path
+skim outline <file>                                symbols, markdown headings or yaml/json keys of a file
+skim show <target>[,<target>...]                   numbered lines of files, ranges, symbols, sections, keys
+skim discover <query> [--in code|comments|strings|all] [--regex] [--scope dir]
+                                                   symbols, then paths, then text lines
+skim deps <file>                                   imports, external modules and dependents
+skim overview [--scope dir]                        languages, directories, entry points, hubs, effects
+skim compare <a> <b>                               two targets side by side
+skim context <target>                              source, flow map, callers, callees and effects
+skim graph [--level symbol|module|project] [--format dot|mermaid|json] [--focus t] [--depth n]
+skim slice <target> --forward [--effects]          call paths from the target to side effects
+skim slice <target> --backward                     callers up to entry points
+skim slice <file>:<line> --intra                   statement slice of the calls on a line
+skim blast [--base ref] [--head ref]               exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure
+skim review [--staged|--all]                       changed symbols, blast radius, findings introduced/resolved
+skim check [--format text|json|markdown|sarif] [--rule id] [--new-since ref] [--all]
+           [--owner o] [--min-risk n] [--hide-rejected]
+                                                   exit 0 no open error finding, 1 open errors, 3 failure
+skim triage <id-prefix> <status> [--note text] [--by name]
+skim audit [--refresh]                             OSV advisories for locked packages (network)
+skim ci [--base ref] [--sarif path]                blast + check --new-since base, for pull requests
+skim report [--out skim-report.html] [--base ref]  one offline HTML page
+skim watch [--interval ms]                         keep the index current by polling
+skim mcp [--watch] [--interval ms]                 stdio MCP server
+skim install|uninstall [--target t,...] [--global] [--dry-run]
+skim guide                                         which command answers which question
 ```
 
-Targets are `<relpath>:<qualifiedName>` (`src/db.ts:saveOrder`, `src/a.ts:Class.method`),
-`<relpath>:<line>` or `<relpath>:<start>-<end>`. Global options: `--root <dir>`, `--json`
-(`{ title, confidence, caveats, next, data }`) and `--budget <tokens>` to compact text output.
-Read commands re-index changed files first.
+Targets are `<relpath>:<qualifiedName>` (`src/db.ts:saveOrder`, `src/a.ts:Class.method`,
+`src/routes/orders.ts:callback@9`), `<relpath>:<line>` or `<relpath>:<start>-<end>`. Global options:
+`--root <dir>`, `--json` (`{ title, confidence, caveats, next, data }`) and `--budget <tokens>` to
+compact text output. `skim guide` prints the full question-to-command map that agents use.
 
-Rules live in `.skim-rules.yaml` at the project root; paths are regular expressions over root-relative
-paths. Without the file, the cycle (warning) and idempotency (error) checks run:
+## Workspaces
+
+Without `skim.workspace.yaml`, the root is one project. With it, every path is `<project>/<path>`:
 
 ```yaml
-forbidden:
+projects:
+  - { name: orders, path: services/orders }
+  - { name: payments, path: services/payments }
+services:                       # hosts each service is reached at, for linking outbound HTTP calls
+  payments: [payments.internal]
+```
+
+Files are git-tracked plus untracked-but-not-ignored files (a directory walk outside git), minus
+`exclude`. Services are workspace projects and directories with `package.json`, `go.mod` or
+`pyproject.toml`. Outbound HTTP calls link to routes (in code and `openapi*.yaml`) by method and path,
+and publishers link to consumers by topic.
+
+## .skim-rules.yaml
+
+All keys are optional. Paths are regular expressions over workspace paths. Severity is `error`,
+`warning` or `note`. Without the file, the defaults below apply.
+
+```yaml
+exclude: ["^test/fixtures/"]            # neither indexed nor scanned
+testFiles: "(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$"   # default shown
+
+# Architecture
+forbidden:                              # an import that must not exist
   - name: ui-not-to-db
     severity: error
+    comment: UI goes through the API
     from: { path: "^src/ui/" }
-    to: { path: "^src/db\\.ts$" }       # or { package: "pg" }
-noCircular:
-  severity: warning                   # null disables the cycle check
-layers:                               # top to bottom: a lower layer must not import a higher one
+    to: { path: "^src/db\\.ts$" }       # or { package: "^pg$" }
+layers:                                 # top to bottom: a lower layer must not import a higher one
   - { name: ui, path: "^src/ui/" }
   - { name: api, path: "^src/routes/" }
   - { name: domain, path: "^src/domain/" }
 layerSeverity: error
+noCircular: { severity: warning }       # null turns the cycle check off
+orphans:                                # off unless set: modules with no importers and no imports
+  severity: warning
+  entries: "(^|/)(index|main|cli|server|app)\\.[cm]?[jt]sx?$"
+allowed:                                # when present, every import must match one of these
+  - { from: { path: "^src/" }, to: { package: "^(zod|pg)$" } }
+allowedSeverity: warning
+reachable:                              # no transitive import path from -> to
+  - { name: domain-pure, from: { path: "^src/domain/" }, to: { path: "^src/db/" }, allowed: false }
+
+# Packages (on by default; null turns one off)
+deprecated: { severity: warning }       # installed package.json marked deprecated
+undeclared: { severity: error }         # import missing from the nearest package.json
+devInProd: { severity: error }          # non-test code importing a devDependency
+typesMissing: { severity: note }        # no bundled types and no @types package
+
+# Retryable entry points
 idempotency:
   enabled: true
   severity: error
-  extraGuards: ["isDuplicate"]        # patterns for project dedupe code on the path to a write
+  extraGuards: ["isDuplicate"]          # project dedupe helpers on the path to a write
+
+# Your own side effects and entry points (applied before the built-in catalog)
+effects:
+  - { language: python, module: "^mylib\\.db$", member: "^save$", kind: db-write, operation: insert, idempotent: false }
+entryPoints:
+  - { language: typescript, pattern: decorator, name: "^OnJob$", kind: queue, retryable: true }
+
+# Taint (built-in rules: sql-injection, command-injection, code-injection, path-traversal,
+# open-redirect, ssrf, xss, deserialization). A built-in id extends that rule.
+taintEnabled: true
+taint:
+  - id: audit-log
+    severity: warning
+    sources: [{ pattern: "^readTicket$" }]
+    sinks: [{ pattern: "^audit$", arg: 0 }]
+    sanitizers: [{ pattern: "^cleanTicket$" }]
+
+# Scanners
+secrets: { enabled: true, severity: error, allow: ["^EXAMPLE"] }   # allow: regexes over values to ignore
+iac: { enabled: true }
+
+# Cross-service rules (need two or more services)
+sharedDatabase: { severity: warning }   # a table written by two services
+unownedService: { severity: warning }   # no CODEOWNERS entry covers the service
+deprecatedApi: { severity: warning }    # a call to a route its OpenAPI marks deprecated
+unmatchedRoute: { severity: error }     # a call to a known service that serves no matching route
+orphanTopic: { severity: note }         # published and never consumed, or the reverse
+
+decision: { enabled: false }            # see "Decision model"
 ```
 
-## MCP
+Matchers in `effects` and `taint`: `pattern` is a regex over the access chain or callee
+(`req\\.query\\..*`, `subprocess\\.run`); `module` and `member` match the package a call resolves to
+and the called name. `kind` is one of the effect kinds (`http-out`, `db-read`, `db-write`, `queue-publish`,
+`queue-consume`, `fs-read`, `fs-write`, `process`). Entry point kinds are `http`, `webhook`, `queue`, `cron`
+and `cli`. Decorator entry points are read for TypeScript, JavaScript, Python and Java.
 
-```json
-{
-  "mcpServers": {
-    "skim": { "command": "skim", "args": ["mcp", "--root", "/path/to/repo"] }
-  }
-}
-```
+## Findings, risk and triage
 
-Tools: `skim_guide`, `skim_index`, `skim_symbol_search`, `skim_outline`, `skim_context`,
-`skim_callers`, `skim_callees`, `skim_path`, `skim_slice`, `skim_blast`, `skim_check`. Read tools accept
-`budget` and return text plus structured content with confidence, caveats and next calls. `skim_check`
-asks the decision model too when it is enabled; a decision failure is a tool error.
+`skim check` lists open findings sorted by risk 0-100: severity weight x reachability from an entry
+point (1, else 0.5) x confidence. Each finding has an owner from CODEOWNERS (last match wins), else
+the top `git blame` author. `--owner` and `--min-risk` filter, and `--new-since <ref>` keeps only findings
+absent at that ref.
+
+`skim triage <id-prefix> false-positive|accepted-risk|wont-fix|fixed --note "why"` writes
+`.skim-triage.yaml`; commit it. Triaged findings are hidden and no longer fail the exit code.
+`check --all` shows them. Status `open` removes the entry.
+
+## Audit (network)
+
+`skim audit` reads package-lock, bun.lock, yarn.lock, pnpm-lock, requirements.txt, poetry.lock, go.sum,
+Cargo.lock and Gemfile.lock. It asks OSV (`SKIM_OSV_URL` overrides the endpoint) which pinned versions
+have advisories, and reports fixed versions and whether entry points reach a module that imports the
+package. Results are cached in `.skim/osv`. After that, `skim check` reports them as `vuln:<id>` offline.
+This is the only command that uses the network by default.
 
 ## Decision model (opt-in)
 
-By default skim is fully static and makes no network calls. To have `skim check` (and `skim_check`)
-judge each finding, enable a System One decision model in `.skim-rules.yaml`. skim speaks the Jev wire
-API: `POST <endpoint>/v1/systemone` with typed questions, answered with calibrated probabilities and no
-text generation. Any Jev-compatible server works, e.g. jevos or OpenJev.
+By default skim is static and offline. To have `check` judge each finding, enable a System One decision
+model. skim speaks the Jev wire API (`POST <endpoint>/v1/systemone`). It asks one question per finding,
+P(the finding is real), with the rule's evidence as the state.
 
 ```yaml
 decision:
-  enabled: true                     # default false
-  endpoint: http://127.0.0.1:8017   # server root; skim appends /v1/systemone
+  enabled: true
+  endpoint: http://127.0.0.1:8017       # server root; skim appends /v1/systemone
   model: jev-latest
-  confirmAbove: 0.7                 # P(real) >= confirmAbove -> confirmed
-  rejectBelow: 0.3                  # P(real) <= rejectBelow -> rejected; in between -> uncertain
+  confirmAbove: 0.7                     # P(real) >= 0.7 -> confirmed
+  rejectBelow: 0.3                      # P(real) <= 0.3 -> rejected; in between -> uncertain
   concurrency: 4
   timeoutMs: 30000
 ```
 
-A bearer key, if the server needs one, comes from the environment only: `SKIM_DECISION_API_KEY`.
+A bearer key, if needed, comes only from `SKIM_DECISION_API_KEY`. Verdicts are cached until the
+evidence, question or model changes. `--hide-rejected` hides rejected findings. Any failed request
+makes `check` exit 3 with the endpoint in the message, and no verdict is invented.
 
-For each finding skim sends the rule and its evidence (path, statement slices, conditions, source of
-the functions on the path) as the request state and asks one `noul` question: P(the finding is a real
-problem rather than a false positive). The verdict is stored with that probability and reused until the
-evidence, the question or the model changes, so re-running `check` on unchanged code makes no
-requests. `--hide-rejected` hides rejected findings; it has no effect while the model is off. If any
-request fails (network error, non-2xx answer, unexpected body), `check` exits 3 with the endpoint in
-the message; no verdict is made up.
+## MCP
 
-The verdict columns changed without a schema version bump (skim is pre-launch): delete an existing
-`.skim` directory and re-run `skim index`.
+`skim mcp --root <repo>` serves these tools over stdio: `skim_guide`, `skim_index`, `skim_symbol_search`,
+`skim_outline`, `skim_show`, `skim_discover`, `skim_deps`, `skim_graph`, `skim_overview`, `skim_compare`,
+`skim_context`, `skim_callers`, `skim_callees`, `skim_path`, `skim_slice`, `skim_blast`, `skim_check`,
+`skim_audit` and `skim_review`. Read tools accept `budget` and return text plus structured content with
+confidence, caveats and next calls. `skim mcp --watch` also keeps the index current between calls.
+
+## Install targets and watch
+
+`skim install` registers the MCP server (`bun <skim>/src/cli.ts mcp --root <repo>`) in each agent's
+documented config file. Each target has a project file and, with `--global`, a home-directory file:
+
+| Target | Project file | Global file |
+| --- | --- | --- |
+| claude-code | `.mcp.json` | `~/.claude.json` |
+| cursor | `.cursor/mcp.json` | `~/.cursor/mcp.json` |
+| gemini | `.gemini/settings.json` | `~/.gemini/settings.json` |
+| codex | `.codex/config.toml` | `$CODEX_HOME/config.toml` |
+| copilot | `.mcp.json` | `$COPILOT_HOME/mcp-config.json` |
+| devin | `.devin/mcp_config.json` | `~/.config/devin/mcp_config.json` |
+| opencode | `opencode.json(c)` | `~/.config/opencode/opencode.json(c)` |
+
+Without `--target`, install picks the agents whose config directory exists, else claude-code. It backs
+up every edited file to `<file>.skim-bak`, adds a usage line to an existing AGENTS.md or CLAUDE.md, and
+refuses files with comments by printing a snippet instead. `--dry-run` prints the plan.
+`skim uninstall` removes exactly what install added.
+
+`skim watch` polls file sizes and mtimes (no file-system events) and reindexes changed files
+incrementally. It logs to stderr.
+
+## Report
+
+`skim report [--out skim-report.html] [--base ref]` writes one self-contained HTML page with no network
+requests. It contains the workspace summary, the service graph, the module graph with a focus filter
+(capped at 300 nodes), findings by risk with filters, entry points with their effects, and, with
+`--base`, the blast radius of the working tree. The same input gives a byte-identical page.
+
+## CI
+
+`skim ci` runs `blast` and `check --new-since <base>`. It writes SARIF of the new findings, appends a
+markdown summary to `$GITHUB_STEP_SUMMARY` when set, and exits with the larger of the two codes.
+
+```yaml
+name: skim
+on: pull_request
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  skim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }          # blast needs the base commit
+      - uses: oven-sh/setup-bun@v2
+      - run: git clone --depth 1 https://github.com/<you>/skim "$RUNNER_TEMP/skim" && (cd "$RUNNER_TEMP/skim" && bun install --frozen-lockfile)
+      - run: bun "$RUNNER_TEMP/skim/src/cli.ts" ci --base "origin/${{ github.base_ref }}" --sarif skim.sarif
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with: { sarif_file: skim.sarif }
+```
+
+## Known limits
+
+- All facts are static. Dynamic dispatch, reflection, config-driven wiring and runtime-registered
+  routes are not seen, and every answer says so in its caveats.
+- Only TS/JS get type-resolved calls, statement slices, flow maps and cross-function taint. Other
+  languages resolve calls by name, and their taint stays within one function (confidence 0.5).
+- Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a
+  `sanitizers` entry. Guards are recognized for allowlist checks (includes/has/test) and prefix checks
+  (startsWith).
+- Secret and Terraform checks are heuristics. Terraform variables, modules and computed values are not
+  resolved.
+- Service linking needs literal or statically resolvable URLs and topics. Calls built at runtime stay
+  unlinked, and topic publishers outside the built-in catalog are not recognized.
+- The index schema is version 1 and changes in place before the first release. After an upgrade, delete
+  `.skim` and run `skim index`.
+- Large TypeScript monorepos need memory: on nest (2,258 files, 99 tsconfigs), a cold index took about
+  19 s and 2 GB, and check about 19 s and 2.1 GB.
