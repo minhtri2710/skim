@@ -1,39 +1,12 @@
-import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { git, GitError, tryGit, type Repo } from "../git.ts";
 import { indexWorkspace } from "../index/indexer.ts";
 import { sha256 } from "../model.ts";
 import { runChecks } from "../rules/check.ts";
 import { openDatabase, SKIM_DIR, type Store } from "../store/db.ts";
 import { loadWorkspace, type Workspace } from "../workspace/workspace.ts";
-
-export class GitError extends Error {}
-
-export function git(cwd: string, args: readonly string[]): string {
-  const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  if (r.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed: ${r.stderr.toString().trim()}`);
-  return r.stdout.toString();
-}
-
-function tryGit(cwd: string, args: readonly string[]): string | null {
-  try {
-    return git(cwd, args).trim();
-  } catch (err) {
-    if (err instanceof GitError) return null;
-    throw err;
-  }
-}
-
-export interface Repo {
-  /** Absolute real path of the git top level. */
-  top: string;
-}
-
-export function repoOf(root: string): Repo {
-  const top = tryGit(root, ["rev-parse", "--show-toplevel"]);
-  if (top === null) throw new GitError(`${root} is not inside a git repository`);
-  return { top: realpathSync(top) };
-}
 
 /** Maps repo-relative paths to workspace logical paths for the projects inside the repo. */
 export interface PathMap {
@@ -176,6 +149,7 @@ export async function indexRevision(ws: Workspace, repo: Repo, rev: Exclude<Revi
   const dir = join(ws.root, SKIM_DIR);
   const path = join(dir, `${name}-${revisionKey(repo, rev)}.db`);
   if (existsSync(path)) return openDatabase(path);
+  mkdirSync(dir, { recursive: true });
   const outside = ws.projects.filter((p) => relative(repo.top, p.root).startsWith(".."));
   if (outside.length > 0) {
     throw new GitError(`blast needs every workspace project inside the repository at ${repo.top}; outside: ${outside.map((p) => p.name).join(", ")}`);

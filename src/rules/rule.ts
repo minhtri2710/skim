@@ -59,6 +59,26 @@ export const RULES = {
     title: "Vulnerable dependency",
     description: "A locked package version is affected by a known vulnerability in the OSV database; reachability says whether entry points reach code that imports it.",
   },
+  "shared-database": {
+    title: "Table written by several services",
+    description: "Two or more services write the same table or collection, so neither owns its schema and a change in one can break the other.",
+  },
+  "unowned-service": {
+    title: "Service without an owner",
+    description: "The repository has a CODEOWNERS file but no entry covers any file of this service, so changes to it are not routed to a reviewer.",
+  },
+  "deprecated-api": {
+    title: "Call to a deprecated API",
+    description: "An outbound HTTP call matches a route that the provider's OpenAPI document marks deprecated.",
+  },
+  "unmatched-route-call": {
+    title: "Call to a route no service serves",
+    description: "An outbound HTTP call to a known service matches none of the routes that service serves in code or declares in OpenAPI.",
+  },
+  "orphan-topic": {
+    title: "Topic without a producer or consumer",
+    description: "A queue topic is published but never consumed in the workspace, or consumed but never published; another system may be on the other end.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

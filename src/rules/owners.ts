@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { git, GitError, repoOf, type Repo } from "../blast/git.ts";
+import { git, GitError, repoOf, type Repo } from "../git.ts";
 import { sha256 } from "../model.ts";
 import { SKIM_DIR } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
@@ -76,6 +76,17 @@ export class Owners {
     const found = CODEOWNERS_PATHS.find((p) => existsSync(join(top, p))) ?? null;
     this.file = found;
     this.rules = found ? parseCodeowners(readFileSync(join(top, found), "utf8")) : [];
+  }
+
+  /** True when the repository has a CODEOWNERS file. */
+  get hasCodeowners(): boolean {
+    return this.file !== null;
+  }
+
+  /** The CODEOWNERS owners of a file only (no blame fallback). */
+  declared(file: string): Owner | null {
+    const owner = this.of(file);
+    return owner?.source === "codeowners" ? owner : null;
   }
 
   of(file: string): Owner | null {

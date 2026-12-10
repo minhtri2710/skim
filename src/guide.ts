@@ -55,6 +55,12 @@ Which tool for which question (CLI command / MCP tool):
   Vulnerable dependencies?            skim audit [--refresh]         / skim_audit (uses the network)
       OSV advisories for locked packages, with fixed versions and reachability; cached in
       .skim/osv, after which skim check lists them as vuln:<id> offline
+  Which services call each other?     skim index, then skim check: services are workspace projects and
+      dirs with package.json/go.mod/pyproject.toml; outbound HTTP links to routes (code and
+      openapi*.yaml) by method and path, publishers to consumers by topic; skim.workspace.yaml
+      services: {payments: [payments.internal]} maps hosts; rules shared-database,
+      unowned-service, deprecated-api, unmatched-route-call, orphan-topic; blast reports a removed
+      or changed route, contract or topic as BREAKING with the consumer call sites
   Review my uncommitted work?         skim review [--staged|--all]   / skim_review
       changed symbols with signatures before and after, untracked-file outlines, blast radius,
       and rule findings the change introduces or resolves

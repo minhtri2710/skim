@@ -77,6 +77,23 @@ CREATE TABLE entry_points (
   PRIMARY KEY (symbol_id, kind, detail)
 ) STRICT;
 
+-- Services and routes are rebuilt for the whole workspace on every index, with the link edges.
+CREATE TABLE services (
+  name TEXT PRIMARY KEY,
+  dir TEXT NOT NULL,
+  manifest TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE routes (
+  service TEXT NOT NULL REFERENCES services(name) ON DELETE CASCADE,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  handler_id TEXT NOT NULL,
+  deprecated INTEGER NOT NULL CHECK (deprecated IN (0,1)),
+  schema_hash TEXT NOT NULL,${PROVENANCE},
+  PRIMARY KEY (service, method, path, prov_file, prov_start_line)
+) STRICT;
+
 CREATE TABLE findings (
   id TEXT PRIMARY KEY,
   rule_id TEXT NOT NULL,
@@ -102,5 +119,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 /** Table names in dump order. */
-export const TABLES = ["meta", "projects", "files", "symbols", "edges", "effects", "entry_points", "findings", "verdicts"] as const;
+export const TABLES = ["meta", "projects", "files", "symbols", "edges", "effects", "entry_points", "services", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];

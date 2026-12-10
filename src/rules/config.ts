@@ -202,6 +202,12 @@ const RulesConfigSchema = z
     /** Dockerfile, docker-compose, Kubernetes and Terraform checks. */
     iac: z.object({ enabled: z.boolean().default(true) }).strict().prefault({}),
     entryPoints: z.array(entryPointRule).default([]),
+    /** Cross-service rules over linked services (see skim.workspace.yaml services). */
+    sharedDatabase: toggle("warning"),
+    unownedService: toggle("warning"),
+    deprecatedApi: toggle("warning"),
+    unmatchedRoute: toggle("error"),
+    orphanTopic: toggle("note"),
   })
   .strict();
 

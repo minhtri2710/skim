@@ -13,6 +13,8 @@ import type {
   ProjectFact,
   Provenance,
   ProvenanceSource,
+  RouteFact,
+  ServiceFact,
   Severity,
   SymbolFact,
   SymbolKind,
@@ -114,6 +116,15 @@ interface EntryPointRow extends ProvenanceRow {
   detail: string;
 }
 
+interface RouteRow extends ProvenanceRow {
+  service: string;
+  method: string;
+  path: string;
+  handler_id: string;
+  deprecated: number;
+  schema_hash: string;
+}
+
 interface FindingRow {
   id: string;
   rule_id: string;
@@ -172,6 +183,18 @@ function toEntryPoint(r: EntryPointRow): EntryPointFact {
   };
 }
 
+function toRoute(r: RouteRow): RouteFact {
+  return {
+    service: r.service,
+    method: r.method,
+    path: r.path,
+    handlerId: r.handler_id,
+    deprecated: r.deprecated === 1,
+    schemaHash: r.schema_hash,
+    provenance: toProvenance(r),
+  };
+}
+
 function toFinding(r: FindingRow): FindingFact {
   return {
     id: r.id,
@@ -197,6 +220,7 @@ const SYMBOL_ORDER = "ORDER BY file, start_line, start_col, id";
 const EDGE_ORDER = "ORDER BY from_id, to_id, kind, prov_start_line";
 const EFFECT_ORDER = "ORDER BY symbol_id, start_line, start_col, kind, target, operation";
 const ENTRY_ORDER = "ORDER BY symbol_id, kind, detail";
+const ROUTE_ORDER = "ORDER BY service, method, path, prov_file, prov_start_line";
 
 /** Deterministic ORDER BY for full-table dumps, by primary key. */
 const DUMP_ORDER: Record<TableName, string> = {
@@ -207,6 +231,8 @@ const DUMP_ORDER: Record<TableName, string> = {
   edges: EDGE_ORDER,
   effects: EFFECT_ORDER,
   entry_points: ENTRY_ORDER,
+  services: "ORDER BY name",
+  routes: ROUTE_ORDER,
   findings: "ORDER BY id",
   verdicts: "ORDER BY finding_id",
 };
@@ -392,6 +418,40 @@ export class Store {
   deleteFactsForFile(path: string): void {
     this.db.query("DELETE FROM entry_points WHERE prov_file = $path").run({ path });
     this.db.query("DELETE FROM files WHERE path = $path").run({ path });
+  }
+
+  /** Replaces the services, routes and link edges of the workspace (inside the caller's transaction). */
+  replaceLinks(services: readonly ServiceFact[], routes: readonly RouteFact[], links: readonly EdgeFact[]): void {
+    this.db.run("DELETE FROM edges WHERE kind IN ('calls-route', 'publishes-to')");
+    this.db.run("DELETE FROM routes");
+    this.db.run("DELETE FROM services");
+    for (const s of services) this.db.query("INSERT INTO services (name, dir, manifest) VALUES ($name, $dir, $manifest)").run({ name: s.name, dir: s.dir, manifest: s.manifest });
+    for (const r of routes) {
+      this.db
+        .query(
+          `INSERT INTO routes (service, method, path, handler_id, deprecated, schema_hash, ${PROV_COLS})
+           VALUES ($service, $method, $path, $handler_id, $deprecated, $schema_hash, ${PROV_VALS})
+           ON CONFLICT (service, method, path, prov_file, prov_start_line) DO NOTHING`,
+        )
+        .run({
+          service: r.service,
+          method: r.method,
+          path: r.path,
+          handler_id: r.handlerId,
+          deprecated: r.deprecated ? 1 : 0,
+          schema_hash: r.schemaHash,
+          ...provenanceParams(r.provenance),
+        });
+    }
+    for (const e of links) this.upsertEdge(e);
+  }
+
+  listServices(): ServiceFact[] {
+    return this.db.query<ServiceFact, []>("SELECT name, dir, manifest FROM services ORDER BY name").all();
+  }
+
+  listRoutes(): RouteFact[] {
+    return this.db.query<RouteRow, []>(`SELECT * FROM routes ${ROUTE_ORDER}`).all().map(toRoute);
   }
 
   deleteAllFindings(): void {

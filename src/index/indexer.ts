@@ -15,6 +15,7 @@ import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type Symbo
 import type { Store } from "../store/db.ts";
 import { SCHEMA_VERSION } from "../store/schema.ts";
 import { discoverFiles, type Workspace, type WorkspaceProject } from "../workspace/workspace.ts";
+import { buildLinks, type Links } from "../link/link.ts";
 import { merkleHashes } from "./merkle.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
@@ -31,6 +32,12 @@ export interface IndexReport {
   edges: number;
   effects: number;
   entryPoints: number;
+  /** Services, routes (code and declared) and cross-service link edges after linking. */
+  services: number;
+  routes: number;
+  links: number;
+  /** API documents that could not be parsed. */
+  warnings: string[];
 }
 
 interface FileFacts {
@@ -49,6 +56,8 @@ interface ProjectPlan {
   catalog: Catalog;
   /** Every recorded file (any known language) as sorted logical paths. */
   files: string[];
+  /** Every discovered file, recorded or not (manifests, API documents), as sorted logical paths. */
+  discovered: string[];
   languages: Map<string, Language>;
   merkle: Map<string, string>;
   contentHashes: Map<string, string>;
@@ -107,6 +116,7 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
     resolver,
     catalog,
     files,
+    discovered: all,
     languages,
     merkle,
     contentHashes,
@@ -170,6 +180,7 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
 export async function indexWorkspace(ws: Workspace, store: Store): Promise<IndexReport> {
   const p = await plan(ws, store);
   const facts = p.projects.map((pp) => ({ pp, facts: extract(pp) }));
+  let links: Links | undefined;
   store.transaction(() => {
     for (const wp of ws.projects) store.upsertProject({ name: wp.name, path: wp.path });
     for (const file of [...p.removed, ...p.changed]) store.deleteFactsForFile(file);
@@ -196,6 +207,9 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
         for (const e of ff.entryPoints) store.upsertEntryPoint(e);
       }
     }
+    // links span services, so any change can add or remove one: rebuilt from the stored facts every time
+    links = buildLinks(ws, store, p.projects.flatMap((pp) => pp.discovered).sort());
+    store.replaceLinks(links.services, links.routes, links.edges);
   });
   const counts = store.counts();
   return {
@@ -206,5 +220,9 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
     edges: counts.edges,
     effects: counts.effects,
     entryPoints: counts.entry_points,
+    services: counts.services,
+    routes: counts.routes,
+    links: links!.edges.length,
+    warnings: links!.warnings,
   };
 }

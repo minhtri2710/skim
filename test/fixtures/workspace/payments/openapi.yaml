@@ -1,0 +1,33 @@
+openapi: 3.0.3
+info:
+  title: payments
+  version: "1"
+paths:
+  /payments:
+    post:
+      summary: Create a payment
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentRequest"
+      responses:
+        "201":
+          description: created
+  /payments/{payment_id}/refund:
+    post:
+      deprecated: true
+      summary: Refund (use POST /refunds)
+      parameters:
+        - { name: payment_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "202":
+          description: accepted
+components:
+  schemas:
+    PaymentRequest:
+      type: object
+      required: [orderId, cents]
+      properties:
+        orderId: { type: string }
+        cents: { type: integer }

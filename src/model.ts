@@ -70,8 +70,50 @@ export interface SymbolFact {
  * "overrides": a method to the base-class or interface member it implements; call dispatch follows these edges in reverse.
  * "references": a function value used without calling it (e.g. a handler passed to a router).
  * "reads": a symbol reads a module-level variable; it carries data dependence, not control flow.
+ * "calls-route": an outbound HTTP call to a route key "route:<service> <METHOD> <path>" (see routeKey).
+ * "publishes-to": a queue publish to a consumer of the same topic. Both link services, are rebuilt on every
+ * index, and stay out of the call graph: slices and rules do not cross a network hop.
  */
-export type EdgeKind = "imports" | "calls" | "instantiates" | "references" | "reads" | "overrides" | "handles-route" | "consumes-queue";
+export type EdgeKind =
+  | "imports"
+  | "calls"
+  | "instantiates"
+  | "references"
+  | "reads"
+  | "overrides"
+  | "handles-route"
+  | "consumes-queue"
+  | "calls-route"
+  | "publishes-to";
+
+/** A deployable unit: a workspace project, or a directory inside one with its own package.json, go.mod or pyproject.toml. */
+export interface ServiceFact {
+  name: string;
+  /** Logical directory prefix of its files: "" or "<dir>/". */
+  dir: string;
+  /** Logical path of the manifest, "" when the project has none. */
+  manifest: string;
+}
+
+/**
+ * An HTTP route a service serves: from a route registration in code (handlerId set) or from an OpenAPI/Swagger
+ * document (provenance "declaration", handlerId "").
+ */
+export interface RouteFact {
+  service: string;
+  method: string;
+  /** Normalized template: "/payments/{}/refund". */
+  path: string;
+  handlerId: string;
+  deprecated: boolean;
+  /** sha256 of the declared contract (parameters, request body, responses); "" for code routes. */
+  schemaHash: string;
+  provenance: Provenance;
+}
+
+export function routeKey(r: Pick<RouteFact, "service" | "method" | "path">): string {
+  return `route:${r.service} ${r.method} ${r.path}`;
+}
 
 export interface EdgeFact {
   fromId: string;

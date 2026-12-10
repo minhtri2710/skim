@@ -1,0 +1,13 @@
+{
+  "name": "orders",
+  "private": true,
+  "dependencies": {
+    "express": "4.0.0",
+    "pg": "8.0.0",
+    "kafka-lite": "1.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "4.0.0",
+    "@types/pg": "8.0.0"
+  }
+}

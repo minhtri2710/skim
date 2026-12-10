@@ -9,6 +9,7 @@ import { packageFindings } from "./packages.ts";
 import { taintFindings } from "./taint.ts";
 import { scanFindings } from "../scan/run.ts";
 import { vulnFindings } from "../scan/audit.ts";
+import { serviceFindings } from "./services.ts";
 
 /**
  * Evaluates every rule on the current index and replaces the stored findings in one transaction. Vulnerability
@@ -31,6 +32,7 @@ export async function runChecks(ws: Workspace, store: Store, cacheRoot: string =
     ...taint,
     ...scanFindings(ws),
     ...vulnFindings(ws, store, graph, cacheRoot),
+    ...serviceFindings(ws, store, config),
   ];
   store.transaction(() => {
     store.deleteAllFindings();

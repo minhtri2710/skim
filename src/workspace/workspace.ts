@@ -24,6 +24,8 @@ const WorkspaceFileSchema = z
           .strict(),
       )
       .min(1),
+    /** Hosts each service is reached at, for linking outbound HTTP calls: { payments: [payments.internal] }. */
+    services: z.record(z.string(), z.array(z.string().min(1))).default({}),
   })
   .strict()
   .superRefine((w, ctx) => {
@@ -55,6 +57,8 @@ export interface Workspace {
   readonly projects: readonly WorkspaceProject[];
   /** <root>/.skim-rules.yaml (defaults without the file). */
   readonly config: RulesConfig;
+  /** Hosts by service name from skim.workspace.yaml. */
+  readonly serviceHosts: Readonly<Record<string, readonly string[]>>;
   /** The project owning a logical path, or null. */
   projectOf(logical: string): WorkspaceProject | null;
   /** Absolute path of a logical path; throws when no project owns it. */
@@ -73,7 +77,7 @@ function inside(dir: string, path: string): string | null {
   return rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? null : rel;
 }
 
-function readWorkspaceFile(root: string): { name: string; path: string }[] | null {
+function readWorkspaceFile(root: string): z.infer<typeof WorkspaceFileSchema> | null {
   const file = join(root, WORKSPACE_FILE);
   if (!existsSync(file)) return null;
   const result = WorkspaceFileSchema.safeParse(parse(readFileSync(file, "utf8")) ?? {});
@@ -81,13 +85,14 @@ function readWorkspaceFile(root: string): { name: string; path: string }[] | nul
     const issues = result.error.issues.map((i) => `  ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n");
     throw new Error(`invalid ${WORKSPACE_FILE}:\n${issues}`);
   }
-  return result.data.projects;
+  return result.data;
 }
 
 /** Loads the workspace at root: <root>/skim.workspace.yaml, or the implicit workspace of one project "" at ".". */
 export function loadWorkspace(rootDir: string): Workspace {
   const root = realpathSync(rootDir);
-  const declared = readWorkspaceFile(root) ?? [{ name: "", path: "." }];
+  const file = readWorkspaceFile(root);
+  const declared = file?.projects ?? [{ name: "", path: "." }];
   const projects = sortBy(
     declared.map((p): WorkspaceProject => {
       const dir = resolve(root, p.path);
@@ -108,6 +113,7 @@ export function loadWorkspace(rootDir: string): Workspace {
     root,
     projects,
     config: loadRulesConfig(root),
+    serviceHosts: file?.services ?? {},
     projectOf,
     absPath(logical) {
       const p = projectOf(logical);

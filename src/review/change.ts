@@ -1,5 +1,6 @@
 import { blastRadius, type BlastReport } from "../blast/blast.ts";
-import { diff, indexRevision, pathMap, repoOf, revisionLabel, type FileDiff, type Repo, type Revision } from "../blast/git.ts";
+import { diff, indexRevision, pathMap, revisionLabel, type FileDiff, type Revision } from "../blast/git.ts";
+import { repoOf, type Repo } from "../git.ts";
 import type { FindingFact } from "../model.ts";
 import { runChecks } from "../rules/check.ts";
 import type { Store } from "../store/db.ts";

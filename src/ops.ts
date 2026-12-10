@@ -87,13 +87,14 @@ export function indexPacket(r: IndexReport): Packet<IndexReport> {
         lines: [
           `files: ${r.scanned} scanned, ${r.reextracted.length} re-extracted, ${r.removed.length} removed`,
           `facts: ${r.symbols} symbols, ${r.edges} edges, ${r.effects} effects, ${r.entryPoints} entry points`,
+          `services: ${r.services}, routes: ${r.routes}, cross-service links: ${r.links}`,
         ],
       },
       ...(r.reextracted.length > 0 ? [{ title: "Re-extracted", lines: r.reextracted }] : []),
       ...(r.removed.length > 0 ? [{ title: "Removed", lines: r.removed }] : []),
     ],
     evidence: [],
-    caveats: [],
+    caveats: r.warnings.map((w) => `API document skipped: ${w}`),
     next: [{ tool: "check", args: {} }, { tool: "guide", args: {} }],
     data: r,
   };
@@ -362,8 +363,15 @@ export function blastSections(report: BlastReport): Section[] {
   return [
     {
       title: "Summary",
-      lines: [`${report.classification}: ${report.changedFiles.length} source files, ${report.symbols.length} symbols changed, ${report.entryPoints.length} entry points changed`, ...report.changedFiles],
+      lines: [
+        `${report.classification}: ${report.changedFiles.length} source files, ${report.symbols.length} symbols changed, ${report.entryPoints.length} entry points changed${report.links.length > 0 ? `, ${report.links.length} cross-service contracts broken` : ""}`,
+        ...report.changedFiles,
+      ],
     },
+    ...report.links.map((l) => ({
+      title: `${l.classification} ${l.change} ${l.subject}`,
+      lines: [`- ${l.reason}`, ...l.consumers.map((c) => `consumer: ${c.service} ${c.target} at ${c.at}`)],
+    })),
     ...report.entryPoints.map((e) => ({ title: `${e.classification} entry point ${e.change}: ${e.kind} ${e.detail}`, lines: [`handler: ${e.target}`] })),
     ...report.symbols.map((c) => ({
       title: `${c.classification} ${c.change} ${c.target} [${c.kind}${c.exported ? ", exported" : ""}]`,
@@ -383,6 +391,7 @@ export function blastSections(report: BlastReport): Section[] {
 
 export function blastNext(report: BlastReport): NextStep[] {
   const next: NextStep[] = [];
+  for (const l of report.links) for (const c of l.consumers) next.push({ tool: "context", args: { target: c.at } });
   for (const c of report.symbols) {
     if (c.classification === "SAFE") continue;
     if (c.change === "removed") {

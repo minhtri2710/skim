@@ -1,0 +1,1 @@
+Two services for cross-service linking tests: orders (TypeScript, express) calls payments (Python, FastAPI, openapi.yaml) over HTTP, and they exchange Kafka topics. Both write the audit_log table. CODEOWNERS covers orders only.

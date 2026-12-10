@@ -1,0 +1,5 @@
+projects:
+  - { name: orders, path: orders }
+  - { name: payments, path: payments }
+services:
+  payments: [payments.internal]

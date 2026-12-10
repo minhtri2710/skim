@@ -1,4 +1,5 @@
-import type { EffectFact, EntryPointFact, SymbolFact } from "../model.ts";
+import { routeKey, type EdgeFact, type EffectFact, type EntryPointFact, type RouteFact, type SymbolFact } from "../model.ts";
+import { serviceOf } from "../link/services.ts";
 import { CallGraph } from "../slice/graph.ts";
 import { displayTarget, lineTarget } from "../slice/target.ts";
 import type { Store } from "../store/db.ts";
@@ -45,6 +46,17 @@ interface EntryPointChange {
   target: string;
 }
 
+/** A contract another service depends on, changed in a way that breaks it. */
+interface LinkChange {
+  classification: Classification;
+  change: "route-removed" | "contract-changed" | "handler-changed" | "topic-unlinked";
+  /** "payments POST /payments" or "topic orders.created". */
+  subject: string;
+  reason: string;
+  /** Call or publish sites in other services, as line targets. */
+  consumers: { service: string; target: string; at: string }[];
+}
+
 export interface BlastReport {
   base: string;
   head: string;
@@ -52,6 +64,7 @@ export interface BlastReport {
   changedFiles: string[];
   symbols: SymbolChange[];
   entryPoints: EntryPointChange[];
+  links: LinkChange[];
 }
 
 function max(a: Classification, b: Classification): Classification {
@@ -207,6 +220,64 @@ class BlastAnalyzer {
     return out;
   }
 
+  /**
+   * Cross-service contracts: a route other services call that is gone, whose declared contract or handler
+   * signature changed, and topic links from a publisher to a consumer in another service that no longer hold.
+   */
+  private linkChanges(): LinkChange[] {
+    const services = this.base.store.listServices();
+    if (services.length < 2) return [];
+    const svc = (symbolId: string) => serviceOf(services, symbolId.slice(0, symbolId.indexOf("#"))).name;
+    const consumer = (e: EdgeFact) => ({ service: svc(e.fromId), target: displayTarget(e.fromId), at: lineTarget(e.provenance.file, e.provenance.startLine) });
+    const group = (routes: readonly RouteFact[]) => {
+      const out = new Map<string, RouteFact[]>();
+      for (const r of routes) out.set(routeKey(r), [...(out.get(routeKey(r)) ?? []), r]);
+      return out;
+    };
+    const baseRoutes = group(this.base.store.listRoutes());
+    const headRoutes = group(this.head.store.listRoutes());
+    const callers = new Map<string, EdgeFact[]>();
+    for (const e of this.base.store.listEdges("calls-route")) callers.set(e.toId, [...(callers.get(e.toId) ?? []), e]);
+    const out: LinkChange[] = [];
+    for (const [key, edges] of callers) {
+      const before = baseRoutes.get(key) ?? [];
+      const service = before[0]?.service;
+      const external = edges.filter((e) => svc(e.fromId) !== service).map(consumer);
+      if (external.length === 0 || service === undefined) continue;
+      const subject = key.slice("route:".length);
+      const after = headRoutes.get(key) ?? [];
+      const push = (change: LinkChange["change"], reason: string) => out.push({ classification: "BREAKING", change, subject, reason, consumers: external });
+      if (after.length === 0) {
+        push("route-removed", `route no longer served or declared by ${service} while ${external.length} call site(s) in other services use it`);
+        continue;
+      }
+      if (before.some((r) => r.handlerId !== "") && after.every((r) => r.handlerId === "")) {
+        push("route-removed", `no handler serves the route any more (${after.map((r) => `declared in ${r.provenance.file}:${r.provenance.startLine}`).join(", ")}) while ${external.length} call site(s) in other services use it`);
+        continue;
+      }
+      const hashes = (rs: readonly RouteFact[]) => rs.filter((r) => r.schemaHash !== "").map((r) => `${r.provenance.file}|${r.schemaHash}`).sort().join(",");
+      if (hashes(before) !== hashes(after)) push("contract-changed", "declared request or response contract changed (OpenAPI parameters, request body or responses)");
+      for (const r of before) {
+        if (r.handlerId === "") continue;
+        const a = this.base.symbols.get(r.handlerId);
+        const b = this.head.symbols.get(r.handlerId);
+        if (a && b && a.signature !== b.signature) push("handler-changed", `handler ${displayTarget(r.handlerId)} signature changed: ${a.signature} -> ${b.signature}`);
+      }
+    }
+    const headLinks = new Set(this.head.store.listEdges("publishes-to").map((e) => `${e.fromId}|${e.toId}|${e.provenance.detail}`));
+    const byTopic = new Map<string, EdgeFact[]>();
+    for (const e of this.base.store.listEdges("publishes-to")) {
+      if (svc(e.fromId) === svc(e.toId) || headLinks.has(`${e.fromId}|${e.toId}|${e.provenance.detail}`)) continue;
+      byTopic.set(e.provenance.detail, [...(byTopic.get(e.provenance.detail) ?? []), e]);
+    }
+    for (const [topic, edges] of byTopic) {
+      const consumers = [...new Map(edges.map((e) => [e.fromId, consumer(e)])).values()];
+      const lost = [...new Set(edges.map((e) => displayTarget(e.toId)))].join(", ");
+      out.push({ classification: "BREAKING", change: "topic-unlinked", subject: `topic ${topic}`, reason: `publisher and consumer no longer meet on ${topic} (consumer ${lost})`, consumers });
+    }
+    return out.sort((a, b) => (a.subject < b.subject ? -1 : a.subject > b.subject ? 1 : a.change < b.change ? -1 : a.change > b.change ? 1 : 0));
+  }
+
   analyze(diffs: readonly FileDiff[], baseLabel: string, headLabel: string): BlastReport {
     const changes: SymbolChange[] = [];
     const changedFiles = new Set<string>();
@@ -262,8 +333,9 @@ class BlastAnalyzer {
       RANK[b.classification] - RANK[a.classification] || (a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
     changes.sort(order);
     entryChanges.sort((a, b) => order(a, b) || (a.detail < b.detail ? -1 : a.detail > b.detail ? 1 : 0));
-    const classification = [...changes, ...entryChanges].reduce<Classification>((acc, c) => max(acc, c.classification), "SAFE");
-    return { base: baseLabel, head: headLabel, classification, changedFiles: [...changedFiles].sort(), symbols: changes, entryPoints: entryChanges };
+    const links = this.linkChanges();
+    const classification = [...changes, ...entryChanges, ...links].reduce<Classification>((acc, c) => max(acc, c.classification), "SAFE");
+    return { base: baseLabel, head: headLabel, classification, changedFiles: [...changedFiles].sort(), symbols: changes, entryPoints: entryChanges, links };
   }
 }
 
