@@ -58,7 +58,8 @@ export function chainOf(e: ts.Expression): string | undefined {
     if (base === undefined) return undefined;
     return ts.isStringLiteralLike(x.argumentExpression) ? `${base}.${x.argumentExpression.text}` : base;
   }
-  if (ts.isCallExpression(x)) return chainOf(x.expression);
+  // a method call keeps its chain (c.req.query("x")); the result of calling a plain function (request(port)) is a new value
+  if (ts.isCallExpression(x)) return ts.isIdentifier(unwrap(x.expression)) ? undefined : chainOf(x.expression);
   return undefined;
 }
 

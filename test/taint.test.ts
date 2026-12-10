@@ -136,6 +136,31 @@ public class Api {
 `,
 );
 write(
+  "src/routes/files.ts",
+  `import { Router, type Request, type Response } from "express";
+
+export const filesRouter = Router();
+declare function request(url: string): Promise<{ headers: { location: string } }>;
+
+filesRouter.get("/files/:name", async (req: Request, res: Response) => {
+  res.sendFile(req.params.name, { root: "/srv/files" });
+  res.sendFile(req.params.name);
+  await fetch((await request("https://api.example.com/")).headers.location);
+});
+`,
+);
+write(
+  "py/views.py",
+  `from django.shortcuts import redirect
+from django.urls import reverse
+
+def go(request):
+    if request.GET.get("next"):
+        return redirect(request.GET["next"])
+    return redirect(reverse("details", args=[request.GET["code"]]))
+`,
+);
+write(
   "py/load.py",
   `import yaml
 from flask import request
@@ -153,6 +178,8 @@ const findings = (await runChecks(loadWorkspace(root), store)).filter((f) => f.r
 const at = (f: FindingFact) => `${f.ruleId} ${f.location.file}:${f.location.startLine}`;
 
 describe("taint", () => {
+  // files.ts: sendFile with a root option is confined to it; a response header of an outbound call is not request input.
+  // views.py: reverse() builds a path of this app from a route name.
   test("flags injections and only them: parameterized, parseInt-sanitized and allowlisted values are safe", () => {
     expect(findings.map(at).sort()).toEqual([
       "taint:code-injection src/routes/misc.ts:16",
@@ -160,6 +187,8 @@ describe("taint", () => {
       "taint:command-injection go/handler.go:16",
       "taint:command-injection src/routes/search.ts:12",
       "taint:deserialization py/load.py:6",
+      "taint:open-redirect py/views.py:6",
+      "taint:path-traversal src/routes/files.ts:8",
       "taint:sql-injection go/handler.go:12",
       "taint:sql-injection java/Api.java:6",
       "taint:sql-injection py/web.py:10",

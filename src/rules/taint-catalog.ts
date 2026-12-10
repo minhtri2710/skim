@@ -69,7 +69,8 @@ const SINKS: SinkMatcher[] = [
     module: /^(node:)?fs(\/promises)?$|^fs-extra$/,
     member: /^(readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rm|rmSync|readdir|readdirSync|open|openSync)$/,
   }),
-  sink("path-traversal", TS, { pattern: /(^|\.)(res|reply)\.(sendFile|download)$/ }),
+  // with a root option, Express and @fastify/static refuse paths that leave the root
+  sink("path-traversal", TS, { pattern: /(^|\.)(res|reply)\.(sendFile|download)$/, unless: /\broot\s*:/ }),
   sink("open-redirect", TS, { pattern: /(^|\.)(res|reply|ctx|response|NextResponse)\.redirect$/, args: null, fixedOriginSafe: true }),
   sink("open-redirect", TS, { pattern: /(^|\.)res\.location$/, fixedOriginSafe: true }),
   sink("open-redirect", TS, { pattern: /(^|\.)(res|reply|ctx)\.(setHeader|header|set)$/, args: [1], when: /\(\s*["'`]location["'`]/i, fixedOriginSafe: true }),
@@ -119,6 +120,8 @@ const SANITIZERS: SanitizerMatcher[] = [
   clean(PY, ["path-traversal"], { pattern: /^(os\.path\.basename|secure_filename|werkzeug\.utils\.secure_filename)$/ }),
   clean(PY, ["command-injection"], { pattern: /^(shlex\.quote|pipes\.quote)$/ }),
   clean(PY, ["xss"], { pattern: /^(escape|html\.escape|markupsafe\.escape|bleach\.clean)$/ }),
+  // Django URL reversal builds a path of this app from a route name: never another origin
+  clean(PY, ["open-redirect", "ssrf"], { pattern: /^(reverse|reverse_lazy|resolve_url|urls\.reverse|django\.urls\.reverse)$/ }),
   clean(GO, ALL, { pattern: /^strconv\.(Atoi|ParseInt|ParseUint|ParseFloat|ParseBool)$/ }),
   clean(GO, ["path-traversal"], { pattern: /^(filepath|path)\.Base$/ }),
   clean(GO, ["xss", "open-redirect"], { pattern: /^(html\.EscapeString|url\.QueryEscape|url\.PathEscape|template\.HTMLEscapeString)$/ }),
