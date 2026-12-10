@@ -99,5 +99,10 @@ Reading the output:
   Output over the token budget is compacted: sections are cut to their first lines with "... N lines
   omitted"; ask again with a narrower target or a larger budget.
 
+Setup (CLI only):
+  Register skim with your agent       skim install [--target claude-code,cursor,gemini,codex,copilot,devin,opencode]
+                                      [--global] [--dry-run]; skim uninstall removes exactly that
+  Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (polls sizes and mtimes)
+
 The index updates itself incrementally before every read, so answers always match the files on disk.
 `;

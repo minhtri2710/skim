@@ -19,6 +19,9 @@ import { toSarif } from "./rules/sarif.ts";
 import { DEFAULT_DEPTH } from "./slice/slice.ts";
 import { TargetError } from "./slice/target.ts";
 import { open } from "./store/db.ts";
+import { applyChanges, BACKUP_SUFFIX, describeChanges, planChanges, serverCommand } from "./install/install.ts";
+import { TARGETS, type Target } from "./install/targets.ts";
+import { DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, startWatch } from "./watch.ts";
 
 interface GlobalOptions {
   root: string;
@@ -32,7 +35,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "watch", "mcp", "install", "uninstall", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -91,7 +94,17 @@ Commands:
                                                  blast + check --new-since <base>: writes SARIF of the new findings,
                                                  appends a markdown summary to $GITHUB_STEP_SUMMARY when set, exits
                                                  with the larger of the blast and check codes (3 failure)
-  mcp                                            Run the stdio MCP server
+  watch [--interval ms]                          Keep the index current: polls file sizes and mtimes every interval
+                                                 (default ${DEFAULT_INTERVAL_MS}, min ${MIN_INTERVAL_MS}) and reindexes incrementally; logs to stderr
+  mcp [--watch] [--interval ms]                  Run the stdio MCP server; --watch also keeps the index current
+  install [--target t[,t...]] [--global] [--dry-run]
+                                                 Register the skim MCP server with coding agents (${TARGETS.join(", ")});
+                                                 default: the agents whose project or global config directory exists,
+                                                 else claude-code; project files unless --global; adds a usage line
+                                                 to an existing AGENTS.md/CLAUDE.md; backs up edited files to
+                                                 <file>${BACKUP_SUFFIX}; files with comments are refused with a snippet
+  uninstall [--target t[,t...]] [--global] [--dry-run]
+                                                 Remove exactly what install added
   guide                                          Print the agent usage guide
 
 Targets: <relpath>:<qualifiedName>, <relpath>:<line> or <relpath>:<start>-<end>
@@ -146,7 +159,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by", "interval", "target"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -168,8 +181,16 @@ async function run(args: ParsedArgs): Promise<number> {
       return emit(args, guide());
     case "mcp":
       noArgs(args, 0);
-      await serveStdio(args.global.root);
+      if (args.flags.has("interval") && !args.flags.has("watch")) throw new UsageError("--interval needs --watch");
+      await serveStdio(args.global.root, args.flags.has("watch") ? intervalFlag(args) : undefined);
       return 0;
+    case "watch":
+      noArgs(args, 0);
+      return runWatch(args);
+    case "install":
+    case "uninstall":
+      noArgs(args, 0);
+      return runInstall(args, command === "install");
     default:
       return withSession(args, (session) => runRead(command, args, session));
   }
@@ -220,7 +241,47 @@ function one(args: ParsedArgs, what: string): string {
   return first;
 }
 
-function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" | "mcp">, args: ParsedArgs, session: Session): number | Promise<number> {
+function intervalFlag(args: ParsedArgs): number {
+  const ms = intFlag(args, "interval", DEFAULT_INTERVAL_MS);
+  if (ms < MIN_INTERVAL_MS) throw new UsageError(`--interval must be at least ${MIN_INTERVAL_MS} ms`);
+  return ms;
+}
+
+/** Watches until SIGINT, SIGTERM or the end of stdin. */
+async function runWatch(args: ParsedArgs): Promise<number> {
+  const interval = intervalFlag(args);
+  const store = open(args.global.root);
+  const log = (line: string) => process.stderr.write(`skim watch: ${line}\n`);
+  try {
+    const watcher = startWatch(new Session(args.global.root, store), interval, log);
+    log(`watching ${args.global.root} every ${interval} ms`);
+    await new Promise<void>((resolve) => {
+      process.once("SIGINT", resolve);
+      process.once("SIGTERM", resolve);
+      process.stdin.once("end", resolve);
+      process.stdin.resume();
+    });
+    process.stdin.pause();
+    await watcher.stop();
+    log("stopped");
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+function runInstall(args: ParsedArgs, install: boolean): number {
+  const raw = stringFlag(args, "target");
+  const targets = raw === undefined ? [] : raw.split(",").map((t) => t.trim());
+  for (const t of targets) if (!(TARGETS as readonly string[]).includes(t)) throw new UsageError(`--target must be one or more of ${TARGETS.join(", ")}`);
+  const changes = planChanges({ root: args.global.root, targets: targets as Target[], global: args.flags.has("global"), command: serverCommand(args.global.root) }, install);
+  const dryRun = args.flags.has("dry-run");
+  if (!dryRun) applyChanges(changes);
+  process.stdout.write(describeChanges(changes, dryRun));
+  return changes.some((c) => c.action === "refused") ? 1 : 0;
+}
+
+function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" | "mcp" | "watch" | "install" | "uninstall">, args: ParsedArgs, session: Session): number | Promise<number> {
   switch (command) {
     case "outline":
       return emit(args, outline(session, one(args, "file")));
