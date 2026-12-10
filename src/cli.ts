@@ -10,7 +10,10 @@ import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
 import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { renderMarkdown } from "./output/markdown.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
+import { ci } from "./review/ci.ts";
+import { changeExitCode, review, type ReviewMode } from "./review/review.ts";
 import { toSarif } from "./rules/sarif.ts";
 import { DEFAULT_DEPTH } from "./slice/slice.ts";
 import { TargetError } from "./slice/target.ts";
@@ -28,7 +31,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "blast", "check", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "blast", "review", "check", "ci", "mcp", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -53,13 +56,25 @@ Commands:
   overview [--scope path]                        Languages, directories, entry points, most-imported modules and
                                                  side effects per project
   compare <target-a> <target-b>                  Signature, size, callers, callees and effects side by side
-  blast [--base <ref>] [--head <ref>]            Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
+  blast [--base <ref>] [--head <ref>] [--format text|json|markdown]
+                                                 Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
                                                  base: merge-base with origin/main, else main, else HEAD~1
                                                  head: the working tree unless given
-  check [--format text|json|sarif] [--rule id] [--hide-rejected]
+  review [--staged|--all] [--format text|json|markdown]
+                                                 Changed symbols, untracked-file outlines, blast radius and findings
+                                                 introduced or resolved; default: working tree (staged, unstaged and
+                                                 untracked) against HEAD; --staged: the git index against HEAD;
+                                                 --all: the working tree against the blast base (exit as blast, at
+                                                 least 1 with an introduced error finding; 3 failure)
+  check [--format text|json|markdown|sarif] [--rule id] [--hide-rejected] [--new-since <ref>]
                                                  Run architecture and idempotency rules (exit 0 no error finding,
-                                                 1 error findings, 3 failure); with decision.enabled in .skim-rules.yaml
-                                                 a decision model judges each finding (key: env SKIM_DECISION_API_KEY)
+                                                 1 error findings, 3 failure); --new-since reports only findings absent
+                                                 at <ref>; with decision.enabled in .skim-rules.yaml a decision model
+                                                 judges each finding (key: env SKIM_DECISION_API_KEY)
+  ci [--base <ref>] [--sarif <path>] [--format text|markdown]
+                                                 blast + check --new-since <base>: writes SARIF of the new findings,
+                                                 appends a markdown summary to $GITHUB_STEP_SUMMARY when set, exits
+                                                 with the larger of the blast and check codes (3 failure)
   mcp                                            Run the stdio MCP server
   guide                                          Print the agent usage guide
 
@@ -115,7 +130,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -154,9 +169,20 @@ function stringFlag(args: ParsedArgs, name: string): string | undefined {
   return v;
 }
 
-function emit(args: ParsedArgs, packet: Packet, code = 0): number {
+type Format = "text" | "json" | "markdown" | "sarif";
+
+/** --format, defaulting to json with --json and text otherwise; commands list the formats they support. */
+function formatFlag(args: ParsedArgs, allowed: readonly Format[]): Format {
+  const format = stringFlag(args, "format") ?? (args.global.json ? "json" : "text");
+  if (!(allowed as readonly string[]).includes(format)) throw new UsageError(`--format must be ${allowed.join(", ")}`);
+  return format as Format;
+}
+
+function emit(args: ParsedArgs, packet: Packet, code = 0, format: Format = args.global.json ? "json" : "text"): number {
   const budget = args.flags.has("budget") ? intFlag(args, "budget", 1) : undefined;
-  process.stdout.write(args.global.json ? `${JSON.stringify(envelope(packet, "cli"), null, 2)}\n` : `${renderText(packet, "cli", budget)}\n`);
+  if (format === "json") process.stdout.write(`${JSON.stringify(envelope(packet, "cli"), null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(renderMarkdown(packet));
+  else process.stdout.write(`${renderText(packet, "cli", budget)}\n`);
   return code;
 }
 
@@ -219,6 +245,34 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     case "check":
       noArgs(args, 0);
       return runCheck(args, session);
+    case "review": {
+      noArgs(args, 0);
+      if (args.flags.has("staged") && args.flags.has("all")) throw new UsageError("use only one of --staged, --all");
+      const mode: ReviewMode = args.flags.has("staged") ? "staged" : args.flags.has("all") ? "branch" : "worktree";
+      const format = formatFlag(args, ["text", "json", "markdown"]);
+      return review(session, mode).then((p) => emit(args, p, changeExitCode(p.data.classification, p.data.findings.introduced), format));
+    }
+    case "ci": {
+      noArgs(args, 0);
+      const format = formatFlag(args, ["text", "markdown"]);
+      const sarifPath = stringFlag(args, "sarif");
+      const base = stringFlag(args, "base");
+      const summaryPath = process.env.GITHUB_STEP_SUMMARY || undefined;
+      return ci(session, {
+        version: pkg.version,
+        ...(base !== undefined ? { base } : {}),
+        ...(sarifPath !== undefined ? { sarifPath: resolve(process.cwd(), sarifPath) } : {}),
+        ...(summaryPath !== undefined ? { summaryPath } : {}),
+      }).then((r) => {
+        if (format === "markdown") process.stdout.write(`${r.markdown}\n`);
+        else {
+          emit(args, r.blast, 0, "text");
+          process.stdout.write("\n");
+          emit(args, r.check, 0, "text");
+        }
+        return r.code;
+      });
+    }
   }
 }
 
@@ -246,15 +300,20 @@ function runQuery(args: ParsedArgs, session: Session): number {
 }
 
 async function runBlast(args: ParsedArgs, session: Session): Promise<number> {
+  const format = formatFlag(args, ["text", "json", "markdown"]);
   const packet = await blast(session, stringFlag(args, "base"), stringFlag(args, "head"));
-  return emit(args, packet, EXIT_CODES[packet.data.classification]);
+  return emit(args, packet, EXIT_CODES[packet.data.classification], format);
 }
 
 async function runCheck(args: ParsedArgs, session: Session): Promise<number> {
-  const format = stringFlag(args, "format") ?? (args.global.json ? "json" : "text");
-  if (format !== "text" && format !== "json" && format !== "sarif") throw new UsageError("--format must be text, json or sarif");
+  const format = formatFlag(args, ["text", "json", "markdown", "sarif"]);
   const rule = stringFlag(args, "rule");
-  const packet = await check(session, { hideRejected: args.flags.has("hide-rejected"), ...(rule !== undefined ? { rule } : {}) });
+  const newSince = stringFlag(args, "new-since");
+  const packet = await check(session, {
+    hideRejected: args.flags.has("hide-rejected"),
+    ...(rule !== undefined ? { rule } : {}),
+    ...(newSince !== undefined ? { newSince } : {}),
+  });
   const findings = packet.data.findings;
   const code = findings.some((f) => f.severity === "error") ? 1 : 0;
   if (format === "sarif") {
@@ -262,11 +321,7 @@ async function runCheck(args: ParsedArgs, session: Session): Promise<number> {
     process.stdout.write(`${JSON.stringify(toSarif(findings, verdicts, pkg.version), null, 2)}\n`);
     return code;
   }
-  if (format === "json") {
-    process.stdout.write(`${JSON.stringify(envelope(packet, "cli"), null, 2)}\n`);
-    return code;
-  }
-  return emit(args, packet, code);
+  return emit(args, packet, code, format);
 }
 
 async function runIndex(args: ParsedArgs): Promise<number> {
@@ -283,7 +338,7 @@ async function runIndex(args: ParsedArgs): Promise<number> {
 
 /** blast reserves 0/1/2 for SAFE/WATCH/BREAKING and check 0/1 for its findings, so all their failures exit 3. */
 function failureExitCode(command: string | undefined, err: unknown): number {
-  if (command === "blast" || command === "check") return 3;
+  if (command === "blast" || command === "check" || command === "review" || command === "ci") return 3;
   return err instanceof UsageError || err instanceof TargetError ? 2 : 1;
 }
 

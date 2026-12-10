@@ -21,7 +21,8 @@ type Tool =
   | "discover"
   | "deps"
   | "overview"
-  | "compare";
+  | "compare"
+  | "review";
 
 type StepArgs = Record<string, string | number | boolean>;
 
@@ -94,13 +95,14 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   path: (a) => ["query", "path", String(a.from), String(a.to)],
   slice: (a) => ["slice", String(a.target), `--${a.mode}`, a.effects === true && "--effects"],
   blast: (a) => ["blast", a.base !== undefined && `--base=${a.base}`, a.head !== undefined && `--head=${a.head}`],
-  check: (a) => ["check", a.rule !== undefined && `--rule=${a.rule}`],
+  check: (a) => ["check", a.rule !== undefined && `--rule=${a.rule}`, a.newSince !== undefined && `--new-since=${a.newSince}`],
   guide: () => ["guide"],
   show: (a) => ["show", String(a.targets)],
   discover: (a) => ["discover", String(a.query), a.in !== undefined && `--in=${a.in}`, a.regex === true && "--regex", a.scope !== undefined && `--scope=${a.scope}`],
   deps: (a) => ["deps", String(a.file)],
   overview: (a) => ["overview", a.scope !== undefined && `--scope=${a.scope}`],
   compare: (a) => ["compare", String(a.a), String(a.b)],
+  review: (a) => ["review", a.mode === "staged" && "--staged", a.mode === "branch" && "--all"],
 };
 
 export function renderStep(step: NextStep, surface: Surface): string {

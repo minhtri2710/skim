@@ -10,6 +10,7 @@ import { outline } from "../nav/outline.ts";
 import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
 import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
+import { review } from "../review/review.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
 import { open } from "../store/db.ts";
@@ -182,10 +183,28 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     {
       title: "Rule findings",
       description: "Run architecture (forbidden imports, layers, cycles) and idempotency rules; findings include evidence paths. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
-      inputSchema: { rule: z.string().optional().describe('rule id or family, e.g. "idempotency" or "forbidden:ui-not-to-db"'), hideRejected: z.boolean().default(false), budget: BUDGET },
+      inputSchema: {
+        rule: z.string().optional().describe('rule id or family, e.g. "idempotency" or "forbidden:ui-not-to-db"'),
+        hideRejected: z.boolean().default(false),
+        newSince: z.string().optional().describe("git ref: report only findings that did not exist at this revision"),
+        budget: BUDGET,
+      },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    read((a: { rule?: string | undefined; hideRejected: boolean; budget?: number | undefined }) => check(session, { hideRejected: a.hideRejected, ...(a.rule !== undefined ? { rule: a.rule } : {}) })),
+    read((a: { rule?: string | undefined; hideRejected: boolean; newSince?: string | undefined; budget?: number | undefined }) =>
+      check(session, { hideRejected: a.hideRejected, ...(a.rule !== undefined ? { rule: a.rule } : {}), ...(a.newSince !== undefined ? { newSince: a.newSince } : {}) }),
+    ),
+  );
+  server.registerTool(
+    "skim_review",
+    {
+      title: "Review a change",
+      description:
+        "Evidence for reviewing uncommitted work: changed symbols with signatures before and after, outlines of untracked files, the blast classification, and rule findings the change introduces or resolves. mode worktree (default): staged, unstaged and untracked changes against HEAD; staged: the git index against HEAD; branch: the working tree against the blast base.",
+      inputSchema: { mode: z.enum(["worktree", "staged", "branch"]).default("worktree"), budget: BUDGET },
+      annotations: readOnly,
+    },
+    read((a: { mode: "worktree" | "staged" | "branch"; budget?: number | undefined }) => review(session, a.mode)),
   );
   return { server, close: () => store.close() };
 }

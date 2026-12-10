@@ -28,7 +28,8 @@ interface SymbolChange {
   /** Changed lines in head (or base for removed symbols), as a pasteable target. */
   lines: string;
   reasons: string[];
-  signature?: { before: string; after: string };
+  /** Signature in base and head; null where the symbol does not exist. */
+  signature: { before: string | null; after: string | null };
   /** Callers and readers in other files (base graph for removed symbols). */
   externalDependents: string[];
   /** Entry points that reach this symbol, with the path from the entry point. */
@@ -181,7 +182,7 @@ class BlastAnalyzer {
       exported: sym.exported,
       lines,
       reasons,
-      ...(signatureChanged ? { signature: { before: before!.signature, after: after!.signature } } : {}),
+      signature: { before: before?.signature ?? null, after: after?.signature ?? null },
       externalDependents: external,
       entryPoints,
       effects: { added, removed, transitive },

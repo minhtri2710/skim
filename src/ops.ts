@@ -1,5 +1,5 @@
-import { blastRadius, type BlastReport } from "./blast/blast.ts";
-import { defaultBase, diff, indexAtCommit, pathMap, repoOf, revParse } from "./blast/git.ts";
+import type { BlastReport } from "./blast/blast.ts";
+import { defaultBase, revParse, type Revision } from "./blast/git.ts";
 import { currentVerdict, decideFindings, type VerdictState } from "./decide/decide.ts";
 import { GUIDE } from "./guide.ts";
 import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
@@ -7,6 +7,7 @@ import type { FindingFact, Provenance, SymbolFact } from "./model.ts";
 import { AST, symbolEvidence } from "./nav/context.ts";
 import { effectText } from "./nav/outline.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
+import { analyzeChange, baseFindings, diffFindings } from "./review/change.ts";
 import { runChecks } from "./rules/check.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
@@ -331,22 +332,30 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
 
 // ---------------------------------------------------------------- blast
 
+/** Before and after of a changed signature; with all, also the one signature of an added, removed or unchanged symbol. */
+export function signatureLines(sig: { before: string | null; after: string | null }, all = false): string[] {
+  if (sig.before !== null && sig.after !== null && sig.before !== sig.after) return [`signature: ${sig.before}`, `       -> ${sig.after}`];
+  if (!all) return [];
+  if (sig.after) return [`signature: ${sig.after}`];
+  return sig.before ? [`signature was: ${sig.before}`] : [];
+}
+
+/** Base commit of a change: the given ref, else the merge-base with origin/main or main, else HEAD~1. */
+export function resolveBase(session: Session, baseRef: string | undefined): string {
+  return baseRef === undefined ? defaultBase(session.root) : revParse(session.root, baseRef);
+}
+
+export function headRevision(session: Session, headRef: string | undefined): Revision {
+  return headRef === undefined ? { kind: "worktree" } : { kind: "commit", sha: revParse(session.root, headRef) };
+}
+
 export async function blast(session: Session, baseRef: string | undefined, headRef: string | undefined): Promise<Packet<BlastReport>> {
-  const root = session.root;
-  const repo = repoOf(root);
-  const base = baseRef === undefined ? defaultBase(root) : revParse(root, baseRef);
-  const head = headRef === undefined ? null : revParse(root, headRef);
-  const ws = session.workspace;
-  const baseStore = await indexAtCommit(ws, repo, base, "base");
-  const headStore = head === null ? session.store : await indexAtCommit(ws, repo, head, "head");
-  let report: BlastReport;
-  try {
-    report = blastRadius(baseStore, headStore, diff(repo, pathMap(ws, repo), base, head), base, head ?? "working tree");
-  } finally {
-    baseStore.close();
-    if (headStore !== session.store) headStore.close();
-  }
-  const sections: Section[] = [
+  const { report } = await analyzeChange(session, resolveBase(session, baseRef), headRevision(session, headRef), false);
+  return blastPacket(report);
+}
+
+export function blastSections(report: BlastReport): Section[] {
+  return [
     {
       title: "Summary",
       lines: [`${report.classification}: ${report.changedFiles.length} source files, ${report.symbols.length} symbols changed, ${report.entryPoints.length} entry points changed`, ...report.changedFiles],
@@ -357,7 +366,7 @@ export async function blast(session: Session, baseRef: string | undefined, headR
       lines: [
         `changed lines: ${c.lines}`,
         ...c.reasons.map((r) => `- ${r}`),
-        ...(c.signature ? [`signature: ${c.signature.before}`, `       -> ${c.signature.after}`] : []),
+        ...signatureLines(c.signature),
         ...(c.externalDependents.length > 0 ? [`used by: ${c.externalDependents.join(", ")}`] : []),
         ...c.entryPoints.map((e) => `entry: ${e.detail}${e.retryable ? " (retryable)" : ""} via ${e.path.join(" -> ")}`),
         ...c.effects.transitive.map((e) => `effect: ${e.kind} ${e.operation} ${e.target}`),
@@ -366,6 +375,9 @@ export async function blast(session: Session, baseRef: string | undefined, headR
       ],
     })),
   ];
+}
+
+export function blastNext(report: BlastReport): NextStep[] {
   const next: NextStep[] = [];
   for (const c of report.symbols) {
     if (c.classification === "SAFE") continue;
@@ -378,12 +390,23 @@ export async function blast(session: Session, baseRef: string | undefined, headR
     }
   }
   next.push({ tool: "check", args: {} });
+  return next;
+}
+
+export const BASE_CAVEAT = "the base revision is analyzed with the currently installed node_modules";
+
+/** Short label of a revision for titles: 12 hex digits of a sha, or the label itself. */
+export function shortRev(label: string): string {
+  return /^[0-9a-f]{40}$/.test(label) ? label.slice(0, 12) : label;
+}
+
+function blastPacket(report: BlastReport): Packet<BlastReport> {
   return {
-    title: `blast radius ${report.base.slice(0, 12)}..${head === null ? "working tree" : head.slice(0, 12)}: ${report.classification}`,
-    sections,
+    title: `blast radius ${shortRev(report.base)}..${shortRev(report.head)}: ${report.classification}`,
+    sections: blastSections(report),
     evidence: [{ source: "git", confidence: 1 }, AST, { source: "type", confidence: 1 }],
-    caveats: [STATIC_CAVEAT, "the base revision is analyzed with the currently installed node_modules"],
-    next,
+    caveats: [STATIC_CAVEAT, BASE_CAVEAT],
+    next: blastNext(report),
     data: report,
   };
 }
@@ -400,12 +423,17 @@ interface PathStep {
   at: string;
 }
 
-/** Static rules; with decision.enabled, the decision model judges each finding without a current cached verdict first. */
-export async function check(session: Session, opts: { rule?: string; hideRejected: boolean }): Promise<Packet<CheckData>> {
+/**
+ * Static rules; with decision.enabled, the decision model judges each finding without a current cached verdict
+ * first. With newSince, only findings the revision did not have are reported (its findings come from the cached
+ * revision index that blast builds).
+ */
+export async function check(session: Session, opts: { rule?: string; hideRejected: boolean; newSince?: string }): Promise<Packet<CheckData>> {
   const { decision } = session.workspace.config;
-  const all = runChecks(session.workspace, session.store)
-    .filter((f) => matchesRule(f, opts.rule))
-    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const current = runChecks(session.workspace, session.store);
+  const since = opts.newSince === undefined ? undefined : revParse(session.root, opts.newSince);
+  const scoped = since === undefined ? current : diffFindings(await baseFindings(session, since), current).introduced;
+  const all = scoped.filter((f) => matchesRule(f, opts.rule)).sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   if (decision.enabled) await decideFindings(all, session.store, session.workspace, session.source, decision);
   // with the decision model off, stored verdicts are ignored too: the output is static only
   const withVerdicts = all.map((f) => ({ ...f, verdict: decision.enabled ? currentVerdict(f, session.store, session.workspace, session.source) : null }));
@@ -435,8 +463,9 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
   if (decision.enabled) caveats.push("verdicts are probabilities from a decision model over static evidence");
   else if (opts.hideRejected) caveats.push("hide-rejected has no effect: the decision model is off (decision.enabled in .skim-rules.yaml)");
   if (hidden > 0) caveats.push(`${hidden} finding(s) hidden as rejected by the decision model`);
+  if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
   return {
-    title: `check: ${shown.length} findings (${counts.join(", ")})${opts.rule ? ` for rule ${opts.rule}` : ""}`,
+    title: `check: ${shown.length} ${since === undefined ? "" : "new "}findings (${counts.join(", ")})${opts.rule ? ` for rule ${opts.rule}` : ""}`,
     sections: sections.length > 0 ? sections : [{ title: "Findings", lines: ["no findings"] }],
     evidence,
     caveats,

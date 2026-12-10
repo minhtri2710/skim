@@ -2,6 +2,8 @@ import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { indexWorkspace } from "../index/indexer.ts";
+import { sha256 } from "../model.ts";
+import { runChecks } from "../rules/check.ts";
 import { openDatabase, SKIM_DIR, type Store } from "../store/db.ts";
 import { loadWorkspace, type Workspace } from "../workspace/workspace.ts";
 
@@ -62,6 +64,17 @@ export function revParse(cwd: string, ref: string): string {
   return sha;
 }
 
+/** Untracked, not ignored files of the workspace projects inside the repo, as sorted logical paths. */
+export function untrackedFiles(repo: Repo, paths: PathMap): string[] {
+  const scope = paths.dirs.includes("") ? [] : ["--", ...paths.dirs];
+  return git(repo.top, ["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z", ...scope])
+    .split("\0")
+    .filter((f) => f !== "")
+    .map((f) => paths.toLogical(f))
+    .filter((f): f is string => f !== null)
+    .sort();
+}
+
 /** Default base: merge-base of HEAD with origin/main, else with main, else HEAD~1. */
 export function defaultBase(cwd: string): string {
   for (const branch of ["origin/main", "main"]) {
@@ -112,19 +125,22 @@ export function parseDiff(text: string, toLogical: (repoPath: string) => string 
   return out.filter((d) => d.oldPath !== null || d.newPath !== null);
 }
 
-/** Diff between base and head (a commit, or the working tree when head is null), limited to the workspace projects inside the repo. */
-export function diff(repo: Repo, paths: PathMap, base: string, head: string | null): FileDiff[] {
-  const range = head === null ? [base] : [base, head];
+/** A revision to analyze: a commit, the staged changes (the git index), or the working tree with untracked files. */
+export type Revision = { kind: "commit"; sha: string } | { kind: "staged" } | { kind: "worktree" };
+
+export function revisionLabel(rev: Revision): string {
+  return rev.kind === "commit" ? rev.sha : rev.kind === "staged" ? "staged changes" : "working tree";
+}
+
+/** Diff between base and head, limited to the workspace projects inside the repo. */
+export function diff(repo: Repo, paths: PathMap, base: string, head: Revision): FileDiff[] {
+  const range = head.kind === "commit" ? [base, head.sha] : head.kind === "staged" ? ["--cached", base] : [base];
   const scope = paths.dirs.includes("") ? [] : ["--", ...paths.dirs];
   const text = git(repo.top, ["-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", ...range, ...scope]);
   const files = parseDiff(text, paths.toLogical);
-  if (head !== null) return files;
+  if (head.kind !== "worktree") return files;
   // the working tree diff omits untracked files: treat them as added
-  const untracked = git(repo.top, ["ls-files", "--others", "--exclude-standard", "-z", ...scope]).split("\0").filter((f) => f !== "");
-  for (const f of untracked) {
-    const rel = paths.toLogical(f);
-    if (rel !== null) files.push({ oldPath: null, newPath: rel, oldRanges: [], newRanges: [{ start: 1, end: Number.MAX_SAFE_INTEGER }] });
-  }
+  for (const rel of untrackedFiles(repo, paths)) files.push({ oldPath: null, newPath: rel, oldRanges: [], newRanges: [{ start: 1, end: Number.MAX_SAFE_INTEGER }] });
   return files;
 }
 
@@ -144,14 +160,21 @@ function linkDependencies(ws: Workspace, repo: Repo, worktree: string): void {
   }
 }
 
+/** Cache key of a commit or of the staged tree (the index listing names every staged blob). */
+function revisionKey(repo: Repo, rev: Exclude<Revision, { kind: "worktree" }>): string {
+  return rev.kind === "commit" ? rev.sha : `staged-${sha256(git(repo.top, ["ls-files", "--stage", "-z"]))}`;
+}
+
 /**
- * Index of the workspace at a commit, cached at <root>/.skim/<name>-<sha>.db. A cache miss checks the commit out
- * with `git worktree add --detach` into a temporary directory that is always removed afterwards, loads the
- * workspace from the checkout, and builds the cache under a temporary name before renaming it into place.
+ * Index and rule findings of the workspace at a commit or at the staged tree, cached at
+ * <root>/.skim/<name>-<key>.db. A cache miss writes the revision into a temporary directory that is always removed
+ * afterwards (`git worktree add --detach` for a commit, `git checkout-index` for the staged tree; neither changes
+ * refs, the index or the working tree), loads the workspace and its .skim-rules.yaml from there, indexes it, runs
+ * the rules while the sources exist, and builds the cache under a temporary name before renaming it into place.
  */
-export async function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name: string): Promise<Store> {
+export async function indexRevision(ws: Workspace, repo: Repo, rev: Exclude<Revision, { kind: "worktree" }>, name: string): Promise<Store> {
   const dir = join(ws.root, SKIM_DIR);
-  const path = join(dir, `${name}-${sha}.db`);
+  const path = join(dir, `${name}-${revisionKey(repo, rev)}.db`);
   if (existsSync(path)) return openDatabase(path);
   const outside = ws.projects.filter((p) => relative(repo.top, p.root).startsWith(".."));
   if (outside.length > 0) {
@@ -160,11 +183,14 @@ export async function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name
   const worktree = mkdtempSync(join(tmpdir(), "skim-worktree-"));
   const partial = `${path}.${process.pid}.partial`;
   try {
-    git(repo.top, ["worktree", "add", "--detach", "--quiet", worktree, sha]);
+    if (rev.kind === "commit") git(repo.top, ["worktree", "add", "--detach", "--quiet", worktree, rev.sha]);
+    else git(repo.top, ["checkout-index", "--all", "--force", `--prefix=${worktree}/`]);
     linkDependencies(ws, repo, worktree);
     const store = openDatabase(partial);
     try {
-      await indexWorkspace(loadWorkspace(join(worktree, relative(repo.top, ws.root))), store);
+      const at = loadWorkspace(join(worktree, relative(repo.top, ws.root)));
+      await indexWorkspace(at, store);
+      runChecks(at, store);
       store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
       store.db.run("PRAGMA journal_mode = DELETE");
     } finally {
@@ -175,9 +201,9 @@ export async function indexAtCommit(ws: Workspace, repo: Repo, sha: string, name
     rmSync(partial, { force: true });
     rmSync(`${partial}-wal`, { force: true });
     rmSync(`${partial}-shm`, { force: true });
-    tryGit(repo.top, ["worktree", "remove", "--force", worktree]);
+    if (rev.kind === "commit") tryGit(repo.top, ["worktree", "remove", "--force", worktree]);
     rmSync(worktree, { recursive: true, force: true });
-    tryGit(repo.top, ["worktree", "prune"]);
+    if (rev.kind === "commit") tryGit(repo.top, ["worktree", "prune"]);
   }
   return openDatabase(path);
 }

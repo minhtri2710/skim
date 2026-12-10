@@ -50,7 +50,14 @@ Which tool for which question (CLI command / MCP tool):
   What does my change break?          skim blast [--base=<ref>]      / skim_blast
       SAFE (exit 0), WATCH (1: reaches entry points or side effects), BREAKING (2: removed or
       changed exported contract with users in other files, removed route or topic)
+  Review my uncommitted work?         skim review [--staged|--all]   / skim_review
+      changed symbols with signatures before and after, untracked-file outlines, blast radius,
+      and rule findings the change introduces or resolves
   Rule violations?                    skim check                     / skim_check
+  Only findings my change added?      skim check --new-since=<ref>   / skim_check newSince=<ref>
+  Gate a pull request?                skim ci [--base=<ref>] [--sarif=<path>]  (CLI only)
+      blast + check --new-since base; SARIF file, $GITHUB_STEP_SUMMARY markdown, max exit code
+  PR comment or summary text?         --format=markdown on blast, review, check
       forbidden imports, layers and cycles from .skim-rules.yaml, and idempotency: retryable
       webhooks and queue consumers that write without an upsert, dedupe check or idempotency key
   Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
