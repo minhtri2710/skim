@@ -55,6 +55,10 @@ export const RULES = {
     title: "Insecure infrastructure configuration",
     description: "A Dockerfile, docker-compose, Kubernetes or Terraform setting weakens isolation, reproducibility or data protection.",
   },
+  vuln: {
+    title: "Vulnerable dependency",
+    description: "A locked package version is affected by a known vulnerability in the OSV database; reachability says whether entry points reach code that imports it.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

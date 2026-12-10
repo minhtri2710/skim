@@ -8,9 +8,13 @@ import { idempotencyFindings } from "./idempotency.ts";
 import { packageFindings } from "./packages.ts";
 import { taintFindings } from "./taint.ts";
 import { scanFindings } from "../scan/run.ts";
+import { vulnFindings } from "../scan/audit.ts";
 
-/** Evaluates every rule on the current index and replaces the stored findings in one transaction. */
-export async function runChecks(ws: Workspace, store: Store): Promise<FindingFact[]> {
+/**
+ * Evaluates every rule on the current index and replaces the stored findings in one transaction. Vulnerability
+ * findings come from the OSV cache under cacheRoot (the workspace's own .skim; skim audit fills it), never the network.
+ */
+export async function runChecks(ws: Workspace, store: Store, cacheRoot: string = ws.root): Promise<FindingFact[]> {
   const config = ws.config;
   const graph = new CallGraph(store);
   const source = new SourceView(ws);
@@ -26,6 +30,7 @@ export async function runChecks(ws: Workspace, store: Store): Promise<FindingFac
     ...idempotencyFindings(graph, source, config),
     ...taint,
     ...scanFindings(ws),
+    ...vulnFindings(ws, store, graph, cacheRoot),
   ];
   store.transaction(() => {
     store.deleteAllFindings();

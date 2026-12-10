@@ -190,7 +190,8 @@ export async function indexRevision(ws: Workspace, repo: Repo, rev: Exclude<Revi
     try {
       const at = loadWorkspace(join(worktree, relative(repo.top, ws.root)));
       await indexWorkspace(at, store);
-      await runChecks(at, store);
+      // the OSV cache of the live workspace: a revision's lockfile is matched against the same records
+      await runChecks(at, store, ws.root);
       store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
       store.db.run("PRAGMA journal_mode = DELETE");
     } finally {

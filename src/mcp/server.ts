@@ -9,7 +9,7 @@ import { discover } from "../nav/discover.ts";
 import { outline } from "../nav/outline.ts";
 import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
-import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
+import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
 import { review } from "../review/review.ts";
 import { GRAPH_LEVELS, graphPacket } from "../graph/graph.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
@@ -214,6 +214,17 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     read((a: { rule?: string | undefined; hideRejected: boolean; newSince?: string | undefined; budget?: number | undefined }) =>
       check(session, { hideRejected: a.hideRejected, ...(a.rule !== undefined ? { rule: a.rule } : {}), ...(a.newSince !== undefined ? { newSince: a.newSince } : {}) }),
     ),
+  );
+  server.registerTool(
+    "skim_audit",
+    {
+      title: "Dependency vulnerability audit (uses the network)",
+      description:
+        "USES THE NETWORK: sends every locked package name and version from the lockfiles to OSV (https://api.osv.dev, or SKIM_OSV_URL) and returns known vulnerabilities with severity, fixed versions and whether entry points reach code importing the package. Results are cached in .skim/osv; refresh ignores the cache. skim_check shows the cached results without network access.",
+      inputSchema: { refresh: z.boolean().default(false), budget: BUDGET },
+      annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    read((a: { refresh: boolean; budget?: number | undefined }) => audit(session, a.refresh)),
   );
   server.registerTool(
     "skim_review",

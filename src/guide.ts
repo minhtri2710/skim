@@ -52,6 +52,9 @@ Which tool for which question (CLI command / MCP tool):
   What does my change break?          skim blast [--base=<ref>]      / skim_blast
       SAFE (exit 0), WATCH (1: reaches entry points or side effects), BREAKING (2: removed or
       changed exported contract with users in other files, removed route or topic)
+  Vulnerable dependencies?            skim audit [--refresh]         / skim_audit (uses the network)
+      OSV advisories for locked packages, with fixed versions and reachability; cached in
+      .skim/osv, after which skim check lists them as vuln:<id> offline
   Review my uncommitted work?         skim review [--staged|--all]   / skim_review
       changed symbols with signatures before and after, untracked-file outlines, blast radius,
       and rule findings the change introduces or resolves

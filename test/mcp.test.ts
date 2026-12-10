@@ -46,6 +46,7 @@ describe("mcp server", () => {
   test("lists every tool with input schemas", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "skim_audit",
       "skim_blast",
       "skim_callees",
       "skim_callers",

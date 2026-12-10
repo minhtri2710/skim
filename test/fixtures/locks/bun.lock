@@ -1,0 +1,12 @@
+{
+  "lockfileVersion": 1,
+  // workspaces are not packages
+  "workspaces": {
+    "": { "name": "app", "dependencies": { "zod": "^4.0.0" }, },
+  },
+  "packages": {
+    "zod": ["zod@4.1.5", "", {}, "sha512-x"],
+    "@types/node": ["@types/node@24.0.0", "", {}, "sha512-y"],
+    "app-lib": ["app-lib@workspace:packages/lib"],
+  },
+}

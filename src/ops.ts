@@ -8,6 +8,7 @@ import { AST, symbolEvidence } from "./nav/context.ts";
 import { effectText } from "./nav/outline.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
 import { analyzeChange, baseFindings, diffFindings } from "./review/change.ts";
+import { runAudit } from "./scan/audit.ts";
 import { TERRAFORM_CAVEAT } from "./scan/iac.ts";
 import { runChecks } from "./rules/check.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
@@ -478,6 +479,56 @@ export async function check(session: Session, opts: { rule?: string; hideRejecte
     caveats,
     next,
     data: { findings: shown, hidden },
+  };
+}
+
+// ---------------------------------------------------------------- audit
+
+interface AuditData {
+  packages: number;
+  lockfiles: string[];
+  requests: { batch: number; vulns: number };
+  findings: FindingFact[];
+}
+
+/**
+ * Queries OSV for the locked packages (the only network use besides the opt-in decision model), caches the
+ * results under .skim/osv, and reports the vulnerability findings with reachability.
+ */
+export async function audit(session: Session, refresh: boolean): Promise<Packet<AuditData>> {
+  const run = await runAudit(session.workspace, refresh);
+  const all = await runChecks(session.workspace, session.store);
+  const findings = all.filter((f) => f.ruleId.startsWith("vuln:")).sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const reach = (f: FindingFact) => (f.evidence as { reachability: string }).reachability;
+  const lockfiles = [...new Set(run.packages.map((p) => p.file))].sort();
+  const sections: Section[] = [
+    {
+      title: "Summary",
+      priority: 5,
+      lines: [
+        `${run.packages.length} locked packages in ${lockfiles.length} lockfiles: ${lockfiles.join(", ") || "none found"}`,
+        `${findings.length} vulnerabilities, ${findings.filter((f) => reach(f) === "reachable").length} reachable from entry points`,
+        `OSV requests: ${run.stats.batchRequests} batch, ${run.stats.vulnRequests} records${run.oldestFetch ? `; oldest cached result ${run.oldestFetch.slice(0, 10)}` : ""}`,
+      ],
+    },
+    ...findings.map((f) => ({
+      title: `${f.severity} ${f.ruleId} ${lineTarget(f.location.file, f.location.startLine)}`,
+      priority: reach(f) === "reachable" ? 4 : 2,
+      lines: [f.message, `details: ${(f.evidence as { osv: { url: string } }).osv.url}`],
+    })),
+  ];
+  const importers = findings.flatMap((f) => (reach(f) === "reachable" ? (f.evidence as { importers: string[] }).importers : []));
+  return {
+    title: `audit: ${findings.length} vulnerable package versions (${findings.filter((f) => f.severity === "error").length} high or critical)`,
+    sections,
+    evidence: [{ source: "scan", confidence: 1 }],
+    caveats: [
+      "uses the network: OSV (SKIM_OSV_URL or https://api.osv.dev); skim check reports these findings from the cache without network",
+      "reachability is by import: a package counts as reachable when entry points reach code in a module that imports it, not a specific vulnerable function",
+      ...(refresh ? [] : ["cached OSV results are reused; --refresh queries again"]),
+    ],
+    next: [...new Set(importers)].slice(0, 2).map((file) => ({ tool: "deps" as const, args: { file } })),
+    data: { packages: run.packages.length, lockfiles, requests: { batch: run.stats.batchRequests, vulns: run.stats.vulnRequests }, findings },
   };
 }
 

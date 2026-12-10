@@ -9,7 +9,7 @@ import { discover, type DiscoverIn } from "./nav/discover.ts";
 import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
-import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
 import { GRAPH_LEVELS, graphPacket, renderGraph, type GraphLevel } from "./graph/graph.ts";
 import { renderMarkdown } from "./output/markdown.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
@@ -32,7 +32,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "ci", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "audit", "ci", "mcp", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -76,6 +76,11 @@ Commands:
                                                  1 error findings, 3 failure); --new-since reports only findings absent
                                                  at <ref>; with decision.enabled in .skim-rules.yaml a decision model
                                                  judges each finding (key: env SKIM_DECISION_API_KEY)
+  audit [--refresh]                              Known vulnerabilities of locked packages (package-lock, bun.lock, yarn,
+                                                 pnpm, requirements.txt, poetry, go.sum, Cargo, Gemfile) from OSV, with
+                                                 reachability; uses the network (SKIM_OSV_URL overrides the endpoint);
+                                                 results are cached in .skim/osv and check reports them offline
+                                                 (exit 0 none, 1 high or critical, 3 failure)
   ci [--base <ref>] [--sarif <path>] [--format text|markdown]
                                                  blast + check --new-since <base>: writes SARIF of the new findings,
                                                  appends a markdown summary to $GITHUB_STEP_SUMMARY when set, exits
@@ -264,6 +269,10 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     case "check":
       noArgs(args, 0);
       return runCheck(args, session);
+    case "audit": {
+      noArgs(args, 0);
+      return audit(session, args.flags.has("refresh")).then((p) => emit(args, p, p.data.findings.some((f) => f.severity === "error") ? 1 : 0));
+    }
     case "review": {
       noArgs(args, 0);
       if (args.flags.has("staged") && args.flags.has("all")) throw new UsageError("use only one of --staged, --all");
@@ -357,7 +366,7 @@ async function runIndex(args: ParsedArgs): Promise<number> {
 
 /** blast reserves 0/1/2 for SAFE/WATCH/BREAKING and check 0/1 for its findings, so all their failures exit 3. */
 function failureExitCode(command: string | undefined, err: unknown): number {
-  if (command === "blast" || command === "check" || command === "review" || command === "ci") return 3;
+  if (command === "blast" || command === "check" || command === "review" || command === "ci" || command === "audit") return 3;
   return err instanceof UsageError || err instanceof TargetError ? 2 : 1;
 }
 

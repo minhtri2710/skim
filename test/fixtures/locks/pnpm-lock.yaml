@@ -1,0 +1,19 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      minimist:
+        specifier: ^1.2.0
+        version: 1.2.5
+
+packages:
+
+  '@scope/pkg@2.0.0':
+    resolution: {integrity: sha512-a}
+
+  minimist@1.2.5:
+    resolution: {integrity: sha512-b}
+
+  react-dom@18.2.0(react@18.2.0):
+    resolution: {integrity: sha512-c}
