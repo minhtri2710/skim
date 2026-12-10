@@ -80,4 +80,31 @@ describe("unused rules", () => {
     });
     expect(await unused(root)).toEqual(["unused:export src/shapes.ts:5", "unused:file py/app/stale.py:1", "unused:file src/dead.ts:1"]);
   });
+
+  test("python scripts and migrations are entries; CSS imports, the JSX runtime, scoped CLIs and config subpaths are uses", async () => {
+    const root = workspace({
+      ...BASE,
+      "tsconfig.json": json({ compilerOptions: { strict: true, module: "ESNext", moduleResolution: "Bundler", target: "ESNext", noEmit: true, jsx: "react-jsx" } }),
+      "package.json": json({
+        name: "app",
+        main: "dist/index.js",
+        scripts: { lint: "biome check src", build: "tsc -p ." },
+        dependencies: { express: "4", "left-pad": "1", react: "19", tailwindcss: "4" },
+        devDependencies: { typescript: "5", "@types/express": "4", "@biomejs/biome": "2", "@acme/prettier-plugin": "1" },
+      }),
+      ".prettierrc.json": json({ plugins: ["@acme/prettier-plugin/sorted"] }),
+      "src/style.css": '@import "tailwindcss";\n',
+      "src/main.tsx": "export const View = () => <div />;\n",
+      "py/tool.py": 'def main():\n    pass\n\n\nif __name__ == "__main__":\n    main()\n',
+      "py/alembic/env.py": "def run():\n    pass\n",
+      "py/alembic/versions/001_init.py": 'revision = "001"\n',
+    });
+    expect(await unused(root)).toEqual([
+      "unused:dependency package.json:10 left-pad",
+      "unused:export src/lib.ts:5",
+      "unused:export src/shapes.ts:5",
+      "unused:file py/app/stale.py:1",
+      "unused:file src/dead.ts:1",
+    ]);
+  });
 });

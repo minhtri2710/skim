@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import ts from "typescript";
 import { isTypeScriptFamily } from "../lang/registry.ts";
 import { findingId, MODULE_NAME, type FindingFact, type SymbolFact } from "../model.ts";
 import { readText, workspaceFiles } from "../nav/files.ts";
@@ -13,10 +14,11 @@ import { importEdges } from "./imports.ts";
  * knip-style dead code rules. unused:file: a TS/JS or Python file that no entry file reaches through imports.
  * unused:export: a top-level TS/JS export that no other file references (calls, reads, types, imports and
  * re-exports all count, from the checker's reference facts). unused:dependency: a package.json dependency that no
- * file imports, no script runs, and no config file names. Entry files: package.json main/module/exports/bin and
- * the files its scripts run, pyproject scripts, files with entry points (routes, consumers, ...), test files,
- * conventional names (index, main, cli, server, app, *.config.*, __main__, __init__, manage, wsgi, asgi) and
- * the entries regexes of .skim-rules.yaml.
+ * file imports (code, CSS @import, the tsconfig JSX runtime), no script runs, and no config file names. Entry files:
+ * package.json main/module/exports/bin and the files its scripts run, pyproject scripts, Python scripts with a
+ * __main__ guard, files with entry points (routes, consumers, ...), test files, conventional names (index, main,
+ * cli, server, app, *.config.*, __main__, __init__, manage, wsgi, asgi, alembic and Django migrations) and the
+ * entries regexes of .skim-rules.yaml.
  */
 
 const DEFAULT_ENTRIES = new RegExp(
@@ -25,9 +27,15 @@ const DEFAULT_ENTRIES = new RegExp(
     "\\.d\\.[cm]?ts$",
     "(^|/)[^/]+\\.config\\.[cm]?[jt]s$",
     "(^|/)(__main__|__init__|main|app|cli|server|manage|wsgi|asgi|setup|conftest)\\.py$",
+    "(^|/)alembic/(env|versions/[^/]+)\\.py$",
+    "(^|/)migrations/[^/]+\\.py$",
   ].join("|"),
 );
 const DECLARATION = /\.d\.[cm]?ts$/;
+const MAIN_GUARD = /^if\s+__name__\s*==\s*["']__main__["']\s*:/m;
+const STYLESHEET = /\.(css|scss|sass|less|pcss)$/;
+const STYLE_IMPORT = /@(?:import|plugin|use|forward)\s+(?:url\(\s*)?["']([^"'./][^"']*)["']/g;
+const JSX_RUNTIME = new Set([ts.JsxEmit.ReactJSX, ts.JsxEmit.ReactJSXDev]);
 const EXPORT_KINDS = new Set<SymbolFact["kind"]>(["function", "arrow", "class", "interface", "type", "enum", "variable"]);
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
 /** Config-file shorthands: "react" in an ESLint config names eslint-plugin-react. */
@@ -44,6 +52,18 @@ function readJson(path: string): Json | null {
   } catch {
     return null;
   }
+}
+
+/** compilerOptions of a tsconfig.json, which may hold comments and trailing commas. */
+function tsconfigOptions(path: string): Json {
+  if (!existsSync(path)) return {};
+  const options: unknown = ts.readConfigFile(path, ts.sys.readFile).config?.compilerOptions;
+  return options !== null && typeof options === "object" ? (options as Json) : {};
+}
+
+/** Package name of a bare import specifier: "@scope/name/sub" -> "@scope/name", "name/sub" -> "name". */
+function packageName(spec: string): string {
+  return spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
 }
 
 function strings(v: unknown): string[] {
@@ -136,7 +156,10 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
 
   const entries = new Set<string>([...pkgs.flatMap((m) => manifestEntries(m, known)), ...pyprojectEntries(ws, all, known)]);
   for (const ep of store.listEntryPoints()) entries.add(ep.symbolId.slice(0, ep.symbolId.indexOf("#")));
-  for (const f of files) if (tests.test(f.path) || DEFAULT_ENTRIES.test(f.path) || extra.some((re) => re.test(f.path))) entries.add(f.path);
+  for (const f of files) {
+    const script = f.language === "python" && MAIN_GUARD.test(readText(ws, f.path) ?? "");
+    if (script || tests.test(f.path) || DEFAULT_ENTRIES.test(f.path) || extra.some((re) => re.test(f.path))) entries.add(f.path);
+  }
 
   const next = new Map<string, string[]>();
   for (const e of edges) {
@@ -192,8 +215,12 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
     for (const m of pkgs) {
       const owned = (file: string) => file.startsWith(m.dir) && !pkgs.some((o) => o !== m && o.dir.length > m.dir.length && o.dir.startsWith(m.dir) && file.startsWith(o.dir));
       const imported = new Set(edges.filter((e) => e.toPackage !== undefined && owned(e.from)).map((e) => e.toPackage!));
+      for (const f of all.filter((f) => STYLESHEET.test(f) && owned(f))) for (const s of (readText(ws, f) ?? "").matchAll(STYLE_IMPORT)) imported.add(packageName(s[1]!));
       const absDir = dirname(ws.absPath(m.path));
-      const tsTypes = strings((readJson(join(absDir, "tsconfig.json"))?.compilerOptions as Json | undefined)?.types);
+      const options = tsconfigOptions(join(absDir, "tsconfig.json"));
+      const tsTypes = strings(options.types);
+      const jsx = ts.convertCompilerOptionsFromJson({ jsx: options.jsx }, absDir).options.jsx;
+      if (jsx !== undefined && JSX_RUNTIME.has(jsx) && all.some((f) => /\.[jt]sx$/.test(f) && owned(f))) imported.add(typeof options.jsxImportSource === "string" ? options.jsxImportSource : "react");
       const words = new Set(scriptWords(m.json));
       const configs = all
         .filter((f) => f.startsWith(m.dir) && !f.slice(m.dir.length).includes("/") && /(rc|config)/i.test(f.slice(m.dir.length)) && f !== m.path)
@@ -201,19 +228,21 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
         .join("\n");
       const bins = (pkg: string): string[] => {
         const json = readJson(join(absDir, "node_modules", pkg, "package.json"));
-        if (!json) return [];
-        return typeof json.bin === "string" ? [pkg.replace(/^@[^/]+\//, "")] : keysOf(json, "bin");
+        // the unscoped name is the bin of most CLI packages, and the only one known when node_modules is not installed
+        if (!json || typeof json.bin === "string") return [pkg.replace(/^@[^/]+\//, "")];
+        return keysOf(json, "bin");
       };
       const isUsed = (pkg: string): boolean => {
         if (imported.has(pkg) || tsTypes.includes(pkg)) return true;
         const typed = /^@types\/(.+)$/.exec(pkg)?.[1];
         if (typed !== undefined) {
           const of = typed.includes("__") ? `@${typed.replace("__", "/")}` : typed;
-          if (imported.has(of) || tsTypes.includes(typed) || (typed === "node" && [...imported].some((p) => p.startsWith("node:")))) return true;
+          if (isUsed(of) || tsTypes.includes(typed) || (typed === "node" && [...imported].some((p) => p.startsWith("node:")))) return true;
         }
         if (words.has(pkg) || bins(pkg).some((b) => words.has(b))) return true;
         const short = SHORTHAND.exec(pkg)?.[1];
-        return configs.includes(`"${pkg}"`) || configs.includes(`'${pkg}'`) || (short !== undefined && (configs.includes(`"${short}"`) || configs.includes(`'${short}'`)));
+        const named = (name: string) => [`"${name}"`, `'${name}'`, `"${name}/`, `'${name}/`].some((q) => configs.includes(q));
+        return named(pkg) || (short !== undefined && named(short));
       };
       for (const field of DEPENDENCY_FIELDS) {
         for (const pkg of keysOf(m.json, field).sort()) {
