@@ -43,7 +43,7 @@ function exportsTypes(v: unknown): boolean {
 }
 
 /** "@scope/name" -> "@types/scope__name", "name" -> "@types/name" (the DefinitelyTyped naming). */
-export function typesPackage(pkg: string): string {
+function typesPackage(pkg: string): string {
   return pkg.startsWith("@") ? `@types/${pkg.slice(1).replace("/", "__")}` : `@types/${pkg}`;
 }
 

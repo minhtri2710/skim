@@ -10,7 +10,7 @@ interface IacRule {
 }
 
 /** Every IaC check is its own rule id, so each can be filtered and baselined separately. */
-export const IAC_RULES: Record<string, IacRule> = {
+const IAC_RULES: Record<string, IacRule> = {
   "docker-user-root": { severity: "warning", title: "container runs as root (no USER, or USER root, in the final stage)" },
   "docker-latest": { severity: "warning", title: "base image is untagged or :latest, so builds are not reproducible" },
   "docker-add-url": { severity: "warning", title: "ADD downloads a URL without checksum verification; use curl with a checksum or COPY" },

@@ -17,7 +17,7 @@ interface Side {
   entryPoints: string[];
 }
 
-export interface CompareData {
+interface CompareData {
   a: Side;
   b: Side;
   sharedCallers: string[];

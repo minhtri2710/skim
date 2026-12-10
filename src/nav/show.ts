@@ -6,7 +6,7 @@ import { numbered, splitLines } from "./files.ts";
 import { workspaceText } from "./outline.ts";
 
 /** Lines shown for a whole-file target; longer files continue through a line-range Next step. */
-export const SHOW_FILE_LINES = 200;
+const SHOW_FILE_LINES = 200;
 
 interface ShowTarget {
   file: string;
@@ -79,7 +79,7 @@ export function parseShowTargets(text: string, ctx: NavContext): ShowTarget[] {
   return out;
 }
 
-export interface ShowData {
+interface ShowData {
   parts: ShownPart[];
 }
 

@@ -13,12 +13,12 @@ import { fetchVulns, fixedVersions, OsvCache, queryPackages, severityOf, type Os
  * imported: imported, but no entry point reaches the importing modules; not-imported: no project module imports
  * it by that name (a transitive dependency, or an import name that differs from the package name).
  */
-export type Reachability = "reachable" | "imported" | "not-imported";
+type Reachability = "reachable" | "imported" | "not-imported";
 
 const SEVERITY: Record<VulnSeverity["level"], Severity> = { critical: "error", high: "error", moderate: "warning", low: "note", unknown: "note" };
 
 /** Pinned packages of every discovered lockfile, sorted by file and line. */
-export function lockedPackages(ws: Workspace): LockedPackage[] {
+function lockedPackages(ws: Workspace): LockedPackage[] {
   return workspaceFiles(ws)
     .filter(isLockfile)
     .flatMap((file) => {
@@ -105,7 +105,7 @@ export function vulnFindings(ws: Workspace, store: Store, graph: CallGraph, cach
   return out;
 }
 
-export interface AuditRun {
+interface AuditRun {
   packages: LockedPackage[];
   stats: OsvStats;
   /** Oldest fetch time of the query results used. */

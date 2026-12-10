@@ -6,24 +6,24 @@ import { displayTarget, normalizeFile, resolveTarget, TargetError } from "../sli
 
 export const GRAPH_LEVELS = ["symbol", "module", "project"] as const;
 export type GraphLevel = (typeof GRAPH_LEVELS)[number];
-export const GRAPH_FORMATS = ["dot", "mermaid", "json"] as const;
-export type GraphFormat = (typeof GRAPH_FORMATS)[number];
+const GRAPH_FORMATS = ["dot", "mermaid", "json"] as const;
+type GraphFormat = (typeof GRAPH_FORMATS)[number];
 
-export interface GraphNode {
+interface GraphNode {
   id: string;
   label: string;
   /** The project (module and symbol level) or "" for the implicit project. */
   group: string;
 }
 
-export interface GraphEdge {
+interface GraphEdge {
   from: string;
   to: string;
   /** Number of import or call sites the edge stands for. */
   weight: number;
 }
 
-export interface GraphData {
+interface GraphData {
   level: GraphLevel;
   focus: string | null;
   depth: number | null;

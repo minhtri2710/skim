@@ -51,7 +51,7 @@ export function isEnvFile(file: string): boolean {
   return /^\.env(\..+)?$/.test(name) && !ENV_TEMPLATE.test(name);
 }
 
-export interface SecretOptions {
+interface SecretOptions {
   severity: Severity;
   allow: readonly RegExp[];
 }

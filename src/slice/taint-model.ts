@@ -2,7 +2,7 @@ import type { Language } from "../lang/registry.ts";
 import type { Severity } from "../model.ts";
 
 /** How tainted data reached a point: the source expression and the assignments it went through. */
-export interface Trace {
+interface Trace {
   source: { text: string; at: string };
   steps: string[];
 }
@@ -10,7 +10,7 @@ export interface Trace {
 /** Taint of a value: the rules whose sources reach it, each with the first trace found. */
 export type Taint = Map<string, Trace>;
 
-export const MAX_STEPS = 8;
+const MAX_STEPS = 8;
 
 /** A called expression, normalized across languages. */
 export interface CallInfo {
@@ -113,18 +113,6 @@ export function through(t: Taint, step: string): Taint {
   const out: Taint = new Map();
   for (const [rule, trace] of t) out.set(rule, trace.steps.length >= MAX_STEPS ? trace : { source: trace.source, steps: [...trace.steps, step] });
   return out;
-}
-
-/** Merges src into dst; true when dst gained a rule. */
-export function mergeInto(dst: Taint, src: Taint): boolean {
-  let changed = false;
-  for (const [rule, trace] of src) {
-    if (!dst.has(rule)) {
-      dst.set(rule, trace);
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 export function taintKey(t: Taint | undefined): string {

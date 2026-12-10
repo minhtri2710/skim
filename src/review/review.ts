@@ -10,7 +10,7 @@ import { analyzeChange, type Change } from "./change.ts";
 /** worktree: staged and unstaged changes and untracked files against HEAD; staged: the git index against HEAD; branch: the working tree against the merge-base. */
 export type ReviewMode = "worktree" | "staged" | "branch";
 
-export interface ReviewData {
+interface ReviewData {
   mode: ReviewMode;
   base: string;
   head: string;

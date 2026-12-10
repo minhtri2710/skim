@@ -64,7 +64,7 @@ export function headingSlug(text: string): string {
     .replace(/\s+/g, "-");
 }
 
-export interface KeyEntry {
+interface KeyEntry {
   /** Dotted key path; prefixed with "[n]" when the file holds several YAML documents. */
   path: string;
   depth: number;

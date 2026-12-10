@@ -358,7 +358,7 @@ export function resolveBase(session: Session, baseRef: string | undefined): stri
   return baseRef === undefined ? defaultBase(session.root) : revParse(session.root, baseRef);
 }
 
-export function headRevision(session: Session, headRef: string | undefined): Revision {
+function headRevision(session: Session, headRef: string | undefined): Revision {
   return headRef === undefined ? { kind: "worktree" } : { kind: "commit", sha: revParse(session.root, headRef) };
 }
 
@@ -439,7 +439,7 @@ interface CheckData {
   hidden: { rejected: number; triaged: number; filtered: number };
 }
 
-export interface CheckOptions {
+interface CheckOptions {
   rule?: string;
   hideRejected: boolean;
   newSince?: string;

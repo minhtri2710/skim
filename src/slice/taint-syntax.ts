@@ -67,7 +67,7 @@ function named(n: Node | null): Node[] {
 }
 
 /** "request.args.get" for request.args.get("x"), "r.URL.Query.Get" for r.URL.Query().Get("id"): argument lists and subscripts dropped. */
-export function syntaxChain(text: string): string {
+function syntaxChain(text: string): string {
   let out = "";
   let depth = 0;
   for (const ch of text) {

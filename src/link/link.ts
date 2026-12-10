@@ -24,9 +24,9 @@ export interface Links {
  * services), named (an internal host whose first label is a service name, "payments:8000"), internal (an
  * internal-looking host naming no service), external (a public host: no workspace route serves it).
  */
-export type HostMatch = "wildcard" | "configured" | "named" | "internal" | "external";
+type HostMatch = "wildcard" | "configured" | "named" | "internal" | "external";
 
-export interface HttpCall {
+interface HttpCall {
   effect: EffectFact;
   service: string;
   method: string | null;

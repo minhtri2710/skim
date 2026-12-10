@@ -21,7 +21,7 @@ const REF_TYPES = new Set(["identifier", "attribute", "selector_expression", "fi
 const BINARY_TYPES = new Set(["binary_operator", "binary_expression"]);
 
 /** Static string value of a literal, a concatenation of literals, or an f-string as written (placeholders kept). */
-export function staticString(n: Node | null): string | null {
+function staticString(n: Node | null): string | null {
   if (!n) return null;
   if (n.type === "parenthesized_expression" || n.type === "literal_element") return staticString(n.namedChildren.find((c) => c !== null) ?? null);
   if (n.type === "concatenated_string") {

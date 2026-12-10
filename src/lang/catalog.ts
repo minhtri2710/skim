@@ -6,7 +6,7 @@ import type { Arg } from "./args.ts";
 import type { Language } from "./registry.ts";
 
 /** A call as the matcher sees it, in any language. */
-export interface CallView {
+interface CallView {
   language: Language;
   /** Called name: "post" for requests.post(...). */
   callee: string;
@@ -34,7 +34,7 @@ export interface EntryView {
   on: "function" | "class" | "call";
 }
 
-export type EffectMatch = SinkMatch;
+type EffectMatch = SinkMatch;
 
 export interface EntryMatch {
   kind: EntryPointKind;
@@ -44,7 +44,7 @@ export interface EntryMatch {
   handler?: number;
 }
 
-export interface EffectRule {
+interface EffectRule {
   languages: readonly Language[];
   member: RegExp;
   /** An external module the file imports must match; with bound, the module the receiver is bound to. */
@@ -54,7 +54,7 @@ export interface EffectRule {
   effect(c: CallView): EffectMatch | null;
 }
 
-export interface EntryRule {
+interface EntryRule {
   languages: readonly Language[];
   pattern: "decorator" | "call";
   name: RegExp;
@@ -105,7 +105,7 @@ const positional = (c: { args: readonly Arg[] }) => c.args.filter((a) => a.name 
 const named = (c: { args: readonly Arg[] }, ...names: string[]) => c.args.find((a) => a.name !== null && names.includes(a.name));
 
 /** Display value of an argument: its static string, else its text. */
-export function argValue(a: Arg | undefined): string {
+function argValue(a: Arg | undefined): string {
   return a === undefined ? "?" : flat(a.str ?? a.text);
 }
 

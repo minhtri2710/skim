@@ -9,7 +9,7 @@ import { openDatabase, SKIM_DIR, type Store } from "../store/db.ts";
 import { loadWorkspace, type Workspace } from "../workspace/workspace.ts";
 
 /** Maps repo-relative paths to workspace logical paths for the projects inside the repo. */
-export interface PathMap {
+interface PathMap {
   /** Repo-relative project directories ("" for the repo top), for git pathspecs. */
   dirs: string[];
   toLogical(repoPath: string): string | null;

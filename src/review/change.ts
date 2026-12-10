@@ -13,7 +13,7 @@ interface ChangeContext {
   readonly workspace: Workspace;
 }
 
-export interface FindingDiff {
+interface FindingDiff {
   /** Findings of head that base does not have. */
   introduced: FindingFact[];
   /** Findings of base that head no longer has. */

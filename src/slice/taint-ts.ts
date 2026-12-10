@@ -45,7 +45,7 @@ function unwrap(e: ts.Expression): ts.Expression {
 }
 
 /** "req.query.id" for req?.query["id"], "c.req.query" for c.req.query("x"), undefined for other expressions. */
-export function chainOf(e: ts.Expression): string | undefined {
+function chainOf(e: ts.Expression): string | undefined {
   const x = unwrap(e);
   if (ts.isIdentifier(x)) return x.text;
   if (x.kind === ts.SyntaxKind.ThisKeyword) return "this";

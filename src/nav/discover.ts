@@ -7,7 +7,7 @@ import { regionsOf, type RegionKind } from "./regions.ts";
 
 export type DiscoverIn = "code" | "comments" | "strings" | "all";
 
-export const DISCOVER_LIMITS = { symbols: 20, files: 20, text: 100, perFile: 10 } as const;
+const DISCOVER_LIMITS = { symbols: 20, files: 20, text: 100, perFile: 10 } as const;
 const MAX_LINE = 200;
 
 interface TextHit {
@@ -19,7 +19,7 @@ interface TextHit {
   text: string;
 }
 
-export interface DiscoverData {
+interface DiscoverData {
   query: string;
   in: DiscoverIn;
   regex: boolean;

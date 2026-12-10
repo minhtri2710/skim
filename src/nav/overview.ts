@@ -5,7 +5,7 @@ import { displayTarget } from "../slice/target.ts";
 import type { NavContext } from "./context.ts";
 import { inScope, workspaceFiles } from "./files.ts";
 
-export const OVERVIEW_LIMITS = { dirs: 30, entries: 30, modules: 15 } as const;
+const OVERVIEW_LIMITS = { dirs: 30, entries: 30, modules: 15 } as const;
 
 interface ProjectOverview {
   name: string;
@@ -18,7 +18,7 @@ interface ProjectOverview {
   effects: { kind: EffectKind; count: number; nonIdempotent: number }[];
 }
 
-export interface OverviewData {
+interface OverviewData {
   scope: string;
   projects: ProjectOverview[];
 }

@@ -5,20 +5,20 @@ import { sha256 } from "../model.ts";
 import { SKIM_DIR } from "../store/db.ts";
 import type { Ecosystem } from "./lockfiles.ts";
 
-export const OSV_URL = "https://api.osv.dev";
+const OSV_URL = "https://api.osv.dev";
 /** OSV accepts at most 1000 queries per batch. */
 const BATCH = 1000;
 const TIMEOUT_MS = 30_000;
 
-export class OsvError extends Error {}
+class OsvError extends Error {}
 
-export interface PackageQuery {
+interface PackageQuery {
   ecosystem: Ecosystem;
   name: string;
   version: string;
 }
 
-export interface QueryResult extends PackageQuery {
+interface QueryResult extends PackageQuery {
   /** Sorted OSV ids affecting this version. */
   ids: string[];
   fetchedAt: string;
@@ -45,9 +45,9 @@ const VulnSchema = z
   })
   .loose();
 
-export type OsvVuln = z.infer<typeof VulnSchema>;
+type OsvVuln = z.infer<typeof VulnSchema>;
 
-export interface CachedVuln {
+interface CachedVuln {
   vuln: OsvVuln;
   fetchedAt: string;
 }
@@ -105,7 +105,7 @@ function safeId(id: string): string {
 }
 
 /** The OSV base URL: SKIM_OSV_URL (tests, mirrors) or the public API. */
-export function osvBaseUrl(): string {
+function osvBaseUrl(): string {
   return (process.env.SKIM_OSV_URL?.trim() || OSV_URL).replace(/\/+$/, "");
 }
 

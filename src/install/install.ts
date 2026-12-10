@@ -11,7 +11,7 @@ const MARK_START = "<!-- skim -->";
 const MARK_END = "<!-- /skim -->";
 const DOC_LINE = "Code questions: use the skim MCP server (call skim_guide first) or the skim CLI (skim guide).";
 
-export interface InstallOptions {
+interface InstallOptions {
   root: string;
   /** Explicit targets; empty: the targets whose project or global directory exists, else claude-code. */
   targets: readonly Target[];
@@ -39,7 +39,7 @@ export function serverCommand(root: string): string[] {
   return [process.execPath, resolve(import.meta.dir, "..", "cli.ts"), "mcp", "--root", resolve(root)];
 }
 
-export function detectTargets(root: string): Target[] {
+function detectTargets(root: string): Target[] {
   const found = TARGETS.filter((t) => markerDirs(t, root).some((d) => existsSync(d)));
   return found.length > 0 ? found : ["claude-code"];
 }

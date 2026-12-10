@@ -4,7 +4,7 @@
  * so the focus filter lays out a neighborhood with the same code.
  */
 
-export interface LayoutNode {
+interface LayoutNode {
   id: string;
   label: string;
   x: number;
@@ -12,7 +12,7 @@ export interface LayoutNode {
   w: number;
 }
 
-export interface LayoutEdge {
+interface LayoutEdge {
   from: string;
   to: string;
   /** SVG path data. */
@@ -28,7 +28,7 @@ export interface Layout {
   height: number;
 }
 
-export interface GraphView {
+interface GraphView {
   nodes: { id: string; label: string }[];
   edges: { from: string; to: string }[];
   /** Nodes before the cap. */

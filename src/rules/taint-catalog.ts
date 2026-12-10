@@ -3,14 +3,12 @@ import type { CompiledTaint, SanitizerMatcher, SinkMatcher, SourceMatcher, Taint
 import type { RulesConfig } from "./config.ts";
 
 /** Languages with taint analysis: TS/JS inter-procedural through the compiler, the others intra-function by syntax. */
-export const TAINT_LANGUAGES = ["typescript", "javascript", "python", "go", "java"] as const satisfies readonly Language[];
-
 const TS = new Set<Language>(["typescript", "javascript"]);
 const PY = new Set<Language>(["python"]);
 const GO = new Set<Language>(["go"]);
 const JAVA = new Set<Language>(["java"]);
 
-export const BUILTIN_TAINT_RULES: readonly TaintRuleInfo[] = [
+const BUILTIN_TAINT_RULES: readonly TaintRuleInfo[] = [
   { id: "sql-injection", severity: "error", title: "SQL injection: untrusted input is built into a SQL string" },
   { id: "command-injection", severity: "error", title: "Command injection: untrusted input reaches a shell command" },
   { id: "code-injection", severity: "error", title: "Code injection: untrusted input is evaluated as code" },

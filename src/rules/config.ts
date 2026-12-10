@@ -147,7 +147,7 @@ export type EnabledDecisionConfig = {
   timeoutMs: number;
 };
 
-export type DecisionConfig = { enabled: false } | EnabledDecisionConfig;
+type DecisionConfig = { enabled: false } | EnabledDecisionConfig;
 
 const RulesConfigSchema = z
   .object({

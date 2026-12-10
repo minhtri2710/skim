@@ -45,7 +45,7 @@ export function codeownersPattern(pattern: string): RegExp {
   return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${body}${tail}$`);
 }
 
-export function parseCodeowners(text: string): CodeownersRule[] {
+function parseCodeowners(text: string): CodeownersRule[] {
   return text.split(/\r?\n/).flatMap((raw, i) => {
     const l = raw.replace(/(^|\s)#.*$/, "").trim();
     if (l === "") return [];

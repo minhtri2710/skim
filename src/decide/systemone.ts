@@ -7,7 +7,7 @@ export interface SystemOneRequest {
   questions: { real: { type: "noul"; instructions: string } };
 }
 
-export interface SystemOneClient {
+interface SystemOneClient {
   /** Server root, e.g. http://127.0.0.1:8017. */
   endpoint: string;
   apiKey?: string;

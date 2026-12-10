@@ -6,7 +6,7 @@ import { loadGrammars } from "../lang/treesitter.ts";
 export type RegionKind = "code" | "comment" | "string" | "text";
 
 /** Comment and string spans of a source file as [start, end) UTF-16 offsets; everything else is code. */
-export interface Regions {
+interface Regions {
   /** "text" for files without a known source language: no comment/string classification. */
   kindAt(offset: number): RegionKind;
 }

@@ -15,7 +15,7 @@ import { compileTaint } from "./taint-catalog.ts";
 
 const SYNTAX_TAINT: ReadonlySet<Language> = new Set<TaintSyntaxLanguage>(["python", "go", "java"]);
 
-export const SYNTAX_TAINT_CAVEAT = "intra-function syntactic flow only (no types, no calls followed); confidence 0.5";
+const SYNTAX_TAINT_CAVEAT = "intra-function syntactic flow only (no types, no calls followed); confidence 0.5";
 
 /** Function-likes with a body that are not nested in another function: each is analyzed once with its closures. */
 function roots(sf: ts.SourceFile): (ts.SignatureDeclaration & { body: ts.Node })[] {

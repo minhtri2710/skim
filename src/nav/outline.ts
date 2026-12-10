@@ -6,7 +6,7 @@ import { isKeyed, isMarkdown, keyOutline, markdownHeadings } from "./doc.ts";
 import { numbered, readText, splitLines, workspaceFiles } from "./files.ts";
 
 /** Lines of a file without structure shown by outline. */
-export const RAW_OUTLINE_LINES = 40;
+const RAW_OUTLINE_LINES = 40;
 
 export function effectText(e: EffectFact): string {
   return `${e.kind} ${e.operation} ${e.target}${e.idempotent ? " (idempotent)" : ""}`;
@@ -23,7 +23,7 @@ interface CodeEntry {
   effects: string[];
 }
 
-export type OutlineData =
+type OutlineData =
   | { file: string; format: "code"; symbols: CodeEntry[] }
   | { file: string; format: "markdown"; headings: { target: string; level: number; text: string; lines: string }[] }
   | { file: string; format: "keys"; keys: { target: string; path: string; depth: number; lines: string; value: string }[] }

@@ -84,7 +84,7 @@ interface ParsedFile {
   calls: Call[];
 }
 
-export interface SyntaxFacts {
+interface SyntaxFacts {
   symbols: SymbolFact[];
   edges: EdgeFact[];
   effects: EffectFact[];

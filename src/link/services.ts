@@ -3,7 +3,7 @@ import { sortBy } from "../sort.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 
 /** Files that make their directory a service of its own inside a project. */
-export const SERVICE_MANIFESTS = ["package.json", "go.mod", "pyproject.toml"];
+const SERVICE_MANIFESTS = ["package.json", "go.mod", "pyproject.toml"];
 
 const ROOT_SERVICE = "(root)";
 

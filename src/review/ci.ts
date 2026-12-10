@@ -6,7 +6,7 @@ import type { Packet } from "../output/packet.ts";
 import { toSarif } from "../rules/sarif.ts";
 import { changeExitCode } from "./review.ts";
 
-export interface CiResult {
+interface CiResult {
   blast: Awaited<ReturnType<typeof blast>>;
   check: Awaited<ReturnType<typeof check>>;
   /** max(blast exit code, 1 when a new error finding exists). */

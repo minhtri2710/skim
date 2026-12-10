@@ -11,7 +11,7 @@ interface DepEdge {
   confidence: number;
 }
 
-export interface DepsData {
+interface DepsData {
   file: string;
   language: string;
   imports: DepEdge[];

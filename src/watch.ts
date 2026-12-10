@@ -12,7 +12,7 @@ const DEBOUNCE_MS = 300;
 /** Ticks between rediscoveries (git ls-files or a walk); in between only the known paths are stat'ed. */
 const REDISCOVER_EVERY = 10;
 
-export interface Watcher {
+interface Watcher {
   /** Stops polling and resolves once a running reindex has finished. */
   stop(): Promise<void>;
 }
@@ -62,7 +62,7 @@ function names(files: readonly string[]): string {
   return files.length > 10 ? `${shown}, +${files.length - 10} more` : shown;
 }
 
-export function watchSummary(r: IndexReport): string {
+function watchSummary(r: IndexReport): string {
   const parts = [`${r.reextracted.length} re-extracted${r.reextracted.length > 0 ? ` (${names(r.reextracted)})` : ""}`];
   if (r.removed.length > 0) parts.push(`${r.removed.length} removed (${names(r.removed)})`);
   return `reindexed ${r.scanned} files: ${parts.join(", ")}; ${r.symbols} symbols, ${r.edges} edges`;

@@ -3,7 +3,7 @@ import { confidenceOf, renderStep, type Packet } from "./packet.ts";
 const MARKDOWN_SPECIAL = /[\\`*_[\]<>#|~]/g;
 
 /** Escapes text so GitHub renders it literally (no emphasis, links, HTML or tables). */
-export function escapeMarkdown(text: string): string {
+function escapeMarkdown(text: string): string {
   return text.replace(MARKDOWN_SPECIAL, (c) => `\\${c}`);
 }
 

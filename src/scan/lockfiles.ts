@@ -57,7 +57,7 @@ const packageLock: Parser = (text) => {
 };
 
 /** JSON with comments and trailing commas (bun.lock) to JSON. */
-export function stripJsonc(text: string): string {
+function stripJsonc(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
