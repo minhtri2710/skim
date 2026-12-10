@@ -5,7 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import type { FindingFact } from "../src/model.ts";
 import { decideFindings } from "../src/decide/decide.ts";
 import { TERRAFORM_CAVEAT } from "../src/scan/iac.ts";
-import { SourceView } from "../src/slice/source.ts";
+import { loadStatementGrammars, SourceView } from "../src/slice/source.ts";
 import { open } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { redact } from "../src/scan/scan.ts";
@@ -95,7 +95,7 @@ describe("secret scanner", () => {
     const store = open(root);
     try {
       const secrets = findings.filter((f) => f.ruleId.startsWith("secrets:"));
-      await decideFindings(secrets, store, ws, new SourceView(ws), {
+      await decideFindings(secrets, store, ws, new SourceView(ws, await loadStatementGrammars()), {
         enabled: true,
         endpoint: `http://127.0.0.1:${server.port}`,
         model: "m",

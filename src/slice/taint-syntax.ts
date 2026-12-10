@@ -1,120 +1,136 @@
-import type { Node } from "@vscode/tree-sitter-wasm";
-import type { SyntaxLanguage } from "../lang/registry.ts";
+import type { Node, Tree } from "@vscode/tree-sitter-wasm";
 import type { Grammars } from "../lang/treesitter.ts";
+import type { EdgeFact, SymbolFact } from "../model.ts";
+import { Bindings, definitionNode } from "./stmt-syntax.ts";
+import { callParts, named, parameterNodes, rootName, syntaxChain, VOCAB, type StatementLanguage } from "./syntax-lang.ts";
 import {
   applies,
   FIXED_ORIGIN,
   flat,
   matchesCall,
+  taintKey,
   through,
   union,
   without,
   type CallInfo,
   type CompiledTaint,
+  type Frame,
   type Taint,
   type TaintHit,
 } from "./taint-model.ts";
 
-export type TaintSyntaxLanguage = Extract<SyntaxLanguage, "python" | "go" | "java">;
-
 const EMPTY: Taint = new Map();
-const PROVENANCE = { source: "syntax" as const, confidence: 0.5 };
+/** Variables resolved through lexical scopes; calls followed only along resolved edges. */
+export const SCOPE_TAINT_CONFIDENCE = 0.85;
+/** Call edges taint follows: scope or lsp provenance at least this confident (typed or inherited, not name guesses or dispatch). */
+export const FOLLOW_CONFIDENCE = 0.75;
+const MAX_DEPTH = 6;
+const SELF = /^(self|cls)$/;
 
-interface Shape {
-  functions: ReadonlySet<string>;
-  /** Call node types with their callee and argument-list fields. */
-  calls: Readonly<Record<string, { callee: string; args: string }>>;
-  /** Member access node types with the field of the object. */
-  members: Readonly<Record<string, string>>;
-  /** Assignment-like node types: field (or child index) of the targets and of the values. */
-  assigns: Readonly<Record<string, { left: string; right: string }>>;
-  /** Argument nodes that are named (Python keyword arguments): only their value flows, and they have no position. */
-  keyword?: { type: string; value: string };
-  identifier: ReadonlySet<string>;
+/** Resolved call edges of the project, by call site. */
+export interface CallSites {
+  /** Edges at a file and line: project targets to follow, and external targets naming the callee's package. */
+  at(file: string, line: number): readonly EdgeFact[];
+  symbol(id: string): SymbolFact | undefined;
 }
 
-const SHAPES: Record<TaintSyntaxLanguage, Shape> = {
-  python: {
-    functions: new Set(["function_definition"]),
-    calls: { call: { callee: "function", args: "arguments" } },
-    members: { attribute: "object", subscript: "value" },
-    assigns: { assignment: { left: "left", right: "right" }, augmented_assignment: { left: "left", right: "right" } },
-    keyword: { type: "keyword_argument", value: "value" },
-    identifier: new Set(["identifier"]),
-  },
-  go: {
-    functions: new Set(["function_declaration", "method_declaration", "func_literal"]),
-    calls: { call_expression: { callee: "function", args: "arguments" } },
-    members: { selector_expression: "operand", index_expression: "operand" },
-    assigns: {
-      short_var_declaration: { left: "left", right: "right" },
-      assignment_statement: { left: "left", right: "right" },
-      var_spec: { left: "name", right: "value" },
-    },
-    identifier: new Set(["identifier"]),
-  },
-  java: {
-    functions: new Set(["method_declaration", "constructor_declaration"]),
-    calls: { method_invocation: { callee: "name", args: "arguments" }, object_creation_expression: { callee: "type", args: "arguments" } },
-    members: { field_access: "object", array_access: "array" },
-    assigns: { variable_declarator: { left: "name", right: "value" }, assignment_expression: { left: "left", right: "right" } },
-    identifier: new Set(["identifier"]),
-  },
-};
-
-function named(n: Node | null): Node[] {
-  return n ? n.namedChildren.filter((c): c is Node => c !== null && c.type !== "comment") : [];
-}
-
-/** "request.args.get" for request.args.get("x"), "r.URL.Query.Get" for r.URL.Query().Get("id"): argument lists and subscripts dropped. */
-function syntaxChain(text: string): string {
-  let out = "";
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    else if (depth === 0) out += ch;
-  }
-  return out.replace(/\s+/g, "").replace(/\?\./g, ".");
+interface Parsed {
+  lang: StatementLanguage;
+  tree: Tree;
 }
 
 interface Ctx {
   file: string;
+  lang: StatementLanguage;
   fnStart: number;
+  scopes: Bindings;
   env: Map<string, Taint>;
+  frames: Frame[];
+  ret: Taint;
+  /** Lowest confidence of the edges followed to reach this function. */
+  confidence: number;
 }
 
 /**
- * Intra-function taint for Python, Go and Java on tree-sitter trees: names flow through assignments, string
- * building (concatenation, f-strings, format calls) and calls; there is no type or call resolution, so callees
- * propagate the taint of their arguments and receiver, and flows across functions are not followed.
+ * Taint for Python, Go and Java on tree-sitter trees: variables are keyed by the scope that binds them; values flow
+ * through assignments, string building (concatenation, f-strings, format calls, builders) and calls. A call along a
+ * resolved edge (scope or lsp, confidence >= 0.75) runs the callee with the taint of its arguments and receiver and
+ * yields the taint of its returns; other calls propagate the taint of their arguments and receiver.
  */
 export class SyntaxTaintAnalyzer {
+  private readonly parsed = new Map<string, Parsed>();
+  private readonly memo = new Map<string, Taint>();
+  private readonly active = new Set<string>();
+
   constructor(
     private readonly cfg: CompiledTaint,
     private readonly grammars: Grammars,
+    private readonly sites: CallSites,
+    private readonly read: (file: string) => string,
     private readonly hits: TaintHit[],
   ) {}
 
-  analyzeFile(file: string, lang: TaintSyntaxLanguage, text: string): void {
-    const tree = this.grammars.parse(lang, text);
-    try {
-      const shape = SHAPES[lang];
-      const visit = (n: Node): void => {
-        if (shape.functions.has(n.type)) this.analyzeFunction(n, file, lang);
-        for (const c of named(n)) visit(c);
-      };
-      visit(tree.rootNode);
-    } finally {
-      tree.delete();
-    }
+  /** Frees the parsed trees. */
+  dispose(): void {
+    for (const p of this.parsed.values()) p.tree.delete();
+    this.parsed.clear();
   }
 
-  private analyzeFunction(fn: Node, file: string, lang: TaintSyntaxLanguage): void {
-    const ctx: Ctx = { file, fnStart: fn.startPosition.row + 1, env: new Map() };
-    for (const [name, t] of this.parameterSources(fn, file, lang)) ctx.env.set(name, t);
+  private tree(file: string, lang: StatementLanguage): Node {
+    let p = this.parsed.get(file);
+    if (!p) {
+      p = { lang, tree: this.grammars.parse(lang, this.read(file)) };
+      this.parsed.set(file, p);
+    }
+    return p.tree.rootNode;
+  }
+
+  /** Analyzes every outermost function of a file with untainted parameters (sources inside, and parameter sources). */
+  analyzeFile(file: string, lang: StatementLanguage): void {
+    const v = VOCAB[lang];
+    const visit = (n: Node): void => {
+      if (v.functions.has(n.type)) {
+        this.run(n, file, lang, [], new Map(), [], SCOPE_TAINT_CONFIDENCE);
+        return;
+      }
+      for (const c of named(n)) visit(c);
+    };
+    visit(this.tree(file, lang));
+  }
+
+  /** Runs a project function with the taint of its parameters (by position) and returns the taint of its returns. */
+  private analyze(symbol: SymbolFact, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number): Taint {
+    const fn = definitionNode(lang, this.tree(symbol.file, lang), symbol);
+    if (!VOCAB[lang].functions.has(fn.type) && !VOCAB[lang].lambdas.has(fn.type)) return EMPTY;
+    return this.run(fn, symbol.file, lang, params, keywords, frames, confidence);
+  }
+
+  private run(fn: Node, file: string, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number): Taint {
+    const kw = [...keywords].map(([k, t]) => `${k}=${taintKey(t)}`).sort();
+    const key = `${file}:${fn.startIndex}:${params.map(taintKey).join("|")}:${kw.join("|")}:${confidence}`;
+    const done = this.memo.get(key);
+    if (done) return done;
+    if (this.active.has(key) || frames.length >= MAX_DEPTH) return EMPTY;
+    this.active.add(key);
+    const ctx: Ctx = { file, lang, fnStart: fn.startPosition.row + 1, scopes: new Bindings(lang, fn), env: new Map(), frames: [...frames], ret: new Map(), confidence };
+    const sources = this.parameterSources(fn, file, lang);
+    parameterNodes(lang, fn).forEach((p, i) => {
+      const t = union(params[i], keywords.get(p.name.text), sources.get(p.name.text), p.value ? this.eval(p.value, ctx) : undefined);
+      if (t.size > 0) ctx.env.set(this.key(p.name, ctx), t);
+    });
     const body = fn.childForFieldName("body");
-    if (body) this.walk(body, ctx, lang);
+    if (body) {
+      this.walk(body, ctx);
+      // an expression body (lambda) is its return value
+      if (VOCAB[lang].lambdas.has(fn.type) && body.type !== "block") ctx.ret = union(ctx.ret, this.eval(body, ctx));
+    }
+    this.active.delete(key);
+    this.memo.set(key, ctx.ret);
+    return ctx.ret;
+  }
+
+  private key(id: Node, ctx: Ctx): string {
+    return ctx.scopes.key(id) ?? `^${id.text}`;
   }
 
   private source(rules: readonly string[], n: Node, file: string): Taint {
@@ -122,16 +138,16 @@ export class SyntaxTaintAnalyzer {
     return new Map(rules.map((r) => [r, trace]));
   }
 
-  /** NestJS-style parameter sources: Spring annotations on Java parameters, and every parameter of a FastAPI route except Depends(...). */
-  private parameterSources(fn: Node, file: string, lang: TaintSyntaxLanguage): [string, Taint][] {
-    const out: [string, Taint][] = [];
+  /** Spring annotations on Java parameters, and every parameter of a FastAPI route except Depends(...). */
+  private parameterSources(fn: Node, file: string, lang: StatementLanguage): Map<string, Taint> {
+    const out = new Map<string, Taint>();
     if (lang === "java") {
       for (const p of named(fn.childForFieldName("parameters"))) {
         const mods = named(p).find((c) => c.type === "modifiers") ?? null;
         const annotations = named(mods).map((a) => a.childForFieldName("name")?.text ?? "");
         const m = this.cfg.paramSources.find((s) => s.languages.has(lang) && annotations.some((a) => s.decorator.test(a)));
         const name = p.childForFieldName("name")?.text;
-        if (m && name) out.push([name, this.source(m.rules, p, file)]);
+        if (m && name) out.set(name, this.source(m.rules, p, file));
       }
     } else if (lang === "python" && fn.parent?.type === "decorated_definition") {
       const decorators = named(fn.parent)
@@ -142,111 +158,159 @@ export class SyntaxTaintAnalyzer {
         for (const p of named(fn.childForFieldName("parameters"))) {
           if (/Depends\s*\(/.test(p.text)) continue;
           const id = p.type === "identifier" ? p : (p.childForFieldName("name") ?? named(p).find((c) => c.type === "identifier"));
-          if (id && id.text !== "self" && id.text !== "request") out.push([id.text, this.source(m.rules, p, file)]);
+          if (id && !SELF.test(id.text) && id.text !== "request") out.set(id.text, this.source(m.rules, p, file));
         }
       }
     }
     return out;
   }
 
-  private matchSource(chain: string, lang: TaintSyntaxLanguage) {
+  private matchSource(chain: string, lang: StatementLanguage) {
     return this.cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.module === undefined && s.member === undefined && s.pattern.test(chain));
   }
 
-  private callInfo(call: Node, lang: TaintSyntaxLanguage): CallInfo {
-    const shape = SHAPES[lang].calls[call.type]!;
-    let chain: string;
-    if (lang === "java" && call.type === "method_invocation") {
-      const obj = call.childForFieldName("object");
-      chain = syntaxChain(`${obj ? `${obj.text}.` : ""}${call.childForFieldName("name")?.text ?? ""}`);
-    } else chain = syntaxChain(call.childForFieldName(shape.callee)?.text ?? "");
-    const member = chain.slice(chain.lastIndexOf(".") + 1);
-    return { chain, member, module: chain.includes(".") ? chain.slice(0, chain.indexOf(".")) : "" };
-  }
-
-  private receiver(call: Node, lang: TaintSyntaxLanguage, ctx: Ctx): Taint {
-    if (lang === "java") {
-      const obj = call.childForFieldName("object");
-      return obj ? this.eval(obj, ctx, lang) : EMPTY;
+  /** The resolved edges of a call: its project target (followed when confident) and the package of an external target. */
+  private resolved(call: Node, member: string, ctx: Ctx): { target: EdgeFact | undefined; module: string } {
+    let target: EdgeFact | undefined;
+    let module = "?";
+    for (const e of this.sites.at(ctx.file, call.startPosition.row + 1)) {
+      if (e.toId.startsWith("ext:")) {
+        const hash = e.toId.indexOf("#");
+        const name = e.toId.slice(hash + 1);
+        if (name.slice(name.lastIndexOf(".") + 1) === member) module = e.toId.slice(4, hash);
+        continue;
+      }
+      const s = this.sites.symbol(e.toId);
+      if (!s || s.name !== member) continue;
+      module = "";
+      if (e.kind === "calls" && e.provenance.confidence >= FOLLOW_CONFIDENCE && (e.provenance.source === "scope" || e.provenance.source === "lsp")) {
+        if (!target || e.provenance.confidence > target.provenance.confidence || (e.provenance.confidence === target.provenance.confidence && e.toId < target.toId)) target = e;
+      }
     }
-    const callee = call.childForFieldName(SHAPES[lang].calls[call.type]!.callee);
-    const objField = callee ? SHAPES[lang].members[callee.type] : undefined;
-    const obj = objField ? callee!.childForFieldName(objField) : null;
-    return obj ? this.eval(obj, ctx, lang) : EMPTY;
+    return { target, module };
   }
 
-  /** Positional argument nodes (keyword arguments excluded) and the values of all arguments. */
-  private args(call: Node, lang: TaintSyntaxLanguage): { positional: Node[]; values: Node[] } {
-    const list = named(call.childForFieldName(SHAPES[lang].calls[call.type]!.args));
-    const kw = SHAPES[lang].keyword;
-    const positional = list.filter((a) => a.type !== kw?.type);
-    const values = list.map((a) => (a.type === kw?.type ? (a.childForFieldName(kw.value) ?? a) : a));
-    return { positional, values };
+  private callInfo(call: Node, ctx: Ctx): CallInfo & { target: EdgeFact | undefined } {
+    const parts = callParts(ctx.lang, call);
+    const { target, module } = this.resolved(call, parts.member, ctx);
+    return { chain: parts.chain, member: parts.member, module, target };
   }
 
-  eval(n: Node, ctx: Ctx, lang: TaintSyntaxLanguage): Taint {
-    const shape = SHAPES[lang];
-    if (shape.identifier.has(n.type)) return ctx.env.get(n.text) ?? EMPTY;
-    if (shape.calls[n.type]) return this.evalCall(n, ctx, lang);
-    if (shape.members[n.type] !== undefined) {
-      const src = this.matchSource(syntaxChain(n.text), lang);
+  eval(n: Node, ctx: Ctx): Taint {
+    const v = VOCAB[ctx.lang];
+    if (n.type === "identifier") return ctx.env.get(this.key(n, ctx)) ?? EMPTY;
+    if (v.calls[n.type]) return this.evalCall(n, ctx);
+    if (v.members[n.type] !== undefined) {
+      const src = this.matchSource(syntaxChain(n.text), ctx.lang);
       if (src) return this.source(src.rules, n, ctx.file);
-      const obj = n.childForFieldName(shape.members[n.type]!);
-      return obj ? this.eval(obj, ctx, lang) : EMPTY;
+      const obj = n.childForFieldName(v.members[n.type]!);
+      return obj ? this.eval(obj, ctx) : EMPTY;
     }
-    if (n.type === "lambda" || shape.functions.has(n.type)) return EMPTY;
-    return union(...named(n).map((c) => this.eval(c, ctx, lang)));
+    if (v.lambdas.has(n.type) || v.functions.has(n.type)) return EMPTY;
+    return union(...named(n).map((c) => this.eval(c, ctx)));
   }
 
-  private evalCall(call: Node, ctx: Ctx, lang: TaintSyntaxLanguage): Taint {
-    const info = this.callInfo(call, lang);
+  private evalCall(call: Node, ctx: Ctx): Taint {
+    const info = this.callInfo(call, ctx);
+    const lang = ctx.lang;
     const callSource =
       this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang);
     if (callSource) return this.source(callSource.rules, call, ctx.file);
-    const { values } = this.args(call, lang);
-    const t = union(...values.map((v) => this.eval(v, ctx, lang)), this.receiver(call, lang, ctx));
+    const parts = callParts(lang, call);
+    const args = parts.positional.map((a) => this.eval(a, ctx));
+    const keywords = new Map([...parts.keywords].map(([k, a]) => [k, this.eval(a, ctx)] as const));
+    const receiver = parts.receiver ? this.eval(parts.receiver, ctx) : EMPTY;
+    const all = union(...args, ...keywords.values(), receiver);
     const sanitizer = this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
-    return sanitizer ? without(t, sanitizer.rules) : t;
-  }
-
-  private targets(n: Node | null, lang: TaintSyntaxLanguage): string[] {
-    if (!n) return [];
-    const shape = SHAPES[lang];
-    if (shape.identifier.has(n.type)) return [n.text];
-    if (shape.members[n.type] !== undefined) {
-      // a write into obj.x or obj[i] taints obj
-      return this.targets(n.childForFieldName(shape.members[n.type]!), lang);
+    if (sanitizer) return without(all, sanitizer.rules);
+    const target = info.target && this.sites.symbol(info.target.toId);
+    if (target) {
+      // self, cls and Go receivers take the receiver; the arguments fill the remaining parameters
+      const params = parameterNodes(lang, definitionNode(lang, this.tree(target.file, lang), target));
+      const first = params[0]?.name.text ?? "";
+      const bound = target.kind === "method" && ((lang === "python" && SELF.test(first)) || lang === "go");
+      const frame = { file: ctx.file, fnStart: ctx.fnStart, at: call.startPosition.row + 1 };
+      const confidence = Math.min(ctx.confidence, info.target!.provenance.confidence);
+      return this.analyze(target, lang, bound ? [receiver, ...args] : args, keywords, [...ctx.frames, frame], confidence);
     }
-    return named(n).flatMap((c) => this.targets(c, lang));
+    return all;
   }
 
-  private walk(n: Node, ctx: Ctx, lang: TaintSyntaxLanguage): void {
-    const shape = SHAPES[lang];
-    if (shape.functions.has(n.type) || n.type === "lambda" || n.type === "class_definition" || n.type === "class_declaration") return;
-    const assign = shape.assigns[n.type];
+  // ---------------------------------------------------------------- statements
+
+  private targets(n: Node | null, ctx: Ctx): Node[] {
+    if (!n) return [];
+    if (n.type === "identifier") return [n];
+    if (VOCAB[ctx.lang].members[n.type] !== undefined) {
+      // a write into obj.x or obj[i] taints obj
+      const root = rootName(ctx.lang, n);
+      return root ? [root] : [];
+    }
+    return named(n).flatMap((c) => this.targets(c, ctx));
+  }
+
+  private assign(left: Node | null, t: Taint, augmented: boolean, line: number, ctx: Ctx): void {
+    for (const id of this.targets(left, ctx)) {
+      const key = this.key(id, ctx);
+      const step = through(t, `${id.text} = ... (${ctx.file}:${line})`);
+      const whole = left !== null && left.type === "identifier";
+      ctx.env.set(key, whole && !augmented ? step : union(ctx.env.get(key), step));
+    }
+  }
+
+  private walk(n: Node, ctx: Ctx): void {
+    const v = VOCAB[ctx.lang];
+    if (v.classes.has(n.type)) return;
+    if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
+      // closures run with the enclosing environment; their returns are not the enclosing function's
+      const ret = ctx.ret;
+      const body = n.childForFieldName("body");
+      if (body) this.walk(body, ctx);
+      ctx.ret = ret;
+      return;
+    }
+    const assign = v.assigns[n.type];
     if (assign) {
       const right = n.childForFieldName(assign.right);
-      if (right) this.walk(right, ctx, lang);
-      const t = right ? this.eval(right, ctx, lang) : EMPTY;
-      const left = n.childForFieldName(assign.left);
-      const line = n.startPosition.row + 1;
-      const augmented = n.type === "augmented_assignment" || (n.type === "assignment_statement" && !/^=$/.test(n.childForFieldName("operator")?.text ?? "="));
-      for (const name of this.targets(left, lang)) {
-        const step = through(t, `${name} = ... (${ctx.file}:${line})`);
-        const whole = left !== null && shape.identifier.has(left.type);
-        ctx.env.set(name, whole && !augmented ? step : union(ctx.env.get(name), step));
+      if (right) this.walk(right, ctx);
+      const t = right ? this.eval(right, ctx) : EMPTY;
+      const augmented = n.type === "augmented_assignment" || ((n.type === "assignment_statement" || n.type === "assignment_expression") && (n.childForFieldName("operator")?.text ?? "=") !== "=");
+      for (const left of n.childrenForFieldName(assign.left)) if (left) this.assign(left, t, augmented, n.startPosition.row + 1, ctx);
+      return;
+    }
+    if (n.type === "return_statement" || n.type === "yield_statement") {
+      for (const c of named(n)) {
+        this.walk(c, ctx);
+        ctx.ret = union(ctx.ret, this.eval(c, ctx));
       }
       return;
     }
-    for (const c of named(n)) this.walk(c, ctx, lang);
-    if (shape.calls[n.type]) this.callSinks(n, ctx, lang);
+    if (n.type === "for_statement" || n.type === "for_in_clause" || n.type === "enhanced_for_statement" || n.type === "range_clause") {
+      // the loop variable takes the taint of the iterated value
+      const iterated = n.childForFieldName("right") ?? n.childForFieldName("value");
+      const variable = n.childForFieldName("left") ?? n.childForFieldName("name");
+      if (iterated && variable) {
+        this.walk(iterated, ctx);
+        this.assign(variable, this.eval(iterated, ctx), false, n.startPosition.row + 1, ctx);
+        for (const c of named(n)) if (c.id !== iterated.id && c.id !== variable.id) this.walk(c, ctx);
+        return;
+      }
+    }
+    for (const c of named(n)) this.walk(c, ctx);
+    if (v.calls[n.type]) {
+      const parts = callParts(ctx.lang, n);
+      const t = this.evalCall(n, ctx);
+      // a builder or collection method taints its receiver variable
+      if (parts.receiver && v.mutating.test(parts.member)) this.assign(rootName(ctx.lang, parts.receiver), t, true, n.startPosition.row + 1, ctx);
+      this.callSinks(n, ctx);
+    }
   }
 
-  private callSinks(call: Node, ctx: Ctx, lang: TaintSyntaxLanguage): void {
-    const info = this.callInfo(call, lang);
-    const { positional } = this.args(call, lang);
+  private callSinks(call: Node, ctx: Ctx): void {
+    const info = this.callInfo(call, ctx);
+    const { positional } = callParts(ctx.lang, call);
     for (const s of this.cfg.sinks) {
-      if (s.property || s.jsxAttribute || !applies(s, lang) || !matchesCall(s, info)) continue;
+      if (s.property || s.jsxAttribute || !applies(s, ctx.lang) || !matchesCall(s, info)) continue;
       if (s.when && !s.when.test(call.text)) continue;
       if (s.unless?.test(call.text)) continue;
       const picked = s.args === null ? positional.map((_, i) => i) : s.args;
@@ -254,15 +318,15 @@ export class SyntaxTaintAnalyzer {
         const arg = positional[i];
         if (!arg) continue;
         if (s.fixedOriginSafe && FIXED_ORIGIN.test(staticPrefix(arg))) continue;
-        const trace = this.eval(arg, ctx, lang).get(s.rule);
+        const trace = this.eval(arg, ctx).get(s.rule);
         if (!trace) continue;
         const startLine = call.startPosition.row + 1;
         this.hits.push({
           rule: s.rule,
           trace,
           sink: { text: flat(call.text), file: ctx.file, startLine, endLine: call.endPosition.row + 1 },
-          frames: [{ file: ctx.file, fnStart: ctx.fnStart, at: startLine }],
-          provenance: PROVENANCE,
+          frames: [...ctx.frames, { file: ctx.file, fnStart: ctx.fnStart, at: startLine }],
+          provenance: { source: "scope", confidence: ctx.confidence },
         });
       }
     }

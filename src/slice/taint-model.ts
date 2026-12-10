@@ -18,7 +18,7 @@ export interface CallInfo {
   chain: string;
   /** Last name of the callee, e.g. "query". */
   member: string;
-  /** TS/JS: package of the callee's declaration or import ("" for project code, "?" when unknown); other languages: the callee's first segment. */
+  /** Package of the callee: TS/JS from its declaration or import, other languages from the resolved call edge ("" for project code, "?" when unknown). */
   module: string;
 }
 
@@ -84,7 +84,8 @@ export interface TaintHit {
   trace: Trace;
   sink: { text: string; file: string; startLine: number; endLine: number };
   frames: Frame[];
-  provenance: { source: "type" | "syntax"; confidence: number };
+  /** type: the TypeScript compiler; scope: tree-sitter scopes, calls followed along scope or lsp edges. */
+  provenance: { source: "type" | "scope"; confidence: number };
 }
 
 export function applies(m: Matcher, lang: Language): boolean {

@@ -128,7 +128,7 @@ export function show(ctx: NavContext, text: string): Packet<ShowData> {
       const { symbol } = resolveTarget(ctx.store, ctx.workspace, `${t.file}:${t.name}`);
       const target = displayTarget(symbol.id);
       add({ target, file: t.file, start: symbol.range.startLine, end: symbol.range.endLine, kind: `symbol ${symbol.kind}` }, lines);
-      evidence.push(symbolEvidence(ctx, t.file));
+      evidence.push(symbolEvidence(t.file));
       next.push({ tool: "context", args: { target } });
     }
   }

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { CallGraph } from "../src/slice/graph.ts";
 import { backwardSlice, forwardSlice } from "../src/slice/slice.ts";
-import { SourceView } from "../src/slice/source.ts";
+import { loadStatementGrammars, SourceView } from "../src/slice/source.ts";
 import { displayTarget, parseTarget, resolveTarget, TargetError } from "../src/slice/target.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
@@ -13,7 +13,7 @@ const store = openDatabase(":memory:");
 const WS = loadWorkspace(ROOT);
 await indexAt(ROOT, store);
 const graph = new CallGraph(store);
-const source = new SourceView(WS);
+const source = new SourceView(WS, await loadStatementGrammars());
 const ORDERS = "src/routes/orders.ts#callback@9";
 
 describe("targets", () => {

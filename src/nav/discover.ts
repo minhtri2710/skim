@@ -130,7 +130,7 @@ export async function discover(ctx: NavContext, query: string, opts: { in: Disco
   return {
     title: `discover "${query}"${opts.in === "all" ? "" : ` in ${opts.in}`}${opts.scope ? ` under ${opts.scope}` : ""}`,
     sections,
-    evidence: shownSymbols.map((h) => symbolEvidence(ctx, h.target.slice(0, h.target.lastIndexOf(":")))),
+    evidence: shownSymbols.map((h) => symbolEvidence(h.target.slice(0, h.target.lastIndexOf(":")))),
     caveats,
     next,
     data: { query, in: opts.in, regex: opts.regex, scope: opts.scope, symbols: shownSymbols, files: pathHits.slice(0, DISCOVER_LIMITS.files), text, truncated },

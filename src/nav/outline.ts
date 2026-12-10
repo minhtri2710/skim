@@ -67,7 +67,7 @@ function codeOutline(ctx: NavContext, file: string, all: readonly SymbolFact[]):
   return {
     title: `outline of ${file}`,
     sections: [{ title: `Symbols (${symbols.length})`, lines: lines.length > 0 ? lines : ["no symbols besides top-level statements"] }],
-    evidence: [symbolEvidence(ctx, file)],
+    evidence: [symbolEvidence(file)],
     caveats: [],
     next: firstFn ? [{ tool: "context", args: { target: firstFn.target } }] : [{ tool: "context", args: { target: `${file}:1` } }],
     data: { file, format: "code", symbols },

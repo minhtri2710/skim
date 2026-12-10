@@ -211,11 +211,12 @@ describe("taint", () => {
     expect(e.provenance.source).toBe("type");
   });
 
-  test("python flows are syntactic with confidence 0.5 and a caveat", () => {
+  test("python flows carry scope provenance and their caveat", () => {
     const f = findings.find((x) => x.location.file === "py/web.py")!;
-    expect(f.message).toContain("intra-function syntactic flow only");
-    expect((f.evidence as { provenance: { confidence: number } }).provenance.confidence).toBe(0.5);
-    expect((f.evidence as { source: { at: string } }).source.at).toBe("py/web.py:8");
+    const e = f.evidence as { provenance: { source: string; confidence: number; detail: string }; source: { at: string } };
+    expect(e.provenance).toMatchObject({ source: "scope", confidence: 0.85 });
+    expect(e.provenance.detail).toContain("calls followed along resolved edges");
+    expect(e.source.at).toBe("py/web.py:8");
   });
 
   test("finding ids are stable across runs", async () => {

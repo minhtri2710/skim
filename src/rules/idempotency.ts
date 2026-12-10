@@ -1,6 +1,6 @@
 import { findingId, type EffectFact, type EntryPointFact, type FindingFact } from "../model.ts";
 import type { CallGraph, Reached } from "../slice/graph.ts";
-import type { Condition, IntraSlice } from "../slice/intra.ts";
+import type { Condition, IntraSlice } from "../slice/stmt.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
 import type { SourceView } from "../slice/source.ts";
 import { displayTarget } from "../slice/target.ts";

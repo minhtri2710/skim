@@ -1,3 +1,4 @@
+import { isTypeScriptFamily, languageOf } from "../lang/registry.ts";
 import type { SourceView } from "../slice/source.ts";
 import type { CallGraph } from "../slice/graph.ts";
 import type { Store } from "../store/db.ts";
@@ -16,6 +17,6 @@ export const AST: EvidenceSource = { source: "ast", confidence: 1 };
 /** Symbols of tree-sitter files: names and ranges are exact, their resolution is not. */
 export const SYNTAX: EvidenceSource = { source: "syntax", confidence: 1 };
 
-export function symbolEvidence(ctx: NavContext, file: string): EvidenceSource {
-  return ctx.source.hasStatements(file) ? AST : SYNTAX;
+export function symbolEvidence(file: string): EvidenceSource {
+  return isTypeScriptFamily(languageOf(file)) ? AST : SYNTAX;
 }

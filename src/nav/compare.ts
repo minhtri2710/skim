@@ -26,7 +26,7 @@ interface CompareData {
 
 function side(ctx: NavContext, text: string, evidence: EvidenceSource[]): Side {
   const { symbol } = resolveTarget(ctx.store, ctx.workspace, text);
-  evidence.push(symbolEvidence(ctx, symbol.file));
+  evidence.push(symbolEvidence(symbol.file));
   const graph = ctx.graph;
   for (const n of [...graph.neighbors(symbol.id, "callers"), ...graph.neighbors(symbol.id, "callees")]) {
     evidence.push({ source: n.edge.provenance.source, confidence: n.edge.provenance.confidence });

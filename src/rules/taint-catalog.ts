@@ -2,7 +2,7 @@ import type { Language } from "../lang/registry.ts";
 import type { CompiledTaint, SanitizerMatcher, SinkMatcher, SourceMatcher, TaintRuleInfo } from "../slice/taint-model.ts";
 import type { RulesConfig } from "./config.ts";
 
-/** Languages with taint analysis: TS/JS inter-procedural through the compiler, the others intra-function by syntax. */
+/** Languages with taint analysis: TS/JS through the compiler, Python, Go and Java through tree-sitter scopes; both follow project calls. */
 const TS = new Set<Language>(["typescript", "javascript"]);
 const PY = new Set<Language>(["python"]);
 const GO = new Set<Language>(["go"]);
@@ -99,6 +99,7 @@ const SINKS: SinkMatcher[] = [
   sink("open-redirect", GO, { pattern: /^http\.Redirect$/, args: [2], fixedOriginSafe: true }),
   // Java
   sink("sql-injection", JAVA, { pattern: /(^|\.)(executeQuery|executeUpdate|execute|prepareStatement|addBatch|createQuery|createNativeQuery)$/ }),
+  sink("sql-injection", JAVA, { module: /^org\.springframework\.jdbc\b/, member: /^(update|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|batchUpdate)$/ }),
   sink("command-injection", JAVA, { pattern: /^Runtime\.getRuntime\.exec$|^ProcessBuilder$/, args: null }),
   sink("path-traversal", JAVA, { pattern: /^(File|FileInputStream|FileReader|FileOutputStream|Paths\.get|Path\.of)$/, args: null }),
   sink("ssrf", JAVA, { pattern: /^URL$/, fixedOriginSafe: true }),

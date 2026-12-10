@@ -1,6 +1,6 @@
 import type { EffectFact, EntryPointFact, ProvenanceSource, Range } from "../model.ts";
 import type { CallGraph, Reached } from "./graph.ts";
-import type { IntraSlice } from "./intra.ts";
+import type { IntraSlice } from "./stmt.ts";
 import type { SourceView } from "./source.ts";
 import { displayTarget } from "./target.ts";
 

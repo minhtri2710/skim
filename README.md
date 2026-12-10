@@ -39,7 +39,7 @@ skim install        # register the MCP server with your coding agents (see below
 | Language | Depth | What you get |
 | --- | --- | --- |
 | TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact call resolution, statement slices, flow maps, cross-function taint |
-| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved); Python, Go and Java also get side effects, entry points and taint within one function (confidence 0.5) |
+| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved); Python, Go and Java also get side effects, entry points, statement slices, flow maps and taint across calls along scope or lsp edges of confidence 0.75 or more |
 | Other recognized languages (Kotlin, Swift, Scala, Lua, Dart, Elixir, Perl, SQL, CSS) | file only | language and hash |
 
 Built-in side effects and entry points: TS/JS (pg, mysql2, Prisma, TypeORM, Mongoose, knex, drizzle,
@@ -292,8 +292,10 @@ jobs:
 
 - All facts are static. Dynamic dispatch, reflection, config-driven wiring and runtime-registered
   routes are not seen, and every answer says so in its caveats.
-- Only TS/JS get type-resolved calls, statement slices, flow maps and cross-function taint. Other
-  languages resolve calls by name, and their taint stays within one function (confidence 0.5).
+- Only TS/JS get compiler-resolved calls. Python, Go and Java resolve calls through scopes and declared
+  types; their taint follows only edges of confidence 0.75 or more, and a call it cannot follow passes
+  its arguments' taint through. Rust, Ruby, PHP, C#, C/C++ and Bash get no statement slices, flow maps
+  or taint.
 - Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a
   `sanitizers` entry. Guards are recognized for allowlist checks (includes/has/test) and prefix checks
   (startsWith).

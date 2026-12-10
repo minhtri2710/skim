@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { languageOf, type Language } from "../lang/registry.ts";
+import { languageOf } from "../lang/registry.ts";
 import { loadGrammars } from "../lang/treesitter.ts";
-import { findingId, type FindingFact, type SymbolFact } from "../model.ts";
+import { findingId, type EdgeFact, type FindingFact, type SymbolFact } from "../model.ts";
+import { isStatementLanguage } from "../slice/syntax-lang.ts";
 import type { TaintHit } from "../slice/taint-model.ts";
-import { SyntaxTaintAnalyzer, type TaintSyntaxLanguage } from "../slice/taint-syntax.ts";
+import { SyntaxTaintAnalyzer, type CallSites } from "../slice/taint-syntax.ts";
 import { hasBody, TsTaintAnalyzer } from "../slice/taint-ts.ts";
 import type { SourceView } from "../slice/source.ts";
 import { displayTarget } from "../slice/target.ts";
@@ -13,9 +14,20 @@ import type { Workspace } from "../workspace/workspace.ts";
 import type { RulesConfig } from "./config.ts";
 import { compileTaint } from "./taint-catalog.ts";
 
-const SYNTAX_TAINT: ReadonlySet<Language> = new Set<TaintSyntaxLanguage>(["python", "go", "java"]);
+const SCOPE_TAINT_CAVEAT = "tree-sitter flow: variables by lexical scope, calls followed along resolved edges (scope or lsp, confidence >= 0.75); other calls pass their arguments' taint through";
 
-const SYNTAX_TAINT_CAVEAT = "intra-function syntactic flow only (no types, no calls followed); confidence 0.5";
+/** Resolved call edges by provenance file and line. */
+function callSites(store: Store): CallSites {
+  const byLine = new Map<string, EdgeFact[]>();
+  for (const e of store.listEdges("calls")) {
+    const key = `${e.provenance.file}:${e.provenance.startLine}`;
+    const list = byLine.get(key);
+    if (list) list.push(e);
+    else byLine.set(key, [e]);
+  }
+  const symbols = new Map(store.listSymbols().map((s) => [s.id, s]));
+  return { at: (file, line) => byLine.get(`${file}:${line}`) ?? [], symbol: (id) => symbols.get(id) };
+}
 
 /** Function-likes with a body that are not nested in another function: each is analyzed once with its closures. */
 function roots(sf: ts.SourceFile): (ts.SignatureDeclaration & { body: ts.Node })[] {
@@ -42,8 +54,8 @@ export function symbolAt(symbols: readonly SymbolFact[], line: number): SymbolFa
 }
 
 /**
- * Source-to-sink taint findings: TS/JS through the compiler (inter-procedural over project calls), Python, Go and
- * Java intra-function by syntax. One finding per rule, sink call and source; the evidence holds the source, the
+ * Source-to-sink taint findings: TS/JS through the compiler, Python, Go and Java through tree-sitter scopes, both
+ * inter-procedural over resolved project calls. One finding per rule, sink call and source; the evidence holds the source, the
  * assignments it went through, and the call path from the analyzed function to the sink.
  */
 export async function taintFindings(ws: Workspace, store: Store, source: SourceView, config: RulesConfig): Promise<FindingFact[]> {
@@ -51,6 +63,7 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
   const cfg = compileTaint(config);
   const hits: TaintHit[] = [];
   const files = store.listFiles();
+  let sites: CallSites | undefined;
   for (const wp of ws.projects) {
     const own = files.filter((f) => ws.projectOf(f.path)?.name === wp.name);
     const tsFiles = own.filter((f) => f.language === "typescript" || f.language === "javascript").map((f) => f.path);
@@ -61,11 +74,16 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
         for (const fn of roots(project.sourceFile(file))) analyzer.analyze(fn, file, [], []);
       }
     }
-    const syntax = own.filter((f) => SYNTAX_TAINT.has(f.language));
+    const syntax = own.filter((f) => isStatementLanguage(f.language));
     if (syntax.length > 0) {
-      const grammars = await loadGrammars(syntax.map((f) => f.language as TaintSyntaxLanguage));
-      const analyzer = new SyntaxTaintAnalyzer(cfg, grammars, hits);
-      for (const f of syntax) analyzer.analyzeFile(f.path, f.language as TaintSyntaxLanguage, readFileSync(ws.absPath(f.path), "utf8"));
+      const langs = syntax.map((f) => f.language).filter(isStatementLanguage);
+      sites ??= callSites(store);
+      const analyzer = new SyntaxTaintAnalyzer(cfg, await loadGrammars(langs), sites, (file) => readFileSync(ws.absPath(file), "utf8"), hits);
+      try {
+        for (const f of syntax) if (isStatementLanguage(f.language)) analyzer.analyzeFile(f.path, f.language);
+      } finally {
+        analyzer.dispose();
+      }
     }
   }
   const symbolsOf = new Map<string, SymbolFact[]>();
@@ -85,12 +103,12 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
       const s = symbolAt(symbols(f.file), f.fnStart);
       return { target: s ? displayTarget(s.id) : `${f.file}:${f.fnStart}`, at: `${f.file}:${f.at}` };
     });
-    const syntaxOnly = h.provenance.source === "syntax";
+    const scoped = h.provenance.source === "scope";
     byId.set(id, {
       id,
       ruleId,
       severity: rule.severity,
-      message: `${rule.title}: ${h.trace.source.text} (${h.trace.source.at}) reaches ${h.sink.text}${syntaxOnly ? ` [${SYNTAX_TAINT_CAVEAT}]` : ""}`,
+      message: `${rule.title}: ${h.trace.source.text} (${h.trace.source.at}) reaches ${h.sink.text}`,
       location,
       evidence: {
         rule: h.rule,
@@ -98,7 +116,7 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
         steps: h.trace.steps,
         sink: { text: h.sink.text, at: `${h.sink.file}:${h.sink.startLine}` },
         path,
-        provenance: { ...h.provenance, ...(syntaxOnly ? { detail: SYNTAX_TAINT_CAVEAT } : {}) },
+        provenance: { ...h.provenance, ...(scoped ? { detail: SCOPE_TAINT_CAVEAT } : {}) },
         language: languageOf(h.sink.file),
       },
     });

@@ -1,6 +1,6 @@
 import type { FindingFact } from "../model.ts";
 import { CallGraph } from "../slice/graph.ts";
-import { SourceView } from "../slice/source.ts";
+import { loadStatementGrammars, SourceView } from "../slice/source.ts";
 import type { Store } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import { allowedFindings, cycleFindings, forbiddenFindings, layerFindings, orphanFindings, reachableFindings } from "./arch.ts";
@@ -18,7 +18,7 @@ import { serviceFindings } from "./services.ts";
 export async function runChecks(ws: Workspace, store: Store, cacheRoot: string = ws.root): Promise<FindingFact[]> {
   const config = ws.config;
   const graph = new CallGraph(store);
-  const source = new SourceView(ws);
+  const source = new SourceView(ws, await loadStatementGrammars());
   const taint = await taintFindings(ws, store, source, config);
   const findings = [
     ...forbiddenFindings(store, config),

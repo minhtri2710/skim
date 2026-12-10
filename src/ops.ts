@@ -4,6 +4,7 @@ import { decideFindings } from "./decide/decide.ts";
 import { GUIDE } from "./guide.ts";
 import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
 import type { FindingFact, Provenance, SymbolFact } from "./model.ts";
+import { isTypeScriptFamily, languageOf } from "./lang/registry.ts";
 import { AST, symbolEvidence } from "./nav/context.ts";
 import { effectText } from "./nav/outline.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
@@ -15,10 +16,11 @@ import { runChecks } from "./rules/check.ts";
 import { loadTriage, saveTriage, TRIAGE_FILE, TRIAGE_STATUSES, type TriageEntry, type TriageStatus } from "./rules/triage.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
-import type { IntraSlice } from "./slice/intra.ts";
+import type { IntraSlice } from "./slice/stmt.ts";
 import { neighborhood, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
 import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
-import { SourceView, SYNTAX_ONLY_CAVEAT } from "./slice/source.ts";
+import { loadStatementGrammars, NO_STATEMENTS_CAVEAT, SourceView } from "./slice/source.ts";
+import type { Grammars } from "./lang/treesitter.ts";
 import { displayTarget, lineTarget, resolveTarget, TargetError } from "./slice/target.ts";
 import type { Store } from "./store/db.ts";
 import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
@@ -30,6 +32,7 @@ import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
 export class Session {
   private graphCache: CallGraph | undefined;
   private sourceCache: SourceView | undefined;
+  private grammars: Grammars | undefined;
   private current: Workspace;
   private refreshing: Promise<unknown> = Promise.resolve();
 
@@ -53,6 +56,7 @@ export class Session {
 
   private async refreshNow(): Promise<IndexReport> {
     this.current = loadWorkspace(this.root);
+    this.grammars ??= await loadStatementGrammars();
     const report = await indexWorkspace(this.current, this.store);
     if (report.reextracted.length > 0 || report.removed.length > 0) {
       this.graphCache = undefined;
@@ -67,7 +71,8 @@ export class Session {
   }
 
   get source(): SourceView {
-    this.sourceCache ??= new SourceView(this.workspace);
+    if (!this.grammars) throw new Error("session read before its first refresh");
+    this.sourceCache ??= new SourceView(this.workspace, this.grammars);
     return this.sourceCache;
   }
 }
@@ -139,7 +144,7 @@ export function context(session: Session, targetText: string): Packet<ContextDat
   const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
   const { graph, source, store } = session;
   const target = displayTarget(symbol.id);
-  const evidence: EvidenceSource[] = [symbolEvidence(session, symbol.file)];
+  const evidence: EvidenceSource[] = [symbolEvidence(symbol.file)];
   const callers = neighborhood(graph, symbol.id, "callers", 1);
   const callees = neighborhood(graph, symbol.id, "callees", 1);
   for (const n of [...graph.neighbors(symbol.id, "callers"), ...graph.neighbors(symbol.id, "callees")]) evidence.push(ev(n.edge.provenance));
@@ -212,7 +217,7 @@ export function context(session: Session, targetText: string): Packet<ContextDat
     title: `context of ${target}`,
     sections,
     evidence,
-    caveats: source.hasStatements(symbol.file) ? [STATIC_CAVEAT] : [STATIC_CAVEAT, SYNTAX_ONLY_CAVEAT],
+    caveats: source.hasStatements(symbol.file) ? [STATIC_CAVEAT] : [STATIC_CAVEAT, NO_STATEMENTS_CAVEAT],
     next,
     data: {
       target,
@@ -301,7 +306,7 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
   const { graph, source } = session;
   if (mode === "intra") {
     if (!lines) throw new TargetError("an intra slice needs a <relpath>:<line> target");
-    if (!source.hasStatements(symbol.file)) throw new TargetError(`no intra slice for ${symbol.file}: ${SYNTAX_ONLY_CAVEAT}`);
+    if (!source.hasStatements(symbol.file)) throw new TargetError(`no intra slice for ${symbol.file}: ${NO_STATEMENTS_CAVEAT}`);
     const slices: IntraSlice[] = [];
     for (let l = lines.start; l <= lines.end; l++) slices.push(...source.lineSlices(symbol, l));
     if (slices.length === 0) throw new TargetError(`no call starts on ${lineTarget(symbol.file, lines.start, lines.end)}`);
@@ -309,7 +314,7 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
     return {
       title: `intra slice of ${target}`,
       sections: slices.map((s) => ({ title: `${lineTarget(symbol.file, s.sink.startLine, s.sink.endLine)}: ${s.sink.text}`, lines: intraLines(s) })),
-      evidence: [AST, { source: "type", confidence: 1 }],
+      evidence: [symbolEvidence(symbol.file), { source: isTypeScriptFamily(languageOf(symbol.file)) ? "type" : "scope", confidence: 1 }],
       caveats: [STATIC_CAVEAT, "statement slice inside one function: values from callers enter through parameters, values from module scope are listed as inputs"],
       next: [{ tool: "context", args: { target: displayTarget(symbol.id) } }, { tool: "slice", args: { target: displayTarget(symbol.id), mode: "backward" } }],
       data: { target, slices },
@@ -331,7 +336,7 @@ export function slice(session: Session, targetText: string, mode: SliceMode, dep
   }
   const caveats = [STATIC_CAVEAT];
   if (mode === "forward") caveats.push("branches without side effects are pruned");
-  if (effects && result.entries.some((e) => !source.hasStatements(e.file))) caveats.push(SYNTAX_ONLY_CAVEAT);
+  if (effects && result.entries.some((e) => !source.hasStatements(e.file))) caveats.push(NO_STATEMENTS_CAVEAT);
   if (result.entries.length === 1) caveats.push(mode === "forward" ? "no side effect is reachable from this symbol" : "no project caller found");
   return {
     title: `${mode} slice from ${result.start} (${result.entries.length} symbols)`,
