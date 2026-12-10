@@ -6,6 +6,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { compare } from "../nav/compare.ts";
 import { deps } from "../nav/deps.ts";
 import { discover } from "../nav/discover.ts";
+import { DEFAULT_MAP_BUDGET, repoMap } from "../nav/map.ts";
 import { outline } from "../nav/outline.ts";
 import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
@@ -152,6 +153,20 @@ function createServer(root: string): { server: McpServer; session: Session; clos
       annotations: readOnly,
     },
     read((a: { scope: string; budget?: number | undefined }) => overview(session, a.scope)),
+  );
+  server.registerTool(
+    "skim_map",
+    {
+      title: "Repo map",
+      description:
+        "Files ranked by PageRank over the references between them (calls, type uses, reads, imports), personalized toward focus targets or else the working-tree changes, each with the signatures of its most used symbols, filled in rank order until the token budget is used. Use it to pick what to read in a large codebase.",
+      inputSchema: {
+        focus: z.string().min(1).optional().describe("comma-separated files or symbol targets to rank around"),
+        budget: z.number().int().min(50).default(DEFAULT_MAP_BUDGET).describe("token budget of the map (chars/4)"),
+      },
+      annotations: readOnly,
+    },
+    read((a: { focus?: string | undefined; budget: number }) => repoMap(session, a.focus, a.budget)),
   );
   server.registerTool(
     "skim_compare",

@@ -7,6 +7,7 @@ import { serveStdio } from "./mcp/server.ts";
 import { compare } from "./nav/compare.ts";
 import { deps } from "./nav/deps.ts";
 import { discover, type DiscoverIn } from "./nav/discover.ts";
+import { DEFAULT_MAP_BUDGET, repoMap } from "./nav/map.ts";
 import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
@@ -39,7 +40,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "refs", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "refs", "outline", "show", "discover", "deps", "overview", "map", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -66,6 +67,9 @@ Commands:
   deps <file>                                    Imports, external modules and dependents of a file (any language)
   overview [--scope path]                        Languages, directories, entry points, most-imported modules and
                                                  side effects per project
+  map [--focus target,...] [--budget n]          Files ranked by PageRank over references (toward the focus, else the
+                                                 working-tree changes) with their top symbols' signatures, filled
+                                                 in rank order up to the budget (default ${DEFAULT_MAP_BUDGET} tokens)
   compare <target-a> <target-b>                  Signature, size, callers, callees and effects side by side
   graph [--level symbol|module|project] [--format dot|mermaid|json] [--focus target] [--depth n]
                                                  Dependency graph (default: module level as a mermaid packet);
@@ -311,6 +315,9 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     case "overview":
       noArgs(args, 0);
       return emit(args, overview(session, stringFlag(args, "scope") ?? ""));
+    case "map":
+      noArgs(args, 0);
+      return emit(args, repoMap(session, stringFlag(args, "focus"), intFlag(args, "budget", DEFAULT_MAP_BUDGET)));
     case "graph": {
       noArgs(args, 0);
       const level = stringFlag(args, "level") ?? "module";

@@ -22,6 +22,7 @@ type Tool =
   | "discover"
   | "deps"
   | "overview"
+  | "map"
   | "compare"
   | "review"
   | "graph"
@@ -105,6 +106,7 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   discover: (a) => ["discover", String(a.query), a.in !== undefined && `--in=${a.in}`, a.regex === true && "--regex", a.scope !== undefined && `--scope=${a.scope}`],
   deps: (a) => ["deps", String(a.file)],
   overview: (a) => ["overview", a.scope !== undefined && `--scope=${a.scope}`],
+  map: (a) => ["map", a.focus !== undefined && `--focus=${a.focus}`, a.budget !== undefined && `--budget=${a.budget}`],
   compare: (a) => ["compare", String(a.a), String(a.b)],
   audit: (a) => ["audit", a.refresh === true && "--refresh"],
   graph: (a) => ["graph", a.level !== undefined && `--level=${a.level}`, a.focus !== undefined && `--focus=${a.focus}`],

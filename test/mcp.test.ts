@@ -58,6 +58,7 @@ describe("mcp server", () => {
       "skim_graph",
       "skim_guide",
       "skim_index",
+      "skim_map",
       "skim_outline",
       "skim_overview",
       "skim_path",

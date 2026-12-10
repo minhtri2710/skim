@@ -31,6 +31,9 @@ exclude regexes of .skim-rules.yaml.
 
 Which tool for which question (CLI command / MCP tool):
   What is this codebase?              skim overview [--scope dir]   / skim_overview
+  What should I read first?           skim map [--focus=<t>,...] [--budget=n]   / skim_map
+      files ranked by PageRank over references, toward the focus or the working-tree changes,
+      with their most used symbols' signatures, cut to the token budget (default 1024)
   Where is X defined?                 skim query symbol X           / skim_symbol_search
   Where does X occur at all?          skim discover X [--in code|comments|strings|all] [--regex] [--scope dir]
                                                                     / skim_discover
