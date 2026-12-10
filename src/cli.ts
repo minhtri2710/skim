@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { EXIT_CODES } from "./blast/blast.ts";
@@ -21,6 +22,8 @@ import { TargetError } from "./slice/target.ts";
 import { open } from "./store/db.ts";
 import { applyChanges, BACKUP_SUFFIX, describeChanges, planChanges, serverCommand } from "./install/install.ts";
 import { TARGETS, type Target } from "./install/targets.ts";
+import { reportData } from "./report/data.ts";
+import { renderReport } from "./report/render.ts";
 import { DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, startWatch } from "./watch.ts";
 
 interface GlobalOptions {
@@ -35,7 +38,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "watch", "mcp", "install", "uninstall", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -94,6 +97,9 @@ Commands:
                                                  blast + check --new-since <base>: writes SARIF of the new findings,
                                                  appends a markdown summary to $GITHUB_STEP_SUMMARY when set, exits
                                                  with the larger of the blast and check codes (3 failure)
+  report [--out skim-report.html] [--base <ref>] One self-contained HTML page (no network): workspace summary, service
+                                                 graph, module graph with a focus filter, findings by risk with filters,
+                                                 entry points with their effects, and the blast radius against --base
   watch [--interval ms]                          Keep the index current: polls file sizes and mtimes every interval
                                                  (default ${DEFAULT_INTERVAL_MS}, min ${MIN_INTERVAL_MS}) and reindexes incrementally; logs to stderr
   mcp [--watch] [--interval ms]                  Run the stdio MCP server; --watch also keeps the index current
@@ -159,7 +165,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by", "interval", "target"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by", "interval", "target", "out"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -353,6 +359,15 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
       const mode: ReviewMode = args.flags.has("staged") ? "staged" : args.flags.has("all") ? "branch" : "worktree";
       const format = formatFlag(args, ["text", "json", "markdown"]);
       return review(session, mode).then((p) => emit(args, p, changeExitCode(p.data.classification, p.data.findings.introduced), format));
+    }
+    case "report": {
+      noArgs(args, 0);
+      const out = resolve(process.cwd(), stringFlag(args, "out") ?? "skim-report.html");
+      return reportData(session, stringFlag(args, "base")).then((d) => {
+        writeFileSync(out, renderReport(d));
+        process.stdout.write(`wrote ${out}\n`);
+        return 0;
+      });
     }
     case "ci": {
       noArgs(args, 0);

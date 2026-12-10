@@ -102,6 +102,8 @@ Reading the output:
 Setup (CLI only):
   Register skim with your agent       skim install [--target claude-code,cursor,gemini,codex,copilot,devin,opencode]
                                       [--global] [--dry-run]; skim uninstall removes exactly that
+  Share a browsable overview          skim report [--out skim-report.html] [--base <ref>]: one offline HTML
+                                      page with services, module graph, findings, entry points and blast
   Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (polls sizes and mtimes)
 
 The index updates itself incrementally before every read, so answers always match the files on disk.
