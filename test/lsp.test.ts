@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { LSP_CONFIDENCE } from "../src/lsp/backend.ts";
+import { Session } from "../src/ops.ts";
+import { refs } from "../src/refs/refs.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { indexAt } from "./helpers.ts";
 
@@ -74,5 +76,28 @@ describe("opt-in LSP backend", () => {
     const pid = Number(requests().find((l) => l.startsWith("pid "))!.slice(4));
     expect(() => process.kill(pid, 0)).toThrow();
     expect(store.edgesFrom(UNTYPED).map((e) => [e.toId, e.provenance.source])).toEqual([["unresolved:close", "scope"]]);
+  });
+  test("refs adds the language server's references and marks the ones it confirms", async () => {
+    const { root, requests } = setup();
+    // Email.close is declared at notify.py line 12 ("close" at 0-based 11:8). The server confirms the typed call on
+    // line 11 and adds the untyped x.close() on line 24; the index alone has line 17 (a typed parameter)
+    writeFileSync(
+      join(root, "fake.json"),
+      JSON.stringify({
+        root,
+        log: join(root, "requests.log"),
+        answers: ANSWERS,
+        references: { "notify.py:11:8": [{ file: "py/svc/service.py", line: 10, character: 14 }, { file: "py/svc/service.py", line: 23, character: 6 }] },
+      }),
+    );
+    const session = new Session(root, openDatabase(":memory:"));
+    await session.refresh();
+    const p = await refs(session, "py/svc/notify.py:Email.close", "all");
+    expect(p.data.refs.map((h) => [h.line, h.kind, h.source, h.confidence])).toEqual([
+      [11, "call", "lsp", LSP_CONFIDENCE],
+      [17, "call", "scope", 0.85],
+      [24, "call", "lsp", LSP_CONFIDENCE],
+    ]);
+    expect(requests()).toContain("textDocument/references");
   });
 });

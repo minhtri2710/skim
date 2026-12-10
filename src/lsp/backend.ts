@@ -255,6 +255,56 @@ function addEdges(site: LspSite, answer: CachedAnswer, project: LspProject, resu
   }
 }
 
+/** What a references query needs from the workspace. */
+export interface LspFiles {
+  /** Absolute root of the workspace project owning the file (the server's workspace folder). */
+  root: string;
+  absPath(file: string): string;
+  fromAbsolute(path: string): string | null;
+}
+
+export interface LspReferences {
+  /** Logical path and 0-based position of each reference the server reported inside the workspace. */
+  locations: { file: string; line: number; character: number }[];
+  caveats: string[];
+}
+
+/**
+ * textDocument/references at a symbol's name (opt-in, at query time, not cached: the answer depends on every
+ * file of the project). A missing, failing or slow server is a caveat and yields no locations.
+ */
+export async function lspReferences(config: LspConfig, lang: string, files: LspFiles, file: string, line: number, character: number): Promise<LspReferences> {
+  if (!config.enabled || !(lang in LSP_LANGUAGES)) return { locations: [], caveats: [] };
+  const language = lang as LspLanguage;
+  const command = config.servers[language]?.command ?? DEFAULT_SERVERS[language];
+  if (serverIdentity(command) === null) return { locations: [], caveats: [`lsp: ${language} server '${command[0]}' is not on PATH; references come from the index only`] };
+  const client = new LspClient(command, files.root, config.timeoutMs);
+  try {
+    await client.initialize(pathToFileURL(files.root).href);
+    const uri = pathToFileURL(files.absPath(file)).href;
+    client.didOpen(uri, LSP_LANGUAGES[language], readFileSync(files.absPath(file), "utf8"));
+    const locs = await client.references(uri, { line, character });
+    const out: LspReferences["locations"] = [];
+    for (const l of locs) {
+      if (!l.uri.startsWith("file:")) continue;
+      let abs = fileURLToPath(l.uri);
+      let logical = files.fromAbsolute(abs);
+      if (logical === null && existsSync(abs)) {
+        abs = realpathSync(abs);
+        logical = files.fromAbsolute(abs);
+      }
+      if (logical !== null) out.push({ file: logical, line: l.range.start.line, character: l.range.start.character });
+    }
+    return { locations: out, caveats: [] };
+  } catch (err) {
+    const why = describe(err, config.timeoutMs);
+    client.kill(new Error(why));
+    return { locations: [], caveats: [`lsp: ${language} server '${command[0]}' failed (${why}); references come from the index only`] };
+  } finally {
+    await client.close();
+  }
+}
+
 function readCache(path: string): CacheFile {
   if (!existsSync(path)) return { files: {} };
   try {

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { CallExtractor } from "../extract/calls.ts";
+import { RefExtractor } from "../extract/refs.ts";
 import { extractEffects } from "../extract/effects.ts";
 import { extractEntryPoints } from "../extract/entrypoints.ts";
 import { ModuleResolver } from "../extract/modules.ts";
@@ -11,7 +12,7 @@ import { isSyntaxLanguage, isTypeScriptFamily, languageOf, type Language, type S
 import { SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
 import { compileCatalog, type Catalog } from "../lang/catalog.ts";
 import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
-import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type SymbolFact } from "../model.ts";
+import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type RefFact, type SymbolFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
 import { SCHEMA_VERSION } from "../store/schema.ts";
 import { discoverFiles, type Workspace, type WorkspaceProject } from "../workspace/workspace.ts";
@@ -20,7 +21,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 2;
+const EXTRACTOR_VERSION = 3;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 
 export interface IndexReport {
@@ -48,6 +49,7 @@ export interface IndexReport {
 interface FileFacts {
   symbols: readonly SymbolFact[];
   edges: readonly EdgeFact[];
+  refs: readonly RefFact[];
   effects: readonly EffectFact[];
   entryPoints: readonly EntryPointFact[];
   lspSites?: readonly LspSite[];
@@ -164,6 +166,7 @@ function sameProjects(ws: Workspace, store: Store): boolean {
 function extract(p: ProjectPlan): Map<string, FileFacts> {
   const symbols = new SymbolTable(p.project);
   const calls = new CallExtractor(p.project, symbols);
+  const refs = new RefExtractor(p.project, symbols);
   const out = new Map<string, FileFacts>();
   for (const file of p.changed) {
     const lang = p.languages.get(file)!;
@@ -173,7 +176,7 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
       continue;
     }
     if (!isTypeScriptFamily(lang)) {
-      out.set(file, { symbols: [], edges: [], effects: [], entryPoints: [] });
+      out.set(file, { symbols: [], edges: [], refs: [], effects: [], entryPoints: [] });
       continue;
     }
     const fileCalls = calls.forFile(file);
@@ -181,6 +184,7 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
     out.set(file, {
       symbols: symbols.forFile(file).symbols,
       edges: [...p.resolver.forFile(file).edges, ...fileCalls.edges, ...entry.edges],
+      refs: refs.forFile(file),
       effects: extractEffects(p.project, file, fileCalls, calls, p.catalog),
       entryPoints: entry.entryPoints,
     });
@@ -225,6 +229,7 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
       for (const file of pp.changed) {
         const ff = f.get(file)!;
         for (const e of ff.edges) store.upsertEdge(e);
+        for (const r of ff.refs) store.upsertRef(r);
         for (const e of ff.effects) store.upsertEffect(e);
         for (const e of ff.entryPoints) store.upsertEntryPoint(e);
       }

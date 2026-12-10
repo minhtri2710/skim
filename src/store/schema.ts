@@ -57,6 +57,19 @@ CREATE INDEX edges_from ON edges(from_id);
 CREATE INDEX edges_to ON edges(to_id);
 CREATE INDEX edges_prov_file ON edges(prov_file);
 
+-- Occurrences of project symbols; from_id is the enclosing symbol, in the occurrence's file.
+CREATE TABLE refs (
+  from_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('call','read','write','type','import')),
+  start_line INTEGER NOT NULL,
+  start_col INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  end_col INTEGER NOT NULL,${PROVENANCE},
+  PRIMARY KEY (prov_file, start_line, start_col, to_id)
+) STRICT;
+CREATE INDEX refs_to ON refs(to_id);
+
 CREATE TABLE effects (
   symbol_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
@@ -120,5 +133,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 /** Table names in dump order. */
-export const TABLES = ["meta", "projects", "files", "symbols", "edges", "effects", "entry_points", "services", "routes", "findings", "verdicts"] as const;
+export const TABLES = ["meta", "projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];

@@ -118,12 +118,17 @@ class BlastAnalyzer {
     this.head = side(headStore);
   }
 
+  /** Symbols in other files that call, read, name as a type or import or re-export the symbol. */
   private externalDependents(s: Side, sym: SymbolFact): string[] {
-    return s.graph
-      .neighbors(sym.id, "dependents")
-      .map((n) => s.graph.symbol(n.id)!)
-      .filter((d) => d.file !== sym.file)
-      .map((d) => displayTarget(d.id));
+    const ids = new Set(s.graph.neighbors(sym.id, "dependents").map((n) => n.id));
+    for (const r of s.store.refsTo(sym.id)) ids.add(r.fromId);
+    const users = [...ids].map((id) => s.graph.symbol(id)).filter((d): d is SymbolFact => d !== undefined && d.file !== sym.file);
+    // an import or re-export stands for its file only when nothing else in that file uses the symbol
+    const files = new Set(users.filter((d) => d.kind !== "module").map((d) => d.file));
+    return users
+      .filter((d) => d.kind !== "module" || !files.has(d.file))
+      .map((d) => displayTarget(d.id))
+      .sort();
   }
 
   private reachingEntryPoints(s: Side, id: string): SymbolChange["entryPoints"] {

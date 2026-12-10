@@ -10,6 +10,7 @@ type Tool =
   | "symbol_search"
   | "outline"
   | "context"
+  | "refs"
   | "callers"
   | "callees"
   | "path"
@@ -92,6 +93,7 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   symbol_search: (a) => ["query", "symbol", String(a.query)],
   outline: (a) => ["outline", String(a.file)],
   context: (a) => ["context", String(a.target)],
+  refs: (a) => ["refs", String(a.target), a.kind !== undefined && `--kind=${a.kind}`],
   callers: (a) => ["query", "callers", String(a.target), a.depth !== undefined && `--depth=${a.depth}`],
   callees: (a) => ["query", "callees", String(a.target), a.depth !== undefined && `--depth=${a.depth}`],
   path: (a) => ["query", "path", String(a.from), String(a.to)],

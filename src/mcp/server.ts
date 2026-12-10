@@ -9,6 +9,7 @@ import { discover } from "../nav/discover.ts";
 import { outline } from "../nav/outline.ts";
 import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
+import { REF_FILTERS, refs } from "../refs/refs.ts";
 import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
 import { review } from "../review/review.ts";
 import { GRAPH_LEVELS, graphPacket } from "../graph/graph.ts";
@@ -166,6 +167,16 @@ function createServer(root: string): { server: McpServer; session: Session; clos
       annotations: readOnly,
     },
     read((a: { target: string; budget?: number | undefined }) => context(session, a.target)),
+  );
+  server.registerTool(
+    "skim_refs",
+    {
+      title: "References",
+      description: "Every reference to a symbol grouped by file with line snippets: calls (also through the interface or base members it implements), reads, writes, type names and import/export clauses. kind filters one of them.",
+      inputSchema: { target: TARGET, kind: z.enum(REF_FILTERS).default("all"), budget: BUDGET },
+      annotations: readOnly,
+    },
+    read((a: { target: string; kind: (typeof REF_FILTERS)[number]; budget?: number | undefined }) => refs(session, a.target, a.kind)),
   );
   for (const direction of ["callers", "callees"] as const) {
     server.registerTool(

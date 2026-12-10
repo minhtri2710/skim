@@ -34,7 +34,7 @@ function scopeOf(sf: ts.SourceFile, symbol: SymbolFact): ts.Node {
     if ((ts.isVariableDeclaration(n) || ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && n.initializer) {
       return isFunctionLike(n.initializer) ? n.initializer : n;
     }
-    if (ts.isClassLike(n)) return n;
+    if (ts.isClassLike(n) || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isEnumDeclaration(n)) return n;
   }
   throw new Error(`no declaration for ${symbol.id} at ${symbol.file}:${symbol.range.startLine}:${symbol.range.startCol}; re-run skim index`);
 }

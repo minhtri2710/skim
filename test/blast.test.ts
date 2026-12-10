@@ -116,6 +116,16 @@ describe("blast", () => {
     expect(save.externalDependents).toEqual(["src/routes/orders.ts:callback@9"]);
   });
 
+  test("changing an interface used only as a type in another file is BREAKING", () => {
+    edit("src/domain/pricing.ts", "  quantity: number;", "  quantity: number;\n  discount: number;");
+    const r = blast("--base", "HEAD");
+    reset();
+    expect(r.code).toBe(2);
+    const item = r.report.symbols.find((s: { target: string }) => s.target === "src/domain/pricing.ts:LineItem");
+    expect(item.classification).toBe("BREAKING");
+    expect(item.externalDependents).toEqual(["src/routes/orders.ts:callback@9"]);
+  });
+
   test("removing a webhook route is BREAKING; committed heads are compared commit to commit", () => {
     edit("src/routes/webhooks.ts", 'webhooksRouter.post("/webhooks/stripe/refunds", handleRefund);', "");
     sh(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "drop refunds"]);

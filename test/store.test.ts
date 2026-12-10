@@ -93,6 +93,11 @@ describe("store", () => {
       raw.close();
       expect(() => openDatabase(path)).toThrow(SchemaMismatchError);
       expect(() => openDatabase(path)).toThrow(/delete the \.skim directory/);
+      const older = new Database(path);
+      older.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      older.run("DROP TABLE refs");
+      older.close();
+      expect(() => openDatabase(path)).toThrow(/lacks table\(s\) refs/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

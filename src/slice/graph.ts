@@ -96,6 +96,11 @@ export class CallGraph {
     return [...seen].sort();
   }
 
+  /** Members a symbol implements or overrides, transitively, sorted. */
+  basesOf(id: string): string[] {
+    return this.closure(id, this.overridesOf);
+  }
+
   /** Project symbols one step away, sorted by id; dispatch targets follow overrides edges transitively. */
   neighbors(id: string, direction: Direction): Neighbor[] {
     const found = new Map<string, Neighbor>();

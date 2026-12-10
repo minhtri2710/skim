@@ -136,7 +136,9 @@ class FileSymbolCollector {
   private signature(kind: SymbolKind, node: ts.Node, nameNode: ts.Node | undefined): string {
     const c = this.checker;
     let text: string;
-    if (kind === "class") {
+    if (kind === "interface" || kind === "type" || kind === "enum") {
+      text = declarationText(this.sf, node);
+    } else if (kind === "class") {
       const sym = nameNode ? c.getSymbolAtLocation(nameNode) : undefined;
       const type = sym ? c.getTypeOfSymbolAtLocation(sym, node) : c.getTypeAtLocation(node);
       text = type
@@ -243,6 +245,11 @@ class FileSymbolCollector {
       if (name === undefined) return this.visitChildren(node, prefix);
       return this.visitClass(node, name, prefix, node, isDefault || this.isExported(node.name));
     }
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
+      const kind = ts.isInterfaceDeclaration(node) ? "interface" : ts.isTypeAliasDeclaration(node) ? "type" : "enum";
+      this.add(prefix, node.name.text, kind, node, node.name, hasModifier(node, ts.SyntaxKind.DefaultKeyword) || this.isExported(node.name));
+      return;
+    }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const name = node.name.text;
       const init = node.initializer;
@@ -297,6 +304,26 @@ function tokenText(sf: ts.SourceFile, start: number, end: number, nested: readon
     out.push(scanner.getTokenText());
   }
   return out.join(" ");
+}
+
+const SIGNATURE_LIMIT = 300;
+const MODIFIER_TOKENS = new Set(["export", "default", "declare"]);
+
+/**
+ * The contract of an interface, type alias or enum: its tokens without comments and export modifiers. Past the
+ * limit the text is cut and a hash of the whole stands for the rest, so any change still changes the signature.
+ */
+function declarationText(sf: ts.SourceFile, node: ts.Node): string {
+  const start = node.getStart(sf);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, sf.languageVariant, sf.text, undefined, start, node.end - start);
+  const out: string[] = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    const t = scanner.getTokenText();
+    if (out.length === 0 && MODIFIER_TOKENS.has(t)) continue;
+    out.push(t);
+  }
+  const text = out.join(" ");
+  return text.length <= SIGNATURE_LIMIT ? text : `${text.slice(0, SIGNATURE_LIMIT)} ... #${sha256(text).slice(0, 12)}`;
 }
 
 /** Fills bodyHash: each symbol hashes its own tokens with its direct children replaced by placeholders. */

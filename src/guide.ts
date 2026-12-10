@@ -48,6 +48,9 @@ Which tool for which question (CLI command / MCP tool):
   What does this code do and touch?   skim context <target>          / skim_context
       source, flow map (decisions, loops, actions, exits with reads/writes/calls),
       direct callers and callees, own and transitive side effects
+  Where is this used at all?          skim refs <t> [--kind=type]    / skim_refs
+      calls (also through implemented interface members), reads, writes, type names and
+      import/export clauses, grouped by file; with lsp.enabled the language server's references
   Who calls this (transitively)?      skim query callers <t> --depth=3 / skim_callers
   What does this call?                skim query callees <t>         / skim_callees
   How does A reach B?                 skim query path <a> <b>        / skim_path

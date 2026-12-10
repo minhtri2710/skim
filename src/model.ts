@@ -45,11 +45,16 @@ export interface FileFact {
 /** A module is represented as the symbol "<relpath>#<module>" of kind "module". */
 export const MODULE_NAME = "<module>";
 
+/** interface, type and enum: TS declarations; field: a Java or Go field. */
 export type SymbolKind =
   | "module"
   | "function"
   | "method"
   | "class"
+  | "interface"
+  | "type"
+  | "enum"
+  | "field"
   | "variable"
   | "arrow"
   | "route-handler"
@@ -122,6 +127,22 @@ export interface EdgeFact {
   /** A project symbol id, or "ext:<package>#<name>". Not a foreign key. */
   toId: string;
   kind: EdgeKind;
+  provenance: Provenance;
+}
+
+export const REF_KINDS = ["call", "read", "write", "type", "import"] as const;
+/** How a reference uses its target: called, read, assigned, named as a type, or named in an import or export clause. */
+export type RefKind = (typeof REF_KINDS)[number];
+
+/** One occurrence of a project symbol's name in code; provenance.file is the file the occurrence is in. */
+export interface RefFact {
+  /** The innermost symbol containing the occurrence (the module for top-level code). */
+  fromId: string;
+  /** A project symbol id. */
+  toId: string;
+  kind: RefKind;
+  /** The name's exact range in provenance.file. */
+  range: Range;
   provenance: Provenance;
 }
 

@@ -13,6 +13,8 @@ import type {
   ProjectFact,
   Provenance,
   ProvenanceSource,
+  RefFact,
+  RefKind,
   RouteFact,
   ServiceFact,
   Severity,
@@ -97,6 +99,16 @@ interface EdgeRow extends ProvenanceRow {
   kind: string;
 }
 
+interface RefRow extends ProvenanceRow {
+  from_id: string;
+  to_id: string;
+  kind: string;
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+}
+
 interface EffectRow extends ProvenanceRow {
   symbol_id: string;
   kind: string;
@@ -161,6 +173,16 @@ function toEdge(r: EdgeRow): EdgeFact {
   return { fromId: r.from_id, toId: r.to_id, kind: r.kind as EdgeKind, provenance: toProvenance(r) };
 }
 
+function toRef(r: RefRow): RefFact {
+  return {
+    fromId: r.from_id,
+    toId: r.to_id,
+    kind: r.kind as RefKind,
+    range: { startLine: r.start_line, startCol: r.start_col, endLine: r.end_line, endCol: r.end_col },
+    provenance: toProvenance(r),
+  };
+}
+
 function toEffect(r: EffectRow): EffectFact {
   return {
     symbolId: r.symbol_id,
@@ -218,6 +240,7 @@ function toVerdict(r: VerdictRow): VerdictFact {
 
 const SYMBOL_ORDER = "ORDER BY file, start_line, start_col, id";
 const EDGE_ORDER = "ORDER BY from_id, to_id, kind, prov_start_line";
+const REF_ORDER = "ORDER BY prov_file, start_line, start_col, to_id";
 const EFFECT_ORDER = "ORDER BY symbol_id, start_line, start_col, kind, target, operation";
 const ENTRY_ORDER = "ORDER BY symbol_id, kind, detail";
 const ROUTE_ORDER = "ORDER BY service, method, path, prov_file, prov_start_line";
@@ -229,6 +252,7 @@ const DUMP_ORDER: Record<TableName, string> = {
   files: "ORDER BY path",
   symbols: "ORDER BY id",
   edges: EDGE_ORDER,
+  refs: REF_ORDER,
   effects: EFFECT_ORDER,
   entry_points: ENTRY_ORDER,
   services: "ORDER BY name",
@@ -335,6 +359,35 @@ export class Store {
       .run({ from_id: e.fromId, to_id: e.toId, kind: e.kind, ...provenanceParams(e.provenance) });
   }
 
+  upsertRef(r: RefFact): void {
+    this.db
+      .query(
+        `INSERT INTO refs (from_id, to_id, kind, start_line, start_col, end_line, end_col, ${PROV_COLS})
+         VALUES ($from_id, $to_id, $kind, $start_line, $start_col, $end_line, $end_col, ${PROV_VALS})
+         ON CONFLICT (prov_file, start_line, start_col, to_id) DO UPDATE SET from_id = excluded.from_id, kind = excluded.kind,
+           end_line = excluded.end_line, end_col = excluded.end_col, ${PROV_SET}`,
+      )
+      .run({
+        from_id: r.fromId,
+        to_id: r.toId,
+        kind: r.kind,
+        start_line: r.range.startLine,
+        start_col: r.range.startCol,
+        end_line: r.range.endLine,
+        end_col: r.range.endCol,
+        ...provenanceParams(r.provenance),
+      });
+  }
+
+  /** Every occurrence of a symbol, by file and position. */
+  refsTo(toId: string): RefFact[] {
+    return this.db.query<RefRow, { id: string }>(`SELECT * FROM refs WHERE to_id = $id ${REF_ORDER}`).all({ id: toId }).map(toRef);
+  }
+
+  listRefs(): RefFact[] {
+    return this.db.query<RefRow, []>(`SELECT * FROM refs ${REF_ORDER}`).all().map(toRef);
+  }
+
   upsertEffect(e: EffectFact): void {
     this.db
       .query(
@@ -419,6 +472,7 @@ export class Store {
   deleteFactsForFile(path: string): void {
     this.db.query("DELETE FROM entry_points WHERE prov_file = $path").run({ path });
     this.db.query("DELETE FROM edges WHERE prov_file = $path").run({ path });
+    this.db.query("DELETE FROM refs WHERE prov_file = $path").run({ path });
     this.db.query("DELETE FROM files WHERE path = $path").run({ path });
   }
 
@@ -545,15 +599,16 @@ export class Store {
 
 function initSchema(db: Database): void {
   const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
-  if (version === SCHEMA_VERSION) return;
+  const present = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+  if (version === SCHEMA_VERSION && TABLES.every((t) => present.has(t))) return;
   const tables = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get()?.n ?? 0;
   if (version === 0 && tables === 0) {
     db.transaction(() => db.run(DDL))();
     return;
   }
-  throw new SchemaMismatchError(
-    `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}; delete the ${SKIM_DIR} directory and re-run skim index`,
-  );
+  const missing = TABLES.filter((t) => !present.has(t));
+  const why = version !== SCHEMA_VERSION ? `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}` : `index lacks table(s) ${missing.join(", ")} of this skim build`;
+  throw new SchemaMismatchError(`${why}; delete the ${SKIM_DIR} directory and re-run skim index`);
 }
 
 /** Opens a database file (or ":memory:") and creates schema v1 when it is empty. */

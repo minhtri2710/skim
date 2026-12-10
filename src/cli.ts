@@ -10,6 +10,7 @@ import { discover, type DiscoverIn } from "./nav/discover.ts";
 import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
+import { REF_FILTERS, refs, type RefFilter } from "./refs/refs.ts";
 import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, openErrors, Session, slice, symbolSearch, triage, type SliceMode } from "./ops.ts";
 import { GRAPH_LEVELS, graphPacket, renderGraph, type GraphLevel } from "./graph/graph.ts";
 import { renderMarkdown } from "./output/markdown.ts";
@@ -38,7 +39,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "refs", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -53,6 +54,9 @@ Commands:
                                                  backward: callers up to entry points
                                                  intra: statement slice of the calls on a <relpath>:<line> target
   context <target>                               Source, callers, callees, effects and flow map of a target
+  refs <target> [--kind call|read|write|type|import|all]
+                                                 Every reference to a symbol, grouped by file: calls (also through the
+                                                 interface members it implements), reads, writes, type names, imports
   outline <file>                                 Symbols of code; headings of markdown; keys of yaml/json (depth 2);
                                                  the first lines of other text
   show <target>[,<target>...]                    Numbered lines of files, ranges (f:3-9,20-25), symbols (f:name),
@@ -166,7 +170,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by", "interval", "target", "out"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus", "owner", "min-risk", "note", "by", "interval", "target", "out", "kind"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -328,6 +332,11 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     }
     case "context":
       return emit(args, context(session, one(args, "target")));
+    case "refs": {
+      const kind = stringFlag(args, "kind") ?? "all";
+      if (!(REF_FILTERS as readonly string[]).includes(kind)) throw new UsageError(`--kind must be one of ${REF_FILTERS.join(", ")}`);
+      return refs(session, one(args, "target"), kind as RefFilter).then((p) => emit(args, p));
+    }
     case "slice": {
       const target = one(args, "target");
       const modes = (["forward", "backward", "intra"] as const).filter((m) => args.flags.has(m));

@@ -578,7 +578,7 @@ class Builder {
       const stmts = !body ? [] : this.isBlock(body) ? this.block(body) : [this.simple("return", body)];
       return { text: this.text, entry: { start: n.startIndex, end: this.before(body, n.endIndex) }, params, body: stmts };
     }
-    if (v.classes.has(n.type)) return { text: this.text, entry: null, params: [], body: [this.stmt("action", n, n.endIndex, [n], [])] };
+    if (v.classes.has(n.type) || n.type === "field_declaration") return { text: this.text, entry: null, params: [], body: [this.stmt("action", n, n.endIndex, [n], [])] };
     return { text: this.text, entry: null, params: [], body: named(n).flatMap((c) => this.statement(c)) };
   }
 }
@@ -593,7 +593,7 @@ export function definitionNode(lang: StatementLanguage, root: Node, symbol: Symb
       if (node) break;
       continue;
     }
-    if (v.functions.has(n.type) || v.lambdas.has(n.type) || v.classes.has(n.type)) node = n;
+    if (v.functions.has(n.type) || v.lambdas.has(n.type) || v.classes.has(n.type) || (symbol.kind === "field" && n.type === "field_declaration")) node = n;
   }
   if (!node) throw new Error(`no declaration for ${symbol.id} at ${symbol.file}:${symbol.range.startLine}:${symbol.range.startCol}; re-run skim index`);
   return node;

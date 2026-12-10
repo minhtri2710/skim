@@ -10,6 +10,8 @@ import {
   type EffectFact,
   type EntryPointFact,
   type Range,
+  type RefFact,
+  type RefKind,
   type SymbolFact,
   type SymbolKind,
 } from "../model.ts";
@@ -17,6 +19,7 @@ import { sortBy } from "../sort.ts";
 import { argsOf, decoratorOf, type Arg } from "./args.ts";
 import { matchEffect, matchEntries, type Catalog, type EntryMatch, type EntryView } from "./catalog.ts";
 import { languageOf, type SyntaxLanguage } from "./registry.ts";
+import { collectOccurrences, fieldDecls, type Occurrence } from "./occurrences.ts";
 import { analyzeScopes, exprOf, IMPLICIT_THIS, type DefScope, type Expr, type FileScopes, type Local, type TypeRef } from "./scope.ts";
 import { SPECS, type LanguageSpec } from "./specs.ts";
 import type { Grammars } from "./treesitter.ts";
@@ -95,6 +98,18 @@ interface Call {
   args: Arg[];
 }
 
+/** A Java or Go field, recorded as a symbol of kind "field". */
+interface FieldDef {
+  qualified: string;
+  name: string;
+  /** Qualified name of the declaring class or struct. */
+  owner: string;
+  range: Range;
+  exported: boolean;
+  signature: string;
+  bodyHash: string;
+}
+
 /** Everything one parse of a file yields; the tree itself is freed right after. */
 interface ParsedFile {
   file: string;
@@ -102,6 +117,8 @@ interface ParsedFile {
   lines: number;
   lastCol: number;
   defs: Def[];
+  fields: FieldDef[];
+  occurrences: Occurrence[];
   imports: Import[];
   calls: Call[];
   scopes: FileScopes;
@@ -158,6 +175,7 @@ interface SyntaxFacts {
   edges: EdgeFact[];
   effects: EffectFact[];
   entryPoints: EntryPointFact[];
+  refs: RefFact[];
   /** Call sites left unresolved or below the typed confidence, for the opt-in LSP backend. */
   lspSites: LspSite[];
 }
@@ -263,6 +281,7 @@ export class SyntaxProject {
         bodyHash: "",
       },
       ...p.defs.map((d) => ({ id: symbolId(file, d.qualified), kind: d.kind, name: d.name, file, range: d.range, exported: d.exported, signature: d.signature, bodyHash: d.bodyHash })),
+      ...p.fields.map((f) => ({ id: symbolId(file, f.qualified), kind: "field" as const, name: f.name, file, range: f.range, exported: f.exported, signature: f.signature, bodyHash: f.bodyHash })),
     ];
     const edges = new Map<string, EdgeFact>();
     const add = (fromId: string, toId: string, kind: EdgeKind, line: number, confidence: number, detail: string, source: "syntax" | "scope" = "syntax") => {
@@ -300,6 +319,7 @@ export class SyntaxProject {
     return {
       symbols: sortBy(symbols, (s) => [s.range.startLine, s.range.startCol, s.id]),
       edges: sortBy([...edges.values()], (e) => [e.fromId, e.toId, e.kind, e.provenance.startLine]),
+      refs: this.refs(p, resolutions),
       effects,
       entryPoints,
       lspSites,
@@ -400,6 +420,7 @@ export class SyntaxProject {
     try {
       const root = tree.rootNode;
       const { defs, nodes } = this.definitions(lang, spec, root);
+      const fields = this.fieldDefs(lang, spec, root, defs);
       const scopes = analyzeScopes(lang, root, defs, nodes, spec.selfNames);
       const localsByName = new Map<string, Local[]>();
       for (const l of scopes.locals) {
@@ -417,6 +438,8 @@ export class SyntaxProject {
         lines: lines.length,
         lastCol: (lines[lines.length - 1] ?? "").length + 1,
         defs,
+        fields,
+        occurrences: collectOccurrences(lang, root, spec.selfNames),
         imports,
         calls: this.calls(lang, spec, root, defs),
         scopes,
@@ -521,6 +544,31 @@ export class SyntaxProject {
       d.bodyHash = sha256(tokens.join(" "));
     }
     return { defs: out, nodes };
+  }
+
+  /** Java and Go fields, qualified by their class or struct. */
+  private fieldDefs(lang: SyntaxLanguage, spec: LanguageSpec, root: Node, defs: readonly Def[]): FieldDef[] {
+    const used = new Set(defs.map((d) => d.qualified));
+    const out: FieldDef[] = [];
+    for (const { name, decl } of fieldDecls(lang, root)) {
+      let owner: Def | null = null;
+      for (const d of defs) if (d.kind === "class" && d.start <= decl.startIndex && decl.endIndex <= d.end && (!owner || d.end - d.start <= owner.end - owner.start)) owner = d;
+      if (!owner) continue;
+      let qualified = `${owner.qualified}.${name.text}`;
+      if (used.has(qualified)) qualified = `${qualified}@${decl.startPosition.row + 1}`;
+      used.add(qualified);
+      const text = collapse(decl.text);
+      out.push({
+        qualified,
+        name: name.text,
+        owner: owner.qualified,
+        range: rangeOf(decl),
+        exported: spec.exported(decl, name.text),
+        signature: text.replace(/;$/, "").slice(0, 200),
+        bodyHash: sha256(text),
+      });
+    }
+    return out;
   }
 
   /** Python decorators (on the enclosing decorated_definition) and Java annotations (in the modifiers). */
@@ -904,6 +952,111 @@ export class SyntaxProject {
     const external = files.length === 0 ? path : null;
     const bindings: [string, Binding][] = alias ? [[alias[1]!, { kind: "module", files, ext: external }]] : [];
     return { line, specifier: path, files, ext: external, bindings, star: !alias };
+  }
+
+  // ------------------------------------------------------------------ references
+
+  /** A Java or Go field named name of a class or its ancestors, with the level it was found at. */
+  private fieldIn(ref: ClassRef, name: string): { id: string; level: number } | null {
+    for (const c of this.lineage(ref, 0)) {
+      if (!this.exists(c.ref.file)) continue;
+      const f = this.file(c.ref.file).fields.find((x) => x.owner === c.ref.def.qualified && x.name === name);
+      if (f) return { id: symbolId(c.ref.file, f.qualified), level: c.level };
+    }
+    return null;
+  }
+
+  /** The one project definition named name in files, or null when none or several match. */
+  private single(p: ParsedFile, files: readonly string[], name: string): string | null {
+    const hits = this.topLevel(p, files, name, -1);
+    return hits.length === 1 ? symbolId(hits[0]!.file, hits[0]!.def.qualified) : null;
+  }
+
+  /** What a bare name refers to: a field through implicit this, an imported or same-file or same-package definition. */
+  private nameTarget(p: ParsedFile, name: string, pos: number): { id: string; confidence: number } | null {
+    if (this.localAt(p, name, pos)) return null;
+    if (IMPLICIT_THIS.has(p.lang)) {
+      const encl = this.enclosing(p, pos);
+      const owner = encl && (encl.kind === "method" || encl.kind === "class") ? this.ownerAt(p, pos) : null;
+      const f = owner ? this.fieldIn(owner, name) : null;
+      if (f) return { id: f.id, confidence: f.level === 0 ? TYPED_CONFIDENCE : HIERARCHY_CONFIDENCE };
+    }
+    const binding = p.bindings.get(name);
+    if (binding?.kind === "name") {
+      const id = this.single(p, binding.files, binding.name);
+      return id ? { id, confidence: TYPED_CONFIDENCE } : null;
+    }
+    if (binding) return null;
+    const id = this.single(p, [p.file], name) ?? this.single(p, this.packageSiblings(p), name);
+    return id ? { id, confidence: TYPED_CONFIDENCE } : null;
+  }
+
+  /** What obj.name refers to: a field or method of obj's class, or a definition of obj's module. */
+  private memberTarget(p: ParsedFile, recv: Expr, name: string): { id: string; confidence: number } | null {
+    const v = this.typeOf(p, recv, 0);
+    if (v?.k === "module") {
+      const id = this.single(p, v.files, name);
+      return id ? { id, confidence: TYPED_CONFIDENCE } : null;
+    }
+    if (v?.k !== "class") return null;
+    const f = this.fieldIn(v.ref, name);
+    if (f) return { id: f.id, confidence: Math.min(v.conf, f.level === 0 ? TYPED_CONFIDENCE : HIERARCHY_CONFIDENCE) };
+    const m = this.members(v.ref, name, -1, 0);
+    if (m.hits.length !== 1) return null;
+    const level = m.dispatch ? DISPATCH_CONFIDENCE : m.level === 0 ? TYPED_CONFIDENCE : HIERARCHY_CONFIDENCE;
+    return { id: symbolId(m.hits[0]!.file, m.hits[0]!.def.qualified), confidence: Math.min(v.conf, level) };
+  }
+
+  /**
+   * Reference facts of a file: resolved calls at their called name, and names, member accesses, type names and
+   * imported names that resolve to a project symbol. Locals and parameters are not symbols and yield nothing.
+   */
+  private refs(p: ParsedFile, resolutions: readonly Resolution[]): RefFact[] {
+    const file = p.file;
+    const out = new Map<string, RefFact>();
+    const owner = (pos: number) => {
+      const d = this.enclosing(p, pos);
+      return d ? symbolId(file, d.qualified) : moduleId(file);
+    };
+    const add = (pos: number, toId: string, kind: RefKind, range: Range, confidence: number, detail: string) => {
+      const key = `${range.startLine}:${range.startCol}:${toId}`;
+      if (out.has(key)) return;
+      out.set(key, { fromId: owner(pos), toId, kind, range, provenance: { source: "scope", file, startLine: range.startLine, endLine: range.endLine, confidence, detail } });
+    };
+    p.calls.forEach((call, i) => {
+      const r = resolutions[i]!;
+      const range = { startLine: call.nameLine + 1, startCol: call.nameCol + 1, endLine: call.nameLine + 1, endCol: call.nameCol + 1 + call.callee.length };
+      for (const t of r.targets) if (!t.id.startsWith("ext:")) add(call.pos, t.id, "call", range, r.confidence, r.detail);
+    });
+    for (const o of p.occurrences) {
+      let hit: { id: string; confidence: number } | null = null;
+      let kind: RefKind;
+      switch (o.k) {
+        case "name":
+          hit = this.nameTarget(p, o.name, o.pos);
+          kind = o.write ? "write" : "read";
+          break;
+        case "member":
+          hit = this.memberTarget(p, o.recv, o.name);
+          kind = o.write ? "write" : "read";
+          break;
+        case "type": {
+          const v = this.resolveType(p, o.type, o.pos, 0);
+          hit = v?.k === "class" ? { id: symbolId(v.ref.file, v.ref.def.qualified), confidence: TYPED_CONFIDENCE } : null;
+          kind = "type";
+          break;
+        }
+        case "import": {
+          const b = p.bindings.get(o.local);
+          const id = b?.kind === "name" ? this.single(p, b.files, b.name) : null;
+          hit = id ? { id, confidence: IMPORT_CONFIDENCE } : null;
+          kind = "import";
+          break;
+        }
+      }
+      if (hit) add(o.pos, hit.id, kind, o.range, hit.confidence, o.k);
+    }
+    return sortBy([...out.values()], (r) => [r.range.startLine, r.range.startCol, r.toId]);
   }
 
   // ------------------------------------------------------------------ scope resolution

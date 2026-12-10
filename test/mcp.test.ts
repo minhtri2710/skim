@@ -61,6 +61,7 @@ describe("mcp server", () => {
       "skim_outline",
       "skim_overview",
       "skim_path",
+      "skim_refs",
       "skim_review",
       "skim_show",
       "skim_slice",
