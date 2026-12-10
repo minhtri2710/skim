@@ -11,6 +11,7 @@ import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
 import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
 import { review } from "../review/review.ts";
+import { GRAPH_LEVELS, graphPacket } from "../graph/graph.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
 import { open } from "../store/db.ts";
@@ -120,6 +121,25 @@ function createServer(root: string): { server: McpServer; close: () => void } {
     "skim_deps",
     { title: "File dependencies", description: "Project files a file imports, the external modules it uses, and the project files that import it, for any indexed language.", inputSchema: { file: z.string().min(1), budget: BUDGET }, annotations: readOnly },
     read((a: { file: string; budget?: number | undefined }) => deps(session, a.file)),
+  );
+  server.registerTool(
+    "skim_graph",
+    {
+      title: "Dependency graph",
+      description:
+        "Dependency graph at symbol (calls), module (imports) or project level, as a Mermaid diagram (or JSON in structuredContent only), optionally limited to depth hops around a focus symbol, file or project.",
+      inputSchema: {
+        level: z.enum(GRAPH_LEVELS).default("module"),
+        format: z.enum(["mermaid", "json"]).default("mermaid"),
+        focus: z.string().min(1).optional().describe("symbol target (symbol level), file (module level) or project name (project level)"),
+        depth: DEPTH(2),
+        budget: BUDGET,
+      },
+      annotations: readOnly,
+    },
+    read((a: { level: (typeof GRAPH_LEVELS)[number]; format: "mermaid" | "json"; focus?: string | undefined; depth: number; budget?: number | undefined }) =>
+      graphPacket(session, { level: a.level, format: a.format, focus: a.focus, depth: a.depth }),
+    ),
   );
   server.registerTool(
     "skim_overview",

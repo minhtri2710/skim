@@ -3,8 +3,9 @@ import { CallGraph } from "../slice/graph.ts";
 import { SourceView } from "../slice/source.ts";
 import type { Store } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
-import { cycleFindings, forbiddenFindings, layerFindings } from "./arch.ts";
+import { allowedFindings, cycleFindings, forbiddenFindings, layerFindings, orphanFindings, reachableFindings } from "./arch.ts";
 import { idempotencyFindings } from "./idempotency.ts";
+import { packageFindings } from "./packages.ts";
 
 /** Evaluates every rule on the current index and replaces the stored findings in one transaction. */
 export function runChecks(ws: Workspace, store: Store): FindingFact[] {
@@ -14,6 +15,10 @@ export function runChecks(ws: Workspace, store: Store): FindingFact[] {
     ...forbiddenFindings(store, config),
     ...layerFindings(store, config),
     ...cycleFindings(store, config),
+    ...orphanFindings(store, config),
+    ...allowedFindings(store, config),
+    ...reachableFindings(store, config),
+    ...packageFindings(store, ws, config),
     ...idempotencyFindings(graph, new SourceView(ws), config),
   ];
   store.transaction(() => {

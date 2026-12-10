@@ -18,18 +18,41 @@ const regex = z.string().refine((s) => {
 
 const severity = z.enum(["error", "warning", "note"]);
 
+const ruleName = z.string().regex(/^[\w.-]+$/, "use letters, digits, '.', '_' or '-'");
+
+/** An import target: a project file path regex, or an external package name regex (matched against the whole name). */
+const importTarget = z
+  .object({ path: regex.optional(), package: regex.optional() })
+  .strict()
+  .refine((t) => (t.path === undefined) !== (t.package === undefined), "set exactly one of to.path or to.package");
+
 const forbidden = z
   .object({
-    name: z.string().regex(/^[\w.-]+$/, "use letters, digits, '.', '_' or '-'"),
+    name: ruleName,
     severity: severity.default("error"),
     comment: z.string().optional(),
     from: z.object({ path: regex }).strict(),
-    to: z
-      .object({ path: regex.optional(), package: z.string().optional() })
-      .strict()
-      .refine((t) => (t.path === undefined) !== (t.package === undefined), "set exactly one of to.path or to.package"),
+    to: importTarget,
   })
   .strict();
+
+/** When any allowed rule exists, every import must match one of them. */
+const allowed = z.object({ from: z.object({ path: regex }).strict(), to: importTarget }).strict();
+
+/** No transitive import path from a file matching from.path to a file matching to.path. */
+const reachable = z
+  .object({
+    name: ruleName,
+    severity: severity.default("error"),
+    comment: z.string().optional(),
+    from: z.object({ path: regex }).strict(),
+    to: z.object({ path: regex }).strict(),
+    allowed: z.literal(false),
+  })
+  .strict();
+
+/** A rule that is on by default with the given severity; null turns it off. */
+const toggle = (fallback: z.infer<typeof severity>) => z.object({ severity: severity.default(fallback) }).strict().nullable().default({ severity: fallback });
 
 /** A call classified as a side effect: member is the called name, module the package it resolves to through imports. */
 const effectRule = z
@@ -108,6 +131,28 @@ const RulesConfigSchema = z
     /** Ordered top to bottom: a file in a lower layer must not import a file in a higher one. */
     layers: z.array(z.object({ name: z.string(), path: regex }).strict()).default([]),
     layerSeverity: severity.default("error"),
+    /** Logical paths of test code: dev-in-prod ignores them and orphans never reports them. */
+    testFiles: regex.default("(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$"),
+    /** Modules with no importers and no imports; files matching entries and files with entry points are exempt. */
+    orphans: z
+      .object({
+        severity: severity.default("warning"),
+        entries: regex.default("(^|/)(index|main|cli|server|app)\\.[cm]?[jt]sx?$|\\.d\\.[cm]?ts$|(^|/)[^/]+\\.config\\.[cm]?[jt]s$"),
+      })
+      .strict()
+      .nullable()
+      .default(null),
+    allowed: z.array(allowed).default([]),
+    allowedSeverity: severity.default("warning"),
+    reachable: z.array(reachable).default([]),
+    /** Imports of packages whose installed package.json is marked deprecated. */
+    deprecated: toggle("warning"),
+    /** Imports of packages missing from the nearest package.json (dependencies, devDependencies, peer or optional). */
+    undeclared: toggle("error"),
+    /** Non-test code importing a package declared only in devDependencies. */
+    devInProd: toggle("error"),
+    /** Installed packages with neither bundled types nor @types/<pkg>: calls and effects through them may be missed. */
+    typesMissing: toggle("note"),
     idempotency: z
       .object({
         enabled: z.boolean().default(true),

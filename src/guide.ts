@@ -35,6 +35,8 @@ Which tool for which question (CLI command / MCP tool):
   What does a file import / who imports it?
                                       skim deps <file>              / skim_deps
   How do two functions differ?        skim compare <a> <b>          / skim_compare
+  Draw the dependency graph?          skim graph [--level=module] [--focus=<t>] / skim_graph
+      symbol (calls), module (imports) or project level; dot, mermaid or json (MCP: mermaid, json)
   What is in this file?               skim outline <file>            / skim_outline
       symbols of code, headings of markdown, keys of yaml/json, first lines of other text
   What does this code do and touch?   skim context <target>          / skim_context
@@ -59,7 +61,9 @@ Which tool for which question (CLI command / MCP tool):
       blast + check --new-since base; SARIF file, $GITHUB_STEP_SUMMARY markdown, max exit code
   PR comment or summary text?         --format=markdown on blast, review, check
       forbidden imports, layers and cycles from .skim-rules.yaml, and idempotency: retryable
-      webhooks and queue consumers that write without an upsert, dedupe check or idempotency key
+      webhooks and queue consumers that write without an upsert, dedupe check or idempotency key;
+      package rules (undeclared, dev-in-prod, deprecated, types:missing) are on by default;
+      orphans, allowed and reachable (transitive) rules apply when configured
   Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
       System One decision model (Jev /v1/systemone API) for P(real) of each finding
 

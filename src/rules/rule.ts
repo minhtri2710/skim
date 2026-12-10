@@ -13,6 +13,35 @@ export const RULES = {
     title: "Layer violation",
     description: "A module in a lower layer imports a module in a higher layer (layers are ordered top to bottom).",
   },
+  orphans: {
+    title: "Orphan module",
+    description: "A module that imports nothing and that no module imports: dead code, or an entry point the configuration does not name.",
+  },
+  allowed: {
+    title: "Import outside the allowed list",
+    description: "Allowed rules exist in .skim-rules.yaml and this import matches none of them.",
+  },
+  reachable: {
+    title: "Forbidden transitive dependency",
+    description: "A module reaches a module through a chain of imports that a reachable rule in .skim-rules.yaml disallows.",
+  },
+  deprecated: {
+    title: "Deprecated package",
+    description: "The installed package.json of an imported package carries a deprecated notice.",
+  },
+  undeclared: {
+    title: "Undeclared dependency",
+    description: "An imported package is missing from the nearest package.json, so installs from the manifest may not provide it.",
+  },
+  "dev-in-prod": {
+    title: "Development dependency in production code",
+    description: "Non-test code imports a package declared only in devDependencies, which production installs omit.",
+  },
+  types: {
+    title: "Package without types",
+    description:
+      "An imported package has neither bundled type declarations nor a DefinitelyTyped @types package, so skim cannot resolve calls and side effects through it.",
+  },
   idempotency: {
     title: "Retryable entry point performs a non-idempotent write without a guard",
     description:

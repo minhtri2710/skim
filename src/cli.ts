@@ -10,6 +10,7 @@ import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
 import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { GRAPH_LEVELS, graphPacket, renderGraph, type GraphLevel } from "./graph/graph.ts";
 import { renderMarkdown } from "./output/markdown.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
 import { ci } from "./review/ci.ts";
@@ -31,7 +32,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "blast", "review", "check", "ci", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "graph", "blast", "review", "check", "ci", "mcp", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -56,6 +57,10 @@ Commands:
   overview [--scope path]                        Languages, directories, entry points, most-imported modules and
                                                  side effects per project
   compare <target-a> <target-b>                  Signature, size, callers, callees and effects side by side
+  graph [--level symbol|module|project] [--format dot|mermaid|json] [--focus target] [--depth n]
+                                                 Dependency graph (default: module level as a mermaid packet);
+                                                 dot and mermaid print the bare diagram; --focus keeps nodes within
+                                                 --depth hops (default 2) of a symbol, file or project
   blast [--base <ref>] [--head <ref>] [--format text|json|markdown]
                                                  Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
                                                  base: merge-base with origin/main, else main, else HEAD~1
@@ -130,7 +135,7 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope", "new-since", "sarif", "level", "focus"]);
 const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
@@ -223,6 +228,20 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     case "overview":
       noArgs(args, 0);
       return emit(args, overview(session, stringFlag(args, "scope") ?? ""));
+    case "graph": {
+      noArgs(args, 0);
+      const level = stringFlag(args, "level") ?? "module";
+      if (!(GRAPH_LEVELS as readonly string[]).includes(level)) throw new UsageError(`--level must be ${GRAPH_LEVELS.join(", ")}`);
+      const format = stringFlag(args, "format");
+      if (format !== undefined && format !== "dot" && format !== "mermaid" && format !== "json") throw new UsageError("--format must be dot, mermaid or json");
+      const packet = graphPacket(session, { level: level as GraphLevel, focus: stringFlag(args, "focus"), depth: intFlag(args, "depth", 2), format: format ?? "mermaid" });
+      // dot and mermaid print the bare diagram for piping into a renderer; json and the default are packets
+      if (format === "dot" || format === "mermaid") {
+        process.stdout.write(`${renderGraph(packet.data, format)}\n`);
+        return 0;
+      }
+      return emit(args, packet, 0, format === "json" ? "json" : undefined);
+    }
     case "compare": {
       const [a, b, ...rest] = args.positionals;
       if (a === undefined || b === undefined || rest.length > 0) throw new UsageError("compare takes two targets");

@@ -1,47 +1,114 @@
-import { findingId, MODULE_NAME, type EdgeFact, type FindingFact } from "../model.ts";
+import { findingId, MODULE_NAME, type FindingFact } from "../model.ts";
 import { stronglyConnectedComponents } from "../index/merkle.ts";
 import type { Store } from "../store/db.ts";
 import type { RulesConfig } from "./config.ts";
+import { importEdges, importEvidence, location, type ImportEdge } from "./imports.ts";
 
-interface ImportEdge {
-  from: string;
-  /** Project file, when the import targets one. */
-  toFile?: string;
-  /** External package, when the import targets one. */
-  toPackage?: string;
-  edge: EdgeFact;
+/** Matcher of an import target rule: a path regex over project files, or a package regex over the whole name. */
+function targetMatcher(to: { path?: string | undefined; package?: string | undefined }): (e: ImportEdge) => boolean {
+  if (to.path !== undefined) {
+    const re = new RegExp(to.path);
+    return (e) => e.toFile !== undefined && re.test(e.toFile);
+  }
+  const re = new RegExp(`^(?:${to.package})$`);
+  return (e) => e.toPackage !== undefined && re.test(e.toPackage);
 }
 
-const EXT_MODULE = /^ext:(.+)#<module>$/;
-
-function fileOf(moduleId: string): string | undefined {
-  const suffix = `#${MODULE_NAME}`;
-  return moduleId.endsWith(suffix) && !moduleId.startsWith("ext:") ? moduleId.slice(0, -suffix.length) : undefined;
+/** Project files with an entry point or an import from another file, for orphan detection. */
+function connectedFiles(store: Store, edges: readonly ImportEdge[]): Set<string> {
+  const out = new Set<string>();
+  for (const e of edges) {
+    if (e.toFile === e.from) continue;
+    out.add(e.from);
+    if (e.toFile) out.add(e.toFile);
+  }
+  for (const ep of store.listEntryPoints()) out.add(ep.symbolId.slice(0, ep.symbolId.indexOf("#")));
+  return out;
 }
 
-function importEdges(store: Store): ImportEdge[] {
-  return store.listEdges("imports").flatMap((edge): ImportEdge[] => {
-    const from = fileOf(edge.fromId);
-    if (!from) return [];
-    const toFile = fileOf(edge.toId);
-    if (toFile) return [{ from, toFile, edge }];
-    const pkg = EXT_MODULE.exec(edge.toId)?.[1];
-    return pkg ? [{ from, toPackage: pkg, edge }] : [];
-  });
+export function orphanFindings(store: Store, config: RulesConfig): FindingFact[] {
+  if (!config.orphans) return [];
+  const entries = new RegExp(config.orphans.entries);
+  const tests = new RegExp(config.testFiles);
+  const connected = connectedFiles(store, importEdges(store));
+  const analyzed = new Set(store.listSymbols().filter((s) => s.kind === "module").map((s) => s.file));
+  return store
+    .listFiles()
+    .filter((f) => analyzed.has(f.path) && !connected.has(f.path) && !entries.test(f.path) && !tests.test(f.path))
+    .map((f) => {
+      const loc = { file: f.path, startLine: 1, endLine: 1 };
+      return {
+        id: findingId("orphans", loc, [`${f.path}#${MODULE_NAME}`]),
+        ruleId: "orphans",
+        severity: config.orphans!.severity,
+        message: `${f.path} imports no project module or package, no module imports it, and it has no entry point`,
+        location: loc,
+        evidence: { file: f.path, language: f.language },
+      };
+    });
 }
 
-function location(e: ImportEdge) {
-  return { file: e.from, startLine: e.edge.provenance.startLine, endLine: e.edge.provenance.endLine };
+export function allowedFindings(store: Store, config: RulesConfig): FindingFact[] {
+  if (config.allowed.length === 0) return [];
+  const rules = config.allowed.map((r) => ({ from: new RegExp(r.from.path), to: targetMatcher(r.to) }));
+  return importEdges(store)
+    .filter((e) => !rules.some((r) => r.from.test(e.from) && r.to(e)))
+    .map((e) => {
+      const loc = location(e);
+      return {
+        id: findingId("allowed", loc, [e.edge.fromId, e.edge.toId]),
+        ruleId: "allowed",
+        severity: config.allowedSeverity,
+        message: `${e.from} imports ${e.toFile ?? e.toPackage}, which no allowed rule permits`,
+        location: loc,
+        evidence: { import: importEvidence(e) },
+      };
+    });
 }
 
-function importEvidence(e: ImportEdge) {
-  return {
-    from: e.from,
-    to: e.toFile ?? e.toPackage,
-    line: e.edge.provenance.startLine,
-    specifier: e.edge.provenance.detail,
-    provenance: { source: e.edge.provenance.source, confidence: e.edge.provenance.confidence },
-  };
+/** Shortest import chain (breadth-first, sorted neighbors; a direct import counts) from each matching source to each matching target. */
+export function reachableFindings(store: Store, config: RulesConfig): FindingFact[] {
+  if (config.reachable.length === 0) return [];
+  const edges = importEdges(store).filter((e) => e.toFile !== undefined && e.toFile !== e.from);
+  const next = new Map<string, ImportEdge[]>();
+  for (const e of edges) next.set(e.from, [...(next.get(e.from) ?? []), e]);
+  for (const list of next.values()) list.sort((a, b) => (a.toFile! < b.toFile! ? -1 : a.toFile! > b.toFile! ? 1 : a.edge.provenance.startLine - b.edge.provenance.startLine));
+  const files = store.listFiles().map((f) => f.path);
+  const out: FindingFact[] = [];
+  for (const rule of config.reachable) {
+    const from = new RegExp(rule.from.path);
+    const to = new RegExp(rule.to.path);
+    for (const start of files.filter((f) => from.test(f))) {
+      const via = new Map<string, ImportEdge | null>([[start, null]]);
+      const queue = [start];
+      const hits: string[] = [];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const e of next.get(cur) ?? []) {
+          if (via.has(e.toFile!)) continue;
+          via.set(e.toFile!, e);
+          queue.push(e.toFile!);
+          if (to.test(e.toFile!) && !from.test(e.toFile!)) hits.push(e.toFile!);
+        }
+      }
+      for (const target of hits.sort()) {
+        const chain: ImportEdge[] = [];
+        for (let f = target; via.get(f); f = via.get(f)!.from) chain.unshift(via.get(f)!);
+        const first = chain[0]!;
+        const loc = location(first);
+        const ruleId = `reachable:${rule.name}`;
+        out.push({
+          id: findingId(ruleId, loc, [`${start}#${MODULE_NAME}`, `${target}#${MODULE_NAME}`]),
+          ruleId,
+          severity: rule.severity,
+          message: `${start} reaches ${target} through ${chain.length} imports, which rule "${rule.name}" forbids${rule.comment ? `: ${rule.comment}` : ""}`,
+          location: loc,
+          evidence: { rule: rule.name, chain: chain.map((e) => ({ from: e.from, to: e.toFile, line: e.edge.provenance.startLine })) },
+        });
+      }
+    }
+  }
+  return out;
 }
 
 export function forbiddenFindings(store: Store, config: RulesConfig): FindingFact[] {
@@ -49,11 +116,9 @@ export function forbiddenFindings(store: Store, config: RulesConfig): FindingFac
   const out: FindingFact[] = [];
   for (const rule of config.forbidden) {
     const from = new RegExp(rule.from.path);
-    const to = rule.to.path !== undefined ? new RegExp(rule.to.path) : undefined;
+    const to = targetMatcher(rule.to);
     for (const e of edges) {
-      if (!from.test(e.from)) continue;
-      const hit = to ? e.toFile !== undefined && to.test(e.toFile) : e.toPackage === rule.to.package;
-      if (!hit) continue;
+      if (!from.test(e.from) || !to(e)) continue;
       const ruleId = `forbidden:${rule.name}`;
       const loc = location(e);
       out.push({

@@ -22,7 +22,8 @@ type Tool =
   | "deps"
   | "overview"
   | "compare"
-  | "review";
+  | "review"
+  | "graph";
 
 type StepArgs = Record<string, string | number | boolean>;
 
@@ -102,6 +103,7 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   deps: (a) => ["deps", String(a.file)],
   overview: (a) => ["overview", a.scope !== undefined && `--scope=${a.scope}`],
   compare: (a) => ["compare", String(a.a), String(a.b)],
+  graph: (a) => ["graph", a.level !== undefined && `--level=${a.level}`, a.focus !== undefined && `--focus=${a.focus}`],
   review: (a) => ["review", a.mode === "staged" && "--staged", a.mode === "branch" && "--all"],
 };
 
