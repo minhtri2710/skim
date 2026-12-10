@@ -9,6 +9,7 @@ import { MODULE_CAP, renderReport } from "../src/report/render.ts";
 import { openDatabase } from "../src/store/db.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "workspace");
+const APP = join(import.meta.dir, "fixtures", "app");
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
@@ -62,6 +63,30 @@ describe("skim report", () => {
     expect(html).not.toMatch(/<link\b|@import|url\((?!#)/i);
     expect(html).toContain(`generated at commit ${git(["rev-parse", "HEAD"])}`);
     expect(html).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/);
+  });
+
+  test("the default output lies in .skim, so a second run indexes the same files and writes the same page", () => {
+    // a single-project root: a report written into it would be discovered as a project file
+    const app = mkdtempSync(join(tmpdir(), "skim-report-app-"));
+    try {
+      cpSync(APP, app, { recursive: true, filter: (src) => !/\/\.skim(\/|$)/.test(src) });
+      const run = (...cmd: string[]): string => {
+        const r = Bun.spawnSync(["bun", CLI, ...cmd, "--root", app], { cwd: app, env: GIT_ENV, stdout: "pipe", stderr: "pipe" });
+        if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+        return r.stdout.toString();
+      };
+      const scanned = (): number => (JSON.parse(run("index", "--json")) as { data: { scanned: number } }).data.scanned;
+      const out = join(app, ".skim", "report.html");
+
+      expect(run("report")).toBe(`wrote ${out}\n`);
+      const first = readFileSync(out);
+      const files = scanned();
+      run("report");
+      expect(scanned()).toBe(files);
+      expect(readFileSync(out).equals(first)).toBe(true);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
   });
 
   test("--base adds the blast radius of the working tree", () => {

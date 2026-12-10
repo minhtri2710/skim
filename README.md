@@ -76,7 +76,7 @@ skim check [--format text|json|markdown|sarif] [--rule id] [--new-since ref] [--
 skim triage <id-prefix> <status> [--note text] [--by name]
 skim audit [--refresh]                             OSV advisories for locked packages (network)
 skim ci [--base ref] [--sarif path]                blast + check --new-since base, for pull requests
-skim report [--out skim-report.html] [--base ref]  one offline HTML page
+skim report [--out path] [--base ref]              one offline HTML page (default .skim/report.html)
 skim watch [--interval ms]                         keep the index current by polling
 skim mcp [--watch] [--interval ms]                 stdio MCP server
 skim install|uninstall [--target t,...] [--global] [--dry-run]
@@ -257,8 +257,9 @@ incrementally. It logs to stderr.
 
 ## Report
 
-`skim report [--out skim-report.html] [--base ref]` writes one self-contained HTML page with no network
-requests. It contains the workspace summary, the service graph, the module graph with a focus filter
+`skim report [--out path] [--base ref]` writes one self-contained HTML page with no network
+requests to `<root>/.skim/report.html`, or to `--out` resolved against the current directory. The
+default lies in `.skim`, which indexing skips, so writing the report never changes the next report. It contains the workspace summary, the service graph, the module graph with a focus filter
 (capped at 300 nodes), findings by risk with filters, entry points with their effects, and, with
 `--base`, the blast radius of the working tree. The same input gives a byte-identical page.
 

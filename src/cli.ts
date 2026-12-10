@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { EXIT_CODES } from "./blast/blast.ts";
 import { serveStdio } from "./mcp/server.ts";
@@ -19,7 +19,7 @@ import { changeExitCode, review, type ReviewMode } from "./review/review.ts";
 import { toSarif } from "./rules/sarif.ts";
 import { DEFAULT_DEPTH } from "./slice/slice.ts";
 import { TargetError } from "./slice/target.ts";
-import { open } from "./store/db.ts";
+import { open, SKIM_DIR } from "./store/db.ts";
 import { applyChanges, BACKUP_SUFFIX, describeChanges, planChanges, serverCommand } from "./install/install.ts";
 import { TARGETS, type Target } from "./install/targets.ts";
 import { reportData } from "./report/data.ts";
@@ -97,9 +97,10 @@ Commands:
                                                  blast + check --new-since <base>: writes SARIF of the new findings,
                                                  appends a markdown summary to $GITHUB_STEP_SUMMARY when set, exits
                                                  with the larger of the blast and check codes (3 failure)
-  report [--out skim-report.html] [--base <ref>] One self-contained HTML page (no network): workspace summary, service
+  report [--out <path>] [--base <ref>]           One self-contained HTML page (no network): workspace summary, service
                                                  graph, module graph with a focus filter, findings by risk with filters,
-                                                 entry points with their effects, and the blast radius against --base
+                                                 entry points with their effects, and the blast radius against --base;
+                                                 written to --out (relative to cwd) or <root>/.skim/report.html
   watch [--interval ms]                          Keep the index current: polls file sizes and mtimes every interval
                                                  (default ${DEFAULT_INTERVAL_MS}, min ${MIN_INTERVAL_MS}) and reindexes incrementally; logs to stderr
   mcp [--watch] [--interval ms]                  Run the stdio MCP server; --watch also keeps the index current
@@ -362,7 +363,9 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
     }
     case "report": {
       noArgs(args, 0);
-      const out = resolve(process.cwd(), stringFlag(args, "out") ?? "skim-report.html");
+      // the default lives in .skim, which discovery skips, so writing the report never changes the next index
+      const outFlag = stringFlag(args, "out");
+      const out = outFlag !== undefined ? resolve(process.cwd(), outFlag) : join(session.root, SKIM_DIR, "report.html");
       return reportData(session, stringFlag(args, "base")).then((d) => {
         writeFileSync(out, renderReport(d));
         process.stdout.write(`wrote ${out}\n`);
