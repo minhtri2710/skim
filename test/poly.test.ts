@@ -2,7 +2,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
-import { AMBIGUOUS_CONFIDENCE, SYNTAX_CONFIDENCE } from "../src/lang/syntax.ts";
+import { TYPED_CONFIDENCE } from "../src/lang/syntax.ts";
 import type { EdgeFact } from "../src/model.ts";
 import { runChecks } from "../src/rules/check.ts";
 import { openDatabase } from "../src/store/db.ts";
@@ -62,7 +62,7 @@ describe("tree-sitter languages", () => {
     expect(edge("java/src/main/java/com/shop/App.java#<module>", "java/src/main/java/com/shop/repo/OrderRepo.java#<module>", "imports")).toBeDefined();
   });
 
-  test("calls resolve by name with syntax provenance: same file, package, imports, then ext:", () => {
+  test("calls resolve through scopes and declared or inferred types with scope provenance", () => {
     const calls: [string, string][] = [
       ["py/app/service.py#place_order", "py/app/db.py#open_repo"],
       ["py/app/service.py#place_order", "py/app/util.py#normalize"],
@@ -77,7 +77,7 @@ describe("tree-sitter languages", () => {
     ];
     for (const [from, to] of calls) {
       const e = edge(from, to);
-      expect(e ? [from, to, e.provenance.source, e.provenance.confidence] : [from, to, "missing"]).toEqual([from, to, "syntax", SYNTAX_CONFIDENCE]);
+      expect(e ? [from, to, e.provenance.source, e.provenance.confidence] : [from, to, "missing"]).toEqual([from, to, "scope", TYPED_CONFIDENCE]);
     }
     expect(edge("py/app/db.py#open_repo", "py/app/db.py#Repo", "instantiates")).toBeDefined();
     expect(edge("java/src/main/java/com/shop/App.java#App.main", "java/src/main/java/com/shop/repo/OrderRepo.java#OrderRepo", "instantiates")).toBeDefined();
@@ -100,19 +100,16 @@ describe("tree-sitter languages", () => {
       ["sh/run.sh#<module>", "sh/lib.sh#<module>", "imports"],
       ["sh/run.sh#main", "sh/lib.sh#greet", "calls"],
     ];
-    for (const [from, to, kind] of expected) expect([from, to, kind, edge(from, to, kind)?.provenance.source]).toEqual([from, to, kind, "syntax"]);
+    for (const [from, to, kind] of expected) expect([from, to, kind, edge(from, to, kind)?.provenance.source]).toEqual([from, to, kind, kind === "imports" ? "syntax" : "scope"]);
   });
 
-  test("an ambiguous name gets an edge to every candidate at the lower confidence", () => {
+  test("a call on a receiver of unknown type with several same-name candidates stays unresolved", () => {
     const root = copy();
     writeFileSync(join(root, "py/app/service.py"), readFileSync(join(root, "py/app/service.py"), "utf8") + "\n\nclass A:\n    def run(self):\n        pass\n\n\nclass B:\n    def run(self):\n        pass\n\n\ndef go(x):\n    x.run()\n");
     const s = openDatabase(":memory:");
     return indexAt(root, s).then(() => {
       const runs = s.edgesFrom("py/app/service.py#go").filter((e) => e.kind === "calls");
-      expect(runs.map((e) => [e.toId, e.provenance.confidence])).toEqual([
-        ["py/app/service.py#A.run", AMBIGUOUS_CONFIDENCE],
-        ["py/app/service.py#B.run", AMBIGUOUS_CONFIDENCE],
-      ]);
+      expect(runs.map((e) => [e.toId, e.provenance.source])).toEqual([["unresolved:run", "scope"]]);
     });
   });
 
@@ -140,16 +137,16 @@ describe("effects and entry points of python, go and java", async () => {
   const findings = (await runChecks(loadWorkspace(FIXTURE), store)).filter((f) => f.ruleId === "idempotency");
   const findingAt = (file: string) => findings.filter((f) => f.location.file === file).map((f) => f.location.startLine);
 
-  test("sinks are classified from imports, receivers and SQL literals", () => {
+  test("sinks are classified from receiver types and imports, receivers and SQL literals", () => {
     expect(effects).toEqual([
-      ["go/hooks/hooks.go#handlePayment", "db-write", "insert", false, "payments", "syntax"],
-      ["go/hooks/hooks.go#handlePayment", "http-out", "get", true, "https://ledger.example.com/sync", "syntax"],
-      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.create", "db-write", "upsert", true, "orders", "syntax"],
-      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.onPayment", "db-write", "insert", false, "ledger", "syntax"],
-      ["py/app/db.py#Repo.save", "db-write", "insert", false, "orders", "syntax"],
-      ["py/hooks/stripe.py#list_payments", "db-read", "select", true, "payments", "syntax"],
-      ["py/hooks/stripe.py#record_payment", "db-write", "insert", false, "payments", "syntax"],
-      ["py/hooks/tasks.py#notify", "http-out", "post", false, "https://hooks.example.com/notify", "syntax"],
+      ["go/hooks/hooks.go#handlePayment", "db-write", "insert", false, "payments", "scope"],
+      ["go/hooks/hooks.go#handlePayment", "http-out", "get", true, "https://ledger.example.com/sync", "scope"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.create", "db-write", "upsert", true, "orders", "scope"],
+      ["java/src/main/java/com/shop/PaymentController.java#PaymentController.onPayment", "db-write", "insert", false, "ledger", "scope"],
+      ["py/app/db.py#Repo.save", "db-write", "insert", false, "orders", "scope"],
+      ["py/hooks/stripe.py#list_payments", "db-read", "select", true, "payments", "scope"],
+      ["py/hooks/stripe.py#record_payment", "db-write", "insert", false, "payments", "scope"],
+      ["py/hooks/tasks.py#notify", "http-out", "post", false, "https://hooks.example.com/notify", "scope"],
       ["py/hooks/views.py#refund_webhook", "db-write", "upsert", true, "Payment", "syntax"],
     ]);
   });

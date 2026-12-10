@@ -61,6 +61,7 @@ export const SPECS: Record<SyntaxLanguage, LanguageSpec> = {
     definitions: `
       (function_declaration name: (identifier) @name) @function
       (method_declaration name: (field_identifier) @name) @function
+      (method_elem name: (field_identifier) @name) @function
       (type_declaration (type_spec name: (type_identifier) @name type: [(struct_type) (interface_type)])) @class`,
     imports: `(import_spec) @import`,
     calls: `

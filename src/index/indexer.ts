@@ -19,7 +19,7 @@ import { buildLinks, type Links } from "../link/link.ts";
 import { merkleHashes } from "./merkle.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 1;
+const EXTRACTOR_VERSION = 2;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 
 export interface IndexReport {

@@ -20,7 +20,7 @@ function writeFacts(store: Store): void {
     store.upsertSymbol({ id: moduleId("src/db.ts"), kind: "module", name: "<module>", file: "src/db.ts", range, exported: false, signature: "", bodyHash: "h0" });
     store.upsertSymbol({ id: save, kind: "function", name: "saveOrder", file: "src/db.ts", range, exported: true, signature: "(o: Order) => Promise<void>", bodyHash: "h1" });
     store.upsertSymbol({ id: route, kind: "route-handler", name: "createOrder", file: "src/routes/orders.ts", range, exported: false, signature: "", bodyHash: "h2" });
-    store.upsertEdge({ fromId: route, toId: save, kind: "calls", provenance: prov });
+    store.upsertEdge({ fromId: route, toId: save, kind: "calls", provenance: { ...prov, file: "src/routes/orders.ts" } });
     store.upsertEdge({ fromId: save, toId: "ext:prisma-lite#create", kind: "calls", provenance: prov });
     store.upsertEffect({ symbolId: save, kind: "db-write", target: "order", operation: "insert", idempotent: false, callSite: { startLine: 3, startCol: 3, endLine: 3, endCol: 30 }, provenance: prov });
     store.upsertEntryPoint({ symbolId: route, kind: "http", retryable: false, detail: "POST /orders", provenance: { ...prov, file: "src/routes/orders.ts" } });
@@ -59,12 +59,14 @@ describe("store", () => {
     expect(d.entry_points).toHaveLength(1);
   });
 
-  test("deleteFactsForFile removes entry points the file registered for handlers in other files", () => {
+  test("deleteFactsForFile removes entry points and edges the file derived for symbols of other files", () => {
     const store = openDatabase(":memory:");
     writeFacts(store);
     store.upsertEntryPoint({ symbolId: save, kind: "http", retryable: false, detail: "POST /save", provenance: { ...prov, file: "src/routes/orders.ts" } });
+    store.upsertEdge({ fromId: save, toId: "src/iface.ts#Repo.save", kind: "overrides", provenance: { ...prov, file: "src/routes/orders.ts" } });
     store.deleteFactsForFile("src/routes/orders.ts");
     expect(store.listEntryPoints()).toEqual([]);
+    expect(store.listEdges("overrides")).toEqual([]);
     expect(store.getSymbol(save)?.id).toBe(save);
   });
 

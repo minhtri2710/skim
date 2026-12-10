@@ -17,18 +17,31 @@ import { sortBy } from "../sort.ts";
 import { argsOf, decoratorOf, type Arg } from "./args.ts";
 import { matchEffect, matchEntries, type Catalog, type EntryMatch, type EntryView } from "./catalog.ts";
 import { languageOf, type SyntaxLanguage } from "./registry.ts";
+import { analyzeScopes, exprOf, IMPLICIT_THIS, type DefScope, type Expr, type FileScopes, type Local, type TypeRef } from "./scope.ts";
 import { SPECS, type LanguageSpec } from "./specs.ts";
 import type { Grammars } from "./treesitter.ts";
 
-/** Confidence of a call edge resolved by name to one candidate, and to one of several. */
-export const SYNTAX_CONFIDENCE = 0.6;
-export const AMBIGUOUS_CONFIDENCE = 0.4;
+/**
+ * Confidence of call edges from the scope resolver (provenance "scope"): through a declared or inferred
+ * type, through the class hierarchy, through an interface/trait/abstract member (dispatched to
+ * implementations at query time via "overrides" edges), and by bare name when exactly one candidate exists.
+ * A call with several same-name candidates and no type evidence becomes "unresolved:<name>".
+ */
+export const TYPED_CONFIDENCE = 0.85;
+export const HIERARCHY_CONFIDENCE = 0.75;
+export const DISPATCH_CONFIDENCE = 0.7;
+export const NAME_CONFIDENCE = 0.6;
+const UNRESOLVED_CONFIDENCE = 0.3;
+/** Effects and entry points matched by file-level imports only (no scope evidence for the receiver). */
+const SYNTAX_CONFIDENCE = 0.6;
+/** Bound on nested type inference (call results, field initializers). */
+const MAX_INFER_DEPTH = 8;
 /** Confidence of an import resolved from its literal path. */
 const IMPORT_CONFIDENCE = 0.9;
 /** Confidence of an effect or entry point matched by name in a file that imports the matched module. */
 const IMPORTED_MATCH_CONFIDENCE = 0.8;
 
-interface Def {
+interface Def extends DefScope {
   qualified: string;
   name: string;
   kind: SymbolKind;
@@ -64,8 +77,13 @@ interface Import {
 interface Call {
   line: number;
   startCol: number;
+  /** Start index of the call, for scope lookups. */
+  pos: number;
   callee: string;
   receiver: string | null;
+  /** The receiver as a typed expression; null with opaque set when a receiver exists but is not modeled. */
+  recv: Expr | null;
+  opaque: boolean;
   isNew: boolean;
   /** Index of the innermost definition containing the call, or -1 for module level. */
   def: number;
@@ -82,7 +100,54 @@ interface ParsedFile {
   defs: Def[];
   imports: Import[];
   calls: Call[];
+  scopes: FileScopes;
+  localsByName: Map<string, Local[]>;
+  bindings: Map<string, Binding>;
 }
+
+/** A project class or type (class, struct, interface, trait, module-like container) in a file. */
+interface ClassRef {
+  file: string;
+  def: Def;
+}
+
+/** What an expression evaluates to, as far as scope analysis can tell, with the confidence of that inference. */
+type Val =
+  | { k: "class"; ref: ClassRef; static: boolean; conf: number }
+  /** An external module path (value false) or a value of an external type; type null when unknown. */
+  | { k: "ext"; module: string; type: string | null; value: boolean; conf: number }
+  | { k: "module"; files: string[]; ext: string | null };
+
+interface Target {
+  id: string;
+  kind: SymbolKind;
+}
+
+/** A call site as the resolver sees it (a recorded call, a handler reference or a nested call expression). */
+interface Site {
+  recv: Expr | null;
+  opaque: boolean;
+  name: string;
+  pos: number;
+  args: number;
+  isNew: boolean;
+}
+
+interface Resolution {
+  targets: Target[];
+  /** Project definitions behind targets, for typing the call's result. */
+  hits: ClassRef[];
+  confidence: number;
+  detail: string;
+  /** External module of the receiver or callee when scope analysis bound it (for the effect catalog). */
+  module: string | null;
+  /** Declared type name of the receiver when known (for the effect catalog's receiver patterns). */
+  receiverType?: string;
+  /** Several same-name candidates without type evidence. */
+  ambiguous: boolean;
+}
+
+const NONE: Resolution = { targets: [], hits: [], confidence: 0, detail: "", module: null, ambiguous: false };
 
 interface SyntaxFacts {
   symbols: SymbolFact[];
@@ -130,8 +195,8 @@ function normalizePath(path: string): string | null {
 
 /**
  * Syntax-level facts of the tree-sitter languages of one workspace project: symbols, imports resolved
- * to project files from their literal paths, and calls resolved by name (same file, then same package,
- * then imported files, then the imported external module). Files are parsed once and cached.
+ * to project files from their literal paths, and calls resolved through lexical scopes, declared or
+ * inferred types and the class hierarchy (see scope.ts). Files are parsed once and cached.
  */
 export class SyntaxProject {
   private readonly parsed = new Map<string, ParsedFile>();
@@ -194,9 +259,9 @@ export class SyntaxProject {
       ...p.defs.map((d) => ({ id: symbolId(file, d.qualified), kind: d.kind, name: d.name, file, range: d.range, exported: d.exported, signature: d.signature, bodyHash: d.bodyHash })),
     ];
     const edges = new Map<string, EdgeFact>();
-    const add = (fromId: string, toId: string, kind: EdgeKind, line: number, confidence: number, detail: string) => {
+    const add = (fromId: string, toId: string, kind: EdgeKind, line: number, confidence: number, detail: string, source: "syntax" | "scope" = "syntax") => {
       const key = `${fromId}|${toId}|${kind}|${line}`;
-      if (!edges.has(key)) edges.set(key, { fromId, toId, kind, provenance: { source: "syntax", file, startLine: line, endLine: line, confidence, detail } });
+      if (!edges.has(key)) edges.set(key, { fromId, toId, kind, provenance: { source, file, startLine: line, endLine: line, confidence, detail } });
     };
     for (const imp of p.imports) {
       for (const f of imp.files) add(mod, moduleId(f), "imports", imp.line, IMPORT_CONFIDENCE, imp.specifier);
@@ -205,17 +270,19 @@ export class SyntaxProject {
         else add(mod, `unresolved:${imp.specifier}`, "imports", imp.line, 0.5, `unresolved ${imp.specifier}`);
       }
     }
-    for (const call of p.calls) {
+    const resolutions = p.calls.map((call) => this.resolve(p, siteOf(call)));
+    p.calls.forEach((call, i) => {
       const fromId = call.def < 0 ? mod : symbolId(file, p.defs[call.def]!.qualified);
-      const targets = this.resolveCall(p, call);
-      const confidence = targets.length > 1 ? AMBIGUOUS_CONFIDENCE : SYNTAX_CONFIDENCE;
-      const detail = targets.length > 1 ? `name match, ${targets.length} candidates` : "name match";
-      for (const t of targets) {
+      const r = resolutions[i]!;
+      if (r.ambiguous) add(fromId, `unresolved:${call.callee}`, "calls", call.line, UNRESOLVED_CONFIDENCE, r.detail, "scope");
+      for (const t of r.targets) {
         if (t.id === fromId) continue;
-        add(fromId, t.id, call.isNew || t.kind === "class" ? "instantiates" : "calls", call.line, confidence, detail);
+        add(fromId, t.id, call.isNew || t.kind === "class" ? "instantiates" : "calls", call.line, r.confidence, r.detail, "scope");
       }
-    }
-    const { effects, entryPoints } = this.behavior(p, (fromId, toId, kind, line, detail) => add(fromId, toId, kind, line, IMPORTED_MATCH_CONFIDENCE, detail));
+    });
+    // an override edge may start in another file (a Go type of a dependency); its provenance file owns it
+    for (const o of this.overrides(p)) add(o.fromId, o.toId, "overrides", o.line, o.confidence, o.detail, "scope");
+    const { effects, entryPoints } = this.behavior(p, resolutions, (fromId, toId, kind, line, detail) => add(fromId, toId, kind, line, IMPORTED_MATCH_CONFIDENCE, detail));
     return {
       symbols: sortBy(symbols, (s) => [s.range.startLine, s.range.startCol, s.id]),
       edges: sortBy([...edges.values()], (e) => [e.fromId, e.toId, e.kind, e.provenance.startLine]),
@@ -229,11 +296,11 @@ export class SyntaxProject {
   /** Effects of calls and entry points of decorated definitions and registering calls, matched by the catalog. */
   private behavior(
     p: ParsedFile,
+    resolutions: readonly Resolution[],
     addEdge: (fromId: string, toId: string, kind: EdgeKind, line: number, detail: string) => void,
   ): { effects: EffectFact[]; entryPoints: EntryPointFact[] } {
     const file = p.file;
     const mod = moduleId(file);
-    const bindings = this.bindings(p);
     const modules = [...new Set(p.imports.map((i) => i.ext).filter((e): e is string => e !== null))].sort();
     const effects = new Map<string, EffectFact>();
     const entries = new Map<string, EntryPointFact>();
@@ -246,13 +313,18 @@ export class SyntaxProject {
       if (edgeFrom !== null && edgeKind !== null && edgeFrom !== symbol) addEdge(edgeFrom, symbol, edgeKind, line, m.detail);
     };
 
-    for (const call of p.calls) {
+    p.calls.forEach((call, i) => {
       const fromId = idOf(call.def);
-      const root = call.receiver?.split(/[.([]/)[0] ?? call.callee;
-      const receiverModule = bindings.get(root)?.ext ?? null;
-      const effect = matchEffect(this.catalog, { language: p.lang, callee: call.callee, receiver: call.receiver, receiverModule, modules, args: call.args });
+      const r = resolutions[i]!;
+      // a call resolved through its receiver's type to a project member is not an external effect
+      const projectCall = r.confidence >= DISPATCH_CONFIDENCE && r.targets.some((t) => !t.id.startsWith("ext:"));
+      const receiverModule = r.module;
+      const effect = projectCall
+        ? null
+        : matchEffect(this.catalog, { language: p.lang, callee: call.callee, receiver: call.receiver, receiverModule, receiverType: r.receiverType ?? null, modules, args: call.args });
       if (effect) {
-        const gated = modules.length > 0 ? IMPORTED_MATCH_CONFIDENCE : SYNTAX_CONFIDENCE;
+        const scoped = receiverModule !== null;
+        const gated = scoped ? TYPED_CONFIDENCE : modules.length > 0 ? IMPORTED_MATCH_CONFIDENCE : SYNTAX_CONFIDENCE;
         const key = [fromId, call.range.startLine, call.range.startCol, effect.kind, effect.target, effect.operation].join("|");
         if (!effects.has(key)) {
           effects.set(key, {
@@ -263,7 +335,7 @@ export class SyntaxProject {
             idempotent: effect.idempotent,
             callSite: call.range,
             provenance: {
-              source: "syntax",
+              source: scoped ? "scope" : "syntax",
               file,
               startLine: call.range.startLine,
               endLine: call.range.endLine,
@@ -277,15 +349,15 @@ export class SyntaxProject {
       for (const m of matchEntries(this.catalog, "call", { language: p.lang, name, args: call.args, modules, classDecorators: [], target: "", on: "call" })) {
         const handlerArg = m.handler === undefined ? undefined : call.args.at(m.handler);
         const handlers = handlerArg?.ref
-          ? this.resolveCall(p, { ...call, callee: handlerArg.ref.name, receiver: handlerArg.ref.receiver, isNew: false })
-              .map((t) => t.id)
+          ? this.resolve(p, { recv: dottedExpr(handlerArg.ref.receiver, call.pos), opaque: false, name: handlerArg.ref.name, pos: call.pos, args: 0, isNew: false })
+              .targets.map((t) => t.id)
               .filter((id) => !id.startsWith("ext:"))
           : [];
         // an inline handler is not a symbol: the registering symbol stands for it
         if (handlers.length === 0) addEntry(fromId, m, call.range.startLine, null, SYNTAX_CONFIDENCE);
         for (const h of handlers) addEntry(h, m, call.range.startLine, fromId, IMPORTED_MATCH_CONFIDENCE);
       }
-    }
+    });
 
     for (const d of p.defs) {
       if (d.decorators.length === 0) continue;
@@ -302,11 +374,6 @@ export class SyntaxProject {
     };
   }
 
-  private bindings(p: ParsedFile): Map<string, Binding> {
-    const out = new Map<string, Binding>();
-    for (const imp of p.imports) for (const [local, b] of imp.bindings) out.set(local, b);
-    return out;
-  }
 
   // ------------------------------------------------------------------ parsing
 
@@ -317,7 +384,17 @@ export class SyntaxProject {
     const tree = this.grammars.parse(lang, text);
     try {
       const root = tree.rootNode;
-      const defs = this.definitions(lang, spec, root);
+      const { defs, nodes } = this.definitions(lang, spec, root);
+      const scopes = analyzeScopes(lang, root, defs, nodes, spec.selfNames);
+      const localsByName = new Map<string, Local[]>();
+      for (const l of scopes.locals) {
+        const list = localsByName.get(l.name);
+        if (list) list.push(l);
+        else localsByName.set(l.name, [l]);
+      }
+      const imports = this.imports(file, lang, spec, root);
+      const bindings = new Map<string, Binding>();
+      for (const imp of imports) for (const [local, b] of imp.bindings) bindings.set(local, b);
       const lines = text.split(/\r?\n/);
       return {
         file,
@@ -325,15 +402,18 @@ export class SyntaxProject {
         lines: lines.length,
         lastCol: (lines[lines.length - 1] ?? "").length + 1,
         defs,
-        imports: this.imports(file, lang, spec, root),
+        imports,
         calls: this.calls(lang, spec, root, defs),
+        scopes,
+        localsByName,
+        bindings,
       };
     } finally {
       tree.delete();
     }
   }
 
-  private definitions(lang: SyntaxLanguage, spec: LanguageSpec, root: Node): Def[] {
+  private definitions(lang: SyntaxLanguage, spec: LanguageSpec, root: Node): { defs: Def[]; nodes: Node[] } {
     interface Raw { node: Node; nameNode: Node; role: "class" | "function" | "container" }
     const seen = new Set<string>();
     const raws: Raw[] = [];
@@ -348,6 +428,7 @@ export class SyntaxProject {
     }
     const sorted = sortBy(raws, (r) => [r.node.startIndex, -r.node.endIndex]);
     const out: Def[] = [];
+    const nodes: Node[] = [];
     const used = new Set<string>();
     // stack of enclosing raws with their qualified names
     const stack: { raw: Raw; qualified: string; role: Raw["role"] }[] = [];
@@ -379,6 +460,7 @@ export class SyntaxProject {
       const body = raw.node.childForFieldName(spec.bodyField);
       const head = body ? raw.node.text.slice(0, body.startIndex - raw.node.startIndex) : raw.node.text.split("\n")[0]!;
       defIndex.set(raw, out.length);
+      nodes.push(raw.node);
       out.push({
         qualified,
         name,
@@ -391,6 +473,11 @@ export class SyntaxProject {
         bodyHash: "",
         owner,
         decorators: this.decorators(raw.node),
+        returns: null,
+        returnExprs: [],
+        abstract: false,
+        params: 0,
+        cls: null,
       });
       stack.push({ raw, qualified, role: raw.role });
     }
@@ -418,7 +505,7 @@ export class SyntaxProject {
       walk(raw.node);
       d.bodyHash = sha256(tokens.join(" "));
     }
-    return out;
+    return { defs: out, nodes };
   }
 
   /** Python decorators (on the enclosing decorated_definition) and Java annotations (in the modifiers). */
@@ -462,11 +549,15 @@ export class SyntaxProject {
         if (d.start <= call.startIndex && call.endIndex <= d.end && (def < 0 || d.end - d.start <= defs[def]!.end - defs[def]!.start)) def = i;
       }
       const calleeText = callee.text.split(/::|\\/).pop()!;
+      const recv = receiver ? exprOf(lang, receiver, spec.selfNames) : null;
       out.push({
         line: call.startPosition.row + 1,
         startCol: call.startPosition.column + 1,
+        pos: call.startIndex,
         callee: calleeText,
         receiver: receiver ? collapse(receiver.text) : null,
+        recv,
+        opaque: receiver !== null && recv === null,
         isNew: m.captures.some((c) => c.name === "new"),
         def,
         range: rangeOf(call),
@@ -798,12 +889,12 @@ export class SyntaxProject {
     return { line, specifier: path, files, ext: external, bindings, star: !alias };
   }
 
-  // ------------------------------------------------------------------ call resolution
+  // ------------------------------------------------------------------ scope resolution
 
-  private packageSiblings(p: ParsedFile): string[] {
-    if (p.lang !== "go" && p.lang !== "java") return [];
+  private packageSiblings(p: { file: string; lang: SyntaxLanguage }): string[] {
+    if (p.lang !== "go" && p.lang !== "java" && p.lang !== "csharp") return [];
     const dir = p.file.includes("/") ? p.file.slice(0, p.file.lastIndexOf("/")) : "";
-    const ext = p.lang === "go" ? ".go" : ".java";
+    const ext = p.lang === "go" ? ".go" : p.lang === "java" ? ".java" : ".cs";
     return this.filesIn(dir, ext).filter((f) => f !== p.file && (p.lang !== "go" || f.endsWith("_test.go") === p.file.endsWith("_test.go") || !f.endsWith("_test.go")));
   }
 
@@ -811,67 +902,504 @@ export class SyntaxProject {
     return this.exists(file) && SPECS[languageOf(file) as SyntaxLanguage] !== undefined ? this.file(file).defs : [];
   }
 
-  private lookup(files: readonly string[], match: (d: Def) => boolean): { id: string; kind: SymbolKind }[] {
-    const out: { id: string; kind: SymbolKind }[] = [];
-    for (const f of files) for (const d of this.defsOf(f)) if (match(d)) out.push({ id: symbolId(f, d.qualified), kind: d.kind });
+  private find(files: readonly string[], match: (d: Def) => boolean): ClassRef[] {
+    const out: ClassRef[] = [];
+    for (const f of files) for (const d of this.defsOf(f)) if (match(d)) out.push({ file: f, def: d });
     return out;
   }
 
-  private resolveCall(p: ParsedFile, call: Call): { id: string; kind: SymbolKind }[] {
-    const spec = SPECS[p.lang];
-    const self = [p.file];
-    const bindings = this.bindings(p);
-    const imported = [...new Set(p.imports.filter((i) => i.star || i.bindings.length === 0).flatMap((i) => i.files))].sort();
-    const siblings = this.packageSiblings(p);
-    const enclosing = call.def >= 0 ? p.defs[call.def]! : null;
-    const ownerClass = enclosing ? (enclosing.kind === "class" ? enclosing.qualified : enclosing.owner) : null;
-    const topLevel = (name: string) => (d: Def) => d.qualified === name || d.qualified.startsWith(`${name}@`);
-    const ext = (module: string, name: string) => [{ id: `ext:${module}#${name}`, kind: "function" as SymbolKind }];
-    const tiers = (...lists: (() => { id: string; kind: SymbolKind }[])[]) => {
-      for (const list of lists) {
-        const hit = list();
-        if (hit.length > 0) return hit;
-      }
-      return [];
-    };
-    const { receiver, callee } = call;
-    if (receiver === null || spec.selfNames.includes(receiver)) {
-      const binding = receiver === null ? bindings.get(callee) : undefined;
-      return tiers(
-        () => (ownerClass ? this.lookup(self, topLevel(`${ownerClass}.${callee}`)) : []),
-        () => (receiver !== null ? this.lookup(self, (d) => d.kind === "method" && d.name === callee) : []),
-        () => {
-          if (!binding) return [];
-          if (binding.kind === "name") {
-            const hit = this.lookup(binding.files, topLevel(binding.name));
-            return hit.length > 0 || binding.ext === null ? hit : ext(binding.ext, binding.name);
-          }
-          return [];
-        },
-        () => this.lookup(self, topLevel(callee)),
-        () => (receiver === null ? this.lookup(self, (d) => d.name === callee && d.kind !== "method") : []),
-        () => this.lookup(siblings, topLevel(callee)),
-        () => this.lookup(imported, topLevel(callee)),
-      );
+  private starFiles(p: ParsedFile): string[] {
+    return [...new Set(p.imports.filter((i) => i.star || i.bindings.length === 0).flatMap((i) => i.files))].sort();
+  }
+
+  /** The binding visible at pos with the latest declaration, or undefined. */
+  private localAt(p: ParsedFile, name: string, pos: number): Local | undefined {
+    let best: Local | undefined;
+    for (const l of p.localsByName.get(name) ?? []) {
+      if (l.start <= pos && pos < l.end && (!best || l.start > best.start || (l.start === best.start && l.pos > best.pos))) best = l;
     }
-    const binding = bindings.get(receiver);
-    if (binding?.kind === "module") {
-      const hit = this.lookup(binding.files, topLevel(callee));
-      return hit.length > 0 || binding.ext === null ? hit : ext(binding.ext, callee);
-    }
+    return best;
+  }
+
+  private enclosing(p: ParsedFile, pos: number): Def | null {
+    let best: Def | null = null;
+    for (const d of p.defs) if (d.start <= pos && pos < d.end && (best === null || d.end - d.start <= best.end - best.start)) best = d;
+    return best;
+  }
+
+  /** The class whose member the code at pos is (self, this, implicit this). */
+  private ownerAt(p: ParsedFile, pos: number): ClassRef | null {
+    const d = this.enclosing(p, pos);
+    const owner = !d ? null : d.kind === "class" ? d.qualified : d.owner;
+    if (owner === null) return null;
+    const own = p.defs.find((x) => x.kind === "class" && x.qualified === owner);
+    if (own) return { file: p.file, def: own };
+    // a Go method on a type declared in another file of the package, a Rust impl of a type declared elsewhere
+    const found = this.findClass(p, owner.slice(owner.lastIndexOf(".") + 1), pos);
+    if (found.refs.length === 1) return found.refs[0]!;
+    return { file: p.file, def: { ...d!, qualified: owner, kind: "class", cls: null } };
+  }
+
+  /** Project classes named name visible at pos: same file, imported name, package, then wildcard imports. */
+  private findClass(p: ParsedFile, name: string, pos: number): { refs: ClassRef[]; ext: string | null } {
+    const isClass = (d: Def) => d.kind === "class" && d.name === name;
+    const same = this.find([p.file], isClass);
+    if (same.length > 0) return { refs: same, ext: null };
+    const binding = p.bindings.get(name);
     if (binding?.kind === "name") {
-      const hit = this.lookup(binding.files, topLevel(`${binding.name}.${callee}`));
-      return hit.length > 0 || binding.ext === null ? hit : ext(binding.ext, `${binding.name}.${callee}`);
+      const hit = this.find(binding.files, (d) => d.kind === "class" && (d.qualified === binding.name || d.name === binding.name));
+      return { refs: hit, ext: hit.length === 0 ? binding.ext : null };
     }
-    // a receiver of unknown type: a method of that name in this file, its package, then any imported file
-    const anyImported = [...new Set(p.imports.flatMap((i) => i.files))].sort();
-    return tiers(
-      () => this.lookup([...self, ...siblings, ...imported], topLevel(`${receiver}.${callee}`)),
-      () => this.lookup(self, (d) => d.kind === "method" && d.name === callee),
-      () => this.lookup(siblings, (d) => d.kind === "method" && d.name === callee),
-      () => this.lookup(anyImported, (d) => d.kind === "method" && d.name === callee),
+    const siblings = this.find(this.packageSiblings(p), isClass);
+    if (siblings.length > 0) return { refs: siblings, ext: null };
+    void pos;
+    return { refs: this.find(this.starFiles(p), isClass), ext: null };
+  }
+
+  private resolveType(p: ParsedFile, t: TypeRef, pos: number, depth: number): Val | null {
+    if (depth > MAX_INFER_DEPTH) return null;
+    if (/^(Self|self|static)$/.test(t.name)) {
+      const o = this.ownerAt(p, pos);
+      return o ? { k: "class", ref: o, static: false, conf: 1 } : null;
+    }
+    if (t.qualifier !== null) {
+      const qe = dottedExpr(t.qualifier, pos, []);
+      const q = qe ? this.typeOf(p, qe, depth + 1) : null;
+      if (q?.k === "module") {
+        const hit = this.find(q.files, (d) => d.kind === "class" && d.name === t.name);
+        if (hit.length === 1) return { k: "class", ref: hit[0]!, static: false, conf: 1 };
+        if (hit.length === 0 && q.ext !== null) return { k: "ext", module: q.ext, type: t.name, value: true, conf: 1 };
+        return null;
+      }
+      if (q?.k === "class") {
+        const nested = this.find([q.ref.file], (d) => d.kind === "class" && d.qualified === `${q.ref.def.qualified}.${t.name}`);
+        return nested.length === 1 ? { k: "class", ref: nested[0]!, static: false, conf: 1 } : null;
+      }
+      if (q?.k === "ext") return { k: "ext", module: q.module, type: t.name, value: true, conf: 1 };
+      // a namespace or package path that is no binding (C# namespaces, Java FQNs): the name decides
+    }
+    const found = this.findClass(p, t.name, pos);
+    if (found.refs.length === 1) return { k: "class", ref: found.refs[0]!, static: false, conf: 1 };
+    if (found.refs.length === 0 && found.ext !== null) return { k: "ext", module: found.ext, type: t.name, value: true, conf: 1 };
+    return null;
+  }
+
+  /** Module-level variables named name in files, typed in their own file. */
+  private globalVal(files: readonly string[], name: string, depth: number): Val | null {
+    for (const f of files) {
+      if (!this.exists(f) || SPECS[languageOf(f) as SyntaxLanguage] === undefined) continue;
+      const q = this.file(f);
+      const g = (q.localsByName.get(name) ?? []).find((l) => l.global);
+      if (g) return this.localVal(q, g, depth + 1);
+    }
+    return null;
+  }
+
+  private localVal(p: ParsedFile, l: Local, depth: number): Val | null {
+    if (l.type) {
+      const t = this.resolveType(p, l.type, l.pos, depth + 1);
+      if (t) return t;
+    }
+    return l.init ? this.typeOf(p, l.init, depth + 1) : null;
+  }
+
+  /** Value of a field of a class or its ancestors, typed in the declaring file. */
+  private fieldVal(ref: ClassRef, name: string, depth: number): Val | null {
+    for (const c of this.lineage(ref, depth)) {
+      const slots = c.ref.def.cls?.fields.get(name) ?? [];
+      const q = this.file(c.ref.file);
+      for (const slot of slots) {
+        const v = slot.type ? this.resolveType(q, slot.type, c.ref.def.start, depth + 1) : slot.init ? this.typeOf(q, slot.init, depth + 1) : null;
+        if (v) return v;
+      }
+    }
+    return null;
+  }
+
+  /** The class and its ancestors, breadth first, with their distance; external bases as modules. */
+  private lineage(ref: ClassRef, depth: number): { ref: ClassRef; level: number }[] {
+    const out: { ref: ClassRef; level: number }[] = [];
+    const seen = new Set<string>();
+    let frontier = [ref];
+    for (let level = 0; frontier.length > 0 && level <= MAX_INFER_DEPTH; level++) {
+      const next: ClassRef[] = [];
+      for (const r of frontier) {
+        const key = symbolId(r.file, r.def.qualified);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ref: r, level });
+        for (const b of this.bases(r, depth)) if (b.k === "class") next.push(b.ref);
+      }
+      frontier = next;
+    }
+    return out;
+  }
+
+  private bases(ref: ClassRef, depth: number): Val[] {
+    if (depth > MAX_INFER_DEPTH || !this.exists(ref.file)) return [];
+    const q = this.file(ref.file);
+    const refs = [...(ref.def.cls?.bases ?? [])];
+    // Rust: traits implemented for the type in its file
+    for (const impl of q.scopes.traitImpls) if (impl.type === ref.def.name) refs.push(impl.trait);
+    return refs.map((t) => this.resolveType(q, t, ref.def.start, depth + 1)).filter((v): v is Val => v !== null);
+  }
+
+  /** Methods named name of a class or its nearest ancestor that has one. */
+  private members(ref: ClassRef, name: string, args: number, depth: number): { hits: ClassRef[]; level: number; dispatch: boolean; ext: string | null } {
+    for (const c of this.lineage(ref, depth)) {
+      // Go methods may be declared in any file of the type's package
+      const files = languageOf(c.ref.file) === "go" ? [c.ref.file, ...this.packageSiblings({ file: c.ref.file, lang: "go" })] : [c.ref.file];
+      let hits = this.find(files, (d) => d.kind === "method" && d.owner === c.ref.def.qualified && d.name === name);
+      if (hits.length === 0) continue;
+      const exact = hits.filter((h) => h.def.params === args);
+      if (exact.length > 0) hits = exact;
+      const dispatch = (c.ref.def.cls?.iface ?? false) || hits.some((h) => h.def.abstract);
+      return { hits, level: c.level, dispatch, ext: null };
+    }
+    const ext = this.lineage(ref, depth)
+      .flatMap((c) => this.bases(c.ref, depth))
+      .find((b): b is Extract<Val, { k: "ext" }> => b.k === "ext");
+    return { hits: [], level: 0, dispatch: false, ext: ext?.module ?? null };
+  }
+
+  private typeOf(p: ParsedFile, e: Expr, depth: number): Val | null {
+    if (depth > MAX_INFER_DEPTH) return null;
+    const dotted = dottedText(e);
+    if (dotted !== null && e.k === "field") {
+      const b = p.bindings.get(dotted);
+      if (b?.kind === "module") return { k: "module", files: b.files, ext: b.ext };
+    }
+    switch (e.k) {
+      case "self": {
+        const o = this.ownerAt(p, e.pos);
+        return o ? { k: "class", ref: o, static: false, conf: 1 } : null;
+      }
+      case "super":
+        return null;
+      case "name": {
+        const l = this.localAt(p, e.name, e.pos);
+        if (l) return this.localVal(p, l, depth);
+        if (IMPLICIT_THIS.has(p.lang)) {
+          const o = this.enclosing(p, e.pos)?.kind === "method" ? this.ownerAt(p, e.pos) : null;
+          const f = o ? this.fieldVal(o, e.name, depth + 1) : null;
+          if (f) return f;
+        }
+        const b = p.bindings.get(e.name);
+        if (b?.kind === "module") return { k: "module", files: b.files, ext: b.ext };
+        if (b?.kind === "name") {
+          const cls = this.find(b.files, (d) => d.kind === "class" && (d.qualified === b.name || d.name === b.name));
+          if (cls.length === 1) return { k: "class", ref: cls[0]!, static: true, conf: 1 };
+          const g = this.globalVal(b.files, b.name, depth);
+          if (g) return g;
+          return b.ext !== null ? { k: "ext", module: b.ext, type: b.name, value: false, conf: 1 } : null;
+        }
+        const found = this.findClass(p, e.name, e.pos);
+        if (found.refs.length === 1) return { k: "class", ref: found.refs[0]!, static: true, conf: 1 };
+        return this.globalVal(this.packageSiblings(p), e.name, depth);
+      }
+      case "field": {
+        const of = this.typeOf(p, e.of, depth + 1);
+        if (!of) return null;
+        if (of.k === "module") {
+          const cls = this.find(of.files, (d) => d.kind === "class" && d.qualified === e.name);
+          if (cls.length === 1) return { k: "class", ref: cls[0]!, static: true, conf: 1 };
+          const g = this.globalVal(of.files, e.name, depth);
+          if (g) return g;
+          return of.ext !== null ? { k: "ext", module: of.ext, type: e.name, value: false, conf: 1 } : null;
+        }
+        if (of.k === "class") {
+          const f = this.fieldVal(of.ref, e.name, depth + 1);
+          return f ? lowered(f, of.conf) : null;
+        }
+        // a member of an external value has an unknown type in the same module; a member of a module path stays a path
+        return of.value || of.type === null ? { ...of, type: null, value: true } : { ...of, type: `${of.type}.${e.name}` };
+      }
+      case "new":
+      case "typed":
+        return this.resolveType(p, e.type, e.pos, depth + 1);
+      case "call": {
+        const recv = e.recv ? this.typeOf(p, e.recv, depth + 1) : null;
+        // the result of an external call: a value of that module whose type skim does not know
+        if (recv?.k === "ext") return { ...recv, type: null, value: true };
+        if (recv?.k === "module" && recv.ext !== null && recv.files.length === 0) return { k: "ext", module: recv.ext, type: null, value: true, conf: 1 };
+        const r = this.resolve(p, { recv: e.recv, opaque: false, name: e.name, pos: e.pos, args: e.args, isNew: false }, depth + 1);
+        if (r.ambiguous) return null;
+        if (r.hits.length === 0) {
+          if (recv?.k === "class" && recv.static && e.name === "new") return { k: "class", ref: recv.ref, static: false, conf: recv.conf };
+          if (r.module !== null) return { k: "ext", module: r.module, type: null, value: true, conf: 1 };
+          return null;
+        }
+        const results = r.hits.map((h) => this.resultOf(h, depth + 1));
+        const first = results[0];
+        if (!first || results.some((v) => v === null || !sameVal(v, first))) return null;
+        return lowered(first, r.confidence);
+      }
+    }
+  }
+
+  /** What calling a definition yields: an instance of a class, else the declared or inferred return type. */
+  private resultOf(h: ClassRef, depth: number): Val | null {
+    if (h.def.kind === "class") return { k: "class", ref: h, static: false, conf: 1 };
+    const q = this.file(h.file);
+    if (h.def.returns) return this.resolveType(q, h.def.returns, h.def.start + 1, depth + 1);
+    const vals = h.def.returnExprs.map((x) => this.typeOf(q, x, depth + 1));
+    const first = vals[0];
+    return first && vals.every((v) => v !== null && sameVal(v, first)) ? first : null;
+  }
+
+  private targetsOf(hits: readonly ClassRef[]): Target[] {
+    return sortBy(
+      hits.map((h) => ({ id: symbolId(h.file, h.def.qualified), kind: h.def.kind })),
+      (t) => [t.id],
     );
   }
+
+  private found(hits: ClassRef[], confidence: number, detail: string): Resolution {
+    return { targets: this.targetsOf(hits), hits, confidence, detail, module: null, ambiguous: false };
+  }
+
+  private ext(module: string, name: string, confidence: number, detail: string): Resolution {
+    return { targets: [{ id: `ext:${module}#${name}`, kind: "function" }], hits: [], confidence, detail, module, ambiguous: false };
+  }
+
+  private viaMembers(ref: ClassRef, site: Site, conf: number, skipOwn: boolean, depth: number): Resolution {
+    const start = skipOwn ? this.bases(ref, depth).filter((b): b is Extract<Val, { k: "class" }> => b.k === "class") : [{ ref }];
+    for (const s of start) {
+      const m = this.members(s.ref, site.name, site.args, depth + 1);
+      if (m.hits.length === 0) {
+        if (m.ext !== null) return { ...NONE, module: m.ext };
+        continue;
+      }
+      const level = m.dispatch ? DISPATCH_CONFIDENCE : m.level === 0 && !skipOwn ? TYPED_CONFIDENCE : HIERARCHY_CONFIDENCE;
+      const how = m.dispatch ? "dispatch" : m.level === 0 && !skipOwn ? "declared type" : "inherited";
+      return this.found(m.hits, Math.min(level, conf), `${how} ${s.ref.def.qualified}`);
+    }
+    return NONE;
+  }
+
+  /** A receiver of unknown type: the method only when exactly one visible file declares one of that name. */
+  private byName(p: ParsedFile, site: Site): Resolution {
+    const files = [...new Set([p.file, ...this.packageSiblings(p), ...p.imports.flatMap((i) => i.files)])].sort();
+    const hits = this.find(files, (d) => d.kind === "method" && d.name === site.name);
+    if (hits.length === 1) return this.found(hits, NAME_CONFIDENCE, "name match, receiver type unknown");
+    if (hits.length > 1) return { ...NONE, ambiguous: true, detail: `${hits.length} candidates named ${site.name}, receiver type unknown` };
+    return NONE;
+  }
+
+  /** Top-level definitions named name in files (Python: the last definition wins). */
+  private topLevel(p: ParsedFile, files: readonly string[], name: string, args: number): ClassRef[] {
+    let hits = this.find(files, (d) => d.qualified === name || d.qualified.startsWith(`${name}@`));
+    if (hits.length > 1 && p.lang === "python") hits = [hits.reduce((a, b) => (b.def.start > a.def.start && b.file === a.file ? b : a))];
+    if (hits.length > 1) {
+      const exact = hits.filter((h) => h.def.params === args);
+      if (exact.length > 0) hits = exact;
+    }
+    return hits;
+  }
+
+  private resolve(p: ParsedFile, site: Site, depth = 0): Resolution {
+    if (depth > MAX_INFER_DEPTH) return NONE;
+    const { recv, name, pos } = site;
+    const one = (hits: ClassRef[], confidence: number, detail: string): Resolution | null => {
+      if (hits.length === 0) return null;
+      if (hits.length === 1) return this.found(hits, confidence, detail);
+      return { ...NONE, ambiguous: true, detail: `${hits.length} candidates named ${name}` };
+    };
+    if (site.isNew) {
+      const found = this.findClass(p, name, pos);
+      return one(found.refs, TYPED_CONFIDENCE, "constructor") ?? (found.ext !== null ? this.ext(found.ext, name, TYPED_CONFIDENCE, "constructor (external)") : NONE);
+    }
+    if (recv === null) {
+      if (site.opaque) return this.byName(p, site);
+      const local = this.localAt(p, name, pos);
+      // a call through a local variable holding a function value
+      if (local && !local.global) return NONE;
+      const encl = this.enclosing(p, pos);
+      if (IMPLICIT_THIS.has(p.lang) && encl && (encl.kind === "method" || encl.kind === "class")) {
+        const owner = this.ownerAt(p, pos);
+        if (owner) {
+          const r = this.viaMembers(owner, site, 1, false, depth);
+          if (r.targets.length > 0) return r;
+        }
+      }
+      const binding = p.bindings.get(name);
+      if (binding?.kind === "name") {
+        const hits = this.topLevel(p, binding.files, binding.name, site.args);
+        return one(hits, TYPED_CONFIDENCE, "imported name") ?? (binding.ext !== null ? this.ext(binding.ext, binding.name, TYPED_CONFIDENCE, "imported name (external)") : NONE);
+      }
+      const lexical =
+        one(this.topLevel(p, [p.file], name, site.args), TYPED_CONFIDENCE, "same file") ??
+        one(
+          this.find([p.file], (d) => d.name === name && d.kind === "function" && encl !== null && d.start > encl.start && d.end <= encl.end),
+          TYPED_CONFIDENCE,
+          "nested function",
+        ) ??
+        one(this.topLevel(p, this.packageSiblings(p), name, site.args), TYPED_CONFIDENCE, "same package") ??
+        one(this.topLevel(p, this.starFiles(p), name, site.args), NAME_CONFIDENCE, "name match in a wildcard import");
+      return lexical ?? NONE;
+    }
+    if (recv.k === "self" || recv.k === "super") {
+      const owner = this.ownerAt(p, pos);
+      if (!owner) return this.byName(p, site);
+      const r = this.viaMembers(owner, site, 1, recv.k === "super", depth);
+      return r.targets.length > 0 || r.module !== null ? r : recv.k === "self" ? this.byName(p, site) : NONE;
+    }
+    const v = this.typeOf(p, recv, depth + 1);
+    if (!v) return this.byName(p, site);
+    const typed = this.viaValue(p, v, site, depth);
+    const receiverType = v.k === "class" ? v.ref.def.name : v.k === "ext" && v.value && v.type !== null ? v.type.slice(v.type.lastIndexOf(".") + 1) : undefined;
+    return receiverType === undefined ? typed : { ...typed, receiverType };
+  }
+
+  private viaValue(p: ParsedFile, v: Val, site: Site, depth: number): Resolution {
+    const { name } = site;
+    const one = (hits: ClassRef[], confidence: number, detail: string): Resolution | null => {
+      if (hits.length === 0) return null;
+      if (hits.length === 1) return this.found(hits, confidence, detail);
+      return { ...NONE, ambiguous: true, detail: `${hits.length} candidates named ${name}` };
+    };
+    switch (v.k) {
+      case "module": {
+        const hits = this.topLevel(p, v.files, name, site.args);
+        return one(hits, TYPED_CONFIDENCE, "module member") ?? (v.ext !== null ? this.ext(v.ext, name, TYPED_CONFIDENCE, "module member (external)") : NONE);
+      }
+      case "ext":
+        // a value of an unknown external type still binds the call to its module (for the effect catalog)
+        if (v.type === null) return { ...NONE, module: v.module, detail: "external value" };
+        return this.ext(v.module, `${v.type}.${name}`, Math.min(TYPED_CONFIDENCE, v.conf), v.value ? "external type" : "external module member");
+      case "class": {
+        const r = this.viaMembers(v.ref, site, v.conf, false, depth);
+        if (r.targets.length > 0 || r.module !== null) return r;
+        if (v.static && name === "new") return this.found([v.ref], Math.min(TYPED_CONFIDENCE, v.conf), "constructor");
+        return NONE;
+      }
+    }
+  }
+
+  /** "overrides" edges from methods to the member they implement in declared bases, plus structural ones (see structuralOverrides). */
+  private overrides(p: ParsedFile): Override[] {
+    const out: Override[] = p.lang === "go" || p.lang === "python" ? this.structuralOverrides(p) : [];
+    if (p.lang === "go") return out;
+    for (const d of p.defs) {
+      if (d.kind !== "method" || d.owner === null) continue;
+      const owner = p.defs.find((x) => x.kind === "class" && x.qualified === d.owner);
+      const ref: ClassRef = owner ? { file: p.file, def: owner } : (this.ownerAt(p, d.start) ?? { file: p.file, def: d });
+      const traits = p.scopes.traitImpls.filter((t) => t.start <= d.start && d.end <= t.end).map((t) => this.resolveType(p, t.trait, d.start, 1));
+      const bases = [...(owner ? this.bases(ref, 0) : []), ...traits].filter((b): b is Extract<Val, { k: "class" }> => b !== null && b.k === "class");
+      for (const b of bases) {
+        const m = this.members(b.ref, d.name, d.params, 1);
+        for (const h of m.hits) {
+          out.push({ fromId: symbolId(p.file, d.qualified), toId: symbolId(h.file, h.def.qualified), line: d.range.startLine, confidence: TYPED_CONFIDENCE, detail: `overrides ${h.def.qualified}` });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Go interfaces and Python Protocols are satisfied structurally. A file gets an "overrides" edge from each method of a type it
+   * declares to the methods of every interface in it or its dependencies whose method set the type covers
+   * (own methods plus those promoted from embedded project types), and, for each interface it declares, from
+   * the types of its dependencies that do not depend on it (those find the interface themselves). So every
+   * edge is derived from the file's dependency closure and is rebuilt when any input changes.
+   */
+  private structuralOverrides(p: ParsedFile): Override[] {
+    const deps = this.dependencies(p.file).filter((f) => languageOf(f) === p.lang);
+    const typesIn = (files: readonly string[]) => files.flatMap((f) => this.file(f).defs.filter((d) => d.kind === "class").map((def) => ({ file: f, def })));
+    const own = typesIn([p.file]);
+    const pairs: [ClassRef, ClassRef][] = [];
+    const ifaces = typesIn([p.file, ...deps]).filter((t) => t.def.cls?.iface);
+    for (const t of own) if (!t.def.cls?.iface) for (const i of ifaces) pairs.push([t, i]);
+    for (const i of own) {
+      if (!i.def.cls?.iface) continue;
+      for (const t of typesIn(deps)) {
+        if (t.def.cls?.iface || this.dependencies(t.file).includes(p.file)) continue;
+        pairs.push([t, i]);
+      }
+    }
+    const sets = new Map<string, Map<string, ClassRef>>();
+    const methodSet = (t: ClassRef, seen: Set<string> = new Set()): Map<string, ClassRef> => {
+      const key = symbolId(t.file, t.def.qualified);
+      const cached = sets.get(key);
+      if (cached) return cached;
+      const out = new Map<string, ClassRef>();
+      if (seen.has(key)) return out;
+      seen.add(key);
+      for (const f of [t.file, ...this.packageSiblings({ file: t.file, lang: p.lang })]) {
+        for (const d of this.file(f).defs) if (d.kind === "method" && d.owner === t.def.qualified && !out.has(d.name)) out.set(d.name, { file: f, def: d });
+      }
+      for (const base of this.bases(t, 0)) {
+        if (base.k !== "class") continue;
+        for (const [n, m] of methodSet(base.ref, seen)) if (!out.has(n)) out.set(n, m);
+      }
+      sets.set(key, out);
+      return out;
+    };
+    const out: Override[] = [];
+    for (const [t, i] of pairs) {
+      const wanted = methodSet(i);
+      if (wanted.size === 0) continue;
+      const have = methodSet(t);
+      if (![...wanted.keys()].every((n) => have.has(n))) continue;
+      // a nominal subclass already gets its edges from its declared bases
+      if (this.lineage(t, 0).some((c) => c.ref.file === i.file && c.ref.def.qualified === i.def.qualified)) continue;
+      for (const [n, im] of wanted) {
+        const m = have.get(n)!;
+        out.push({
+          fromId: symbolId(m.file, m.def.qualified),
+          toId: symbolId(im.file, im.def.qualified),
+          line: m.def.range.startLine,
+          confidence: DISPATCH_CONFIDENCE,
+          detail: `${t.def.qualified} implements ${i.def.qualified} (method set)`,
+        });
+      }
+    }
+    return out;
+  }
+}
+
+/** An "overrides" edge found by the scope resolver. */
+interface Override {
+  fromId: string;
+  toId: string;
+  line: number;
+  confidence: number;
+  detail: string;
+}
+
+function siteOf(call: Call): Site {
+  return { recv: call.recv, opaque: call.opaque, name: call.callee, pos: call.pos, args: call.args.length, isNew: call.isNew };
+}
+
+/** "a.b.c" as a name/field chain (self names become self). */
+function dottedExpr(text: string | null, pos: number, selfNames: readonly string[] = []): Expr | null {
+  if (text === null) return null;
+  const segs = text.split(/\.|::|\\|->/).filter((s) => s !== "");
+  if (segs.length === 0) return null;
+  let e: Expr = selfNames.includes(segs[0]!) ? { k: "self", pos } : { k: "name", name: segs[0]!, pos };
+  for (const s of segs.slice(1)) e = { k: "field", of: e, name: s, pos };
+  return e;
+}
+
+function dottedText(e: Expr): string | null {
+  if (e.k === "name") return e.name;
+  if (e.k === "field") {
+    const of = dottedText(e.of);
+    return of === null ? null : `${of}.${e.name}`;
+  }
+  return null;
+}
+
+/** A value with its inference confidence capped (module bindings carry none). */
+function lowered(v: Val, conf: number): Val {
+  return v.k === "module" ? v : { ...v, conf: Math.min(v.conf, conf) };
+}
+
+function sameVal(a: Val, b: Val): boolean {
+  if (a.k !== b.k) return false;
+  if (a.k === "class" && b.k === "class") return a.ref.file === b.ref.file && a.ref.def.qualified === b.ref.def.qualified && a.static === b.static;
+  if (a.k === "ext" && b.k === "ext") return a.module === b.module && a.type === b.type && a.value === b.value;
+  return a.k === "module" && b.k === "module" && a.files.join() === b.files.join() && a.ext === b.ext;
 }
 
 /** Version of the import-resolution inputs outside the file graph (go.mod, Cargo.toml) for the Merkle salt. */

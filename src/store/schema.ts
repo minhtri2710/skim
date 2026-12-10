@@ -1,7 +1,7 @@
 export const SCHEMA_VERSION = 1;
 
 const PROVENANCE = `
-  prov_source TEXT NOT NULL CHECK (prov_source IN ('ast','type','syntax','declaration','scan','rule','decision','git')),
+  prov_source TEXT NOT NULL CHECK (prov_source IN ('ast','type','syntax','scope','declaration','scan','rule','decision','git')),
   prov_file TEXT NOT NULL,
   prov_start_line INTEGER NOT NULL,
   prov_end_line INTEGER NOT NULL,
@@ -55,6 +55,7 @@ CREATE TABLE edges (
 ) STRICT;
 CREATE INDEX edges_from ON edges(from_id);
 CREATE INDEX edges_to ON edges(to_id);
+CREATE INDEX edges_prov_file ON edges(prov_file);
 
 CREATE TABLE effects (
   symbol_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,

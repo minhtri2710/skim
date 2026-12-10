@@ -12,8 +12,10 @@ interface CallView {
   callee: string;
   /** Receiver text, or null for a plain call. */
   receiver: string | null;
-  /** External module the receiver is bound to by an import ("requests"), or the package of a typed call. */
+  /** External module the receiver is bound to by an import or a declared/inferred type ("requests"), or the package of a typed call. */
   receiverModule: string | null;
+  /** Declared or inferred type name of the receiver ("JdbcTemplate", "Session"), when known. */
+  receiverType?: string | null;
   /** External modules the file imports. */
   modules: readonly string[];
   args: readonly Arg[];
@@ -72,10 +74,11 @@ export function matchEffect(catalog: Catalog, c: CallView): EffectMatch | null {
   for (const r of catalog.effects) {
     if (!r.languages.includes(c.language) || !r.member.test(c.callee)) continue;
     if (r.module) {
-      const modules = r.bound ? (c.receiverModule === null ? [] : [c.receiverModule]) : c.modules;
+      // a receiver bound to a module (by import or by its type) is checked against that module only
+      const modules = c.receiverModule !== null ? [c.receiverModule] : r.bound ? [] : c.modules;
       if (!modules.some((m) => r.module!.test(m))) continue;
     }
-    if (r.receiver && (c.receiver === null || !r.receiver.test(c.receiver))) continue;
+    if (r.receiver && !((c.receiver !== null && r.receiver.test(c.receiver)) || (c.receiverType && r.receiver.test(c.receiverType)))) continue;
     const m = r.effect(c);
     if (m) return m;
   }

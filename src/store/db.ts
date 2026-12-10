@@ -413,10 +413,12 @@ export class Store {
 
   /**
    * Removes the file row; its symbols cascade, and their edges, effects and entry points cascade from them.
-   * Entry points the file registers for handlers declared elsewhere are owned by the file through provenance.
+   * Entry points the file registers for handlers declared elsewhere, and edges it derives between symbols of
+   * other files (Go interface implementations), are owned by the file through provenance.
    */
   deleteFactsForFile(path: string): void {
     this.db.query("DELETE FROM entry_points WHERE prov_file = $path").run({ path });
+    this.db.query("DELETE FROM edges WHERE prov_file = $path").run({ path });
     this.db.query("DELETE FROM files WHERE path = $path").run({ path });
   }
 

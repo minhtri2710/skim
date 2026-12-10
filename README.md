@@ -39,7 +39,7 @@ skim install        # register the MCP server with your coding agents (see below
 | Language | Depth | What you get |
 | --- | --- | --- |
 | TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact call resolution, statement slices, flow maps, cross-function taint |
-| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved by name (confidence 0.6, 0.4 when ambiguous); Python, Go and Java also get side effects, entry points and taint within one function (confidence 0.5) |
+| Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash | syntax (tree-sitter) | symbols, imports, calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved); Python, Go and Java also get side effects, entry points and taint within one function (confidence 0.5) |
 | Other recognized languages (Kotlin, Swift, Scala, Lua, Dart, Elixir, Perl, SQL, CSS) | file only | language and hash |
 
 Built-in side effects and entry points: TS/JS (pg, mysql2, Prisma, TypeORM, Mongoose, knex, drizzle,
