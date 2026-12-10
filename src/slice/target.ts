@@ -53,7 +53,8 @@ export function parseTarget(text: string, ws: Workspace): ParsedTarget {
   return { file, lines: { start, end } };
 }
 
-function editDistance(a: string, b: string): number {
+/** Case-insensitive Levenshtein distance. */
+export function editDistance(a: string, b: string): number {
   const x = a.toLowerCase();
   const y = b.toLowerCase();
   let prev = Array.from({ length: y.length + 1 }, (_, j) => j);

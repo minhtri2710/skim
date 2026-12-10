@@ -52,11 +52,9 @@ export function searchSymbols(store: Store, query: string, limit: number): Symbo
     .filter((x): x is { s: SymbolFact; r: number } => x.r !== null)
     .sort((a, b) => a.r - b.r || (a.s.id < b.s.id ? -1 : a.s.id > b.s.id ? 1 : 0))
     .slice(0, limit)
-    .map(({ s }) => ({
-      target: displayTarget(s.id),
-      kind: s.kind,
-      lines: `${s.range.startLine}-${s.range.endLine}`,
-      exported: s.exported,
-      signature: s.signature,
-    }));
+    .map(({ s }) => symbolHit(s));
+}
+
+export function symbolHit(s: SymbolFact): SymbolHit {
+  return { target: displayTarget(s.id), kind: s.kind, lines: `${s.range.startLine}-${s.range.endLine}`, exported: s.exported, signature: s.signature };
 }

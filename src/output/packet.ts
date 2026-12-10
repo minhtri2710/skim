@@ -16,7 +16,12 @@ type Tool =
   | "slice"
   | "blast"
   | "check"
-  | "guide";
+  | "guide"
+  | "show"
+  | "discover"
+  | "deps"
+  | "overview"
+  | "compare";
 
 type StepArgs = Record<string, string | number | boolean>;
 
@@ -91,6 +96,11 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   blast: (a) => ["blast", a.base !== undefined && `--base=${a.base}`, a.head !== undefined && `--head=${a.head}`],
   check: (a) => ["check", a.rule !== undefined && `--rule=${a.rule}`],
   guide: () => ["guide"],
+  show: (a) => ["show", String(a.targets)],
+  discover: (a) => ["discover", String(a.query), a.in !== undefined && `--in=${a.in}`, a.regex === true && "--regex", a.scope !== undefined && `--scope=${a.scope}`],
+  deps: (a) => ["deps", String(a.file)],
+  overview: (a) => ["overview", a.scope !== undefined && `--scope=${a.scope}`],
+  compare: (a) => ["compare", String(a.a), String(a.b)],
 };
 
 export function renderStep(step: NextStep, surface: Surface): string {

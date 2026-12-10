@@ -3,7 +3,9 @@ import { defaultBase, diff, indexAtCommit, pathMap, repoOf, revParse } from "./b
 import { currentVerdict, decideFindings, type VerdictState } from "./decide/decide.ts";
 import { GUIDE } from "./guide.ts";
 import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
-import type { EffectFact, FindingFact, Provenance, SymbolFact } from "./model.ts";
+import type { FindingFact, Provenance, SymbolFact } from "./model.ts";
+import { AST, symbolEvidence } from "./nav/context.ts";
+import { effectText } from "./nav/outline.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
 import { runChecks } from "./rules/check.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
@@ -12,7 +14,7 @@ import type { IntraSlice } from "./slice/intra.ts";
 import { neighborhood, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
 import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
 import { SourceView, SYNTAX_ONLY_CAVEAT } from "./slice/source.ts";
-import { displayTarget, lineTarget, normalizeFile, resolveTarget, TargetError } from "./slice/target.ts";
+import { displayTarget, lineTarget, resolveTarget, TargetError } from "./slice/target.ts";
 import type { Store } from "./store/db.ts";
 import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
 
@@ -57,21 +59,11 @@ export class Session {
   }
 }
 
-const AST: EvidenceSource = { source: "ast", confidence: 1 };
-/** Symbols of tree-sitter files are syntax facts: their names and ranges are exact, their resolution is not. */
-const SYNTAX: EvidenceSource = { source: "syntax", confidence: 1 };
-
-function symbolEvidence(session: Session, file: string): EvidenceSource {
-  return session.source.hasStatements(file) ? AST : SYNTAX;
-}
 
 function ev(p: Pick<Provenance, "source" | "confidence">): EvidenceSource {
   return { source: p.source, confidence: p.confidence };
 }
 
-function effectText(e: EffectFact): string {
-  return `${e.kind} ${e.operation} ${e.target}${e.idempotent ? " (idempotent)" : ""}`;
-}
 
 function intraLines(s: IntraSlice): string[] {
   const lines = s.lines.map((l) => `${String(l.startLine).padStart(4)}${l.endLine !== l.startLine ? `-${l.endLine}` : ""} [${l.reason}] ${l.text}`);
@@ -112,49 +104,6 @@ export function symbolSearch(session: Session, query: string, limit: number): Pa
     caveats: [],
     next: first ? [{ tool: "context", args: { target: first.target } }, { tool: "outline", args: { file: first.target.slice(0, first.target.lastIndexOf(":")) } }] : [],
     data: hits,
-  };
-}
-
-interface OutlineData {
-  file: string;
-  symbols: { target: string; kind: string; exported: boolean; lines: string; depth: number; signature: string; entryPoints: string[]; effects: string[] }[];
-}
-
-export function outline(session: Session, fileText: string): Packet<OutlineData> {
-  const file = normalizeFile(fileText, session.workspace);
-  const all = session.store.listSymbols(file);
-  if (all.length === 0) throw new TargetError(`"${file}" is not an indexed source file`);
-  const graph = session.graph;
-  const stack: SymbolFact[] = [];
-  const symbols: OutlineData["symbols"] = [];
-  for (const s of all) {
-    if (s.kind === "module") continue;
-    while (stack.length > 0 && stack[stack.length - 1]!.range.endLine < s.range.startLine) stack.pop();
-    const depth = stack.length;
-    stack.push(s);
-    symbols.push({
-      target: displayTarget(s.id),
-      kind: s.kind,
-      exported: s.exported,
-      lines: `${s.range.startLine}-${s.range.endLine}`,
-      depth,
-      signature: s.signature,
-      entryPoints: graph.entryPointsOf(s.id).map((e) => `${e.kind} ${e.detail}`),
-      effects: graph.effectsOf(s.id).map(effectText),
-    });
-  }
-  const lines = symbols.map((s) => {
-    const marks = [...s.entryPoints.map((e) => `entry: ${e}`), ...s.effects.map((e) => `effect: ${e}`)];
-    return `${"  ".repeat(s.depth)}${s.target}  [${s.kind}${s.exported ? ", exported" : ""}] lines ${s.lines}${s.signature ? `  ${s.signature}` : ""}${marks.length > 0 ? `  {${marks.join("; ")}}` : ""}`;
-  });
-  const firstFn = symbols.find((s) => s.kind !== "variable" && s.kind !== "class") ?? symbols[0];
-  return {
-    title: `outline of ${file}`,
-    sections: [{ title: `Symbols (${symbols.length})`, lines: lines.length > 0 ? lines : ["no symbols besides top-level statements"] }],
-    evidence: [symbolEvidence(session, file)],
-    caveats: [],
-    next: firstFn ? [{ tool: "context", args: { target: firstFn.target } }] : [{ tool: "context", args: { target: `${file}:1` } }],
-    data: { file, symbols },
   };
 }
 

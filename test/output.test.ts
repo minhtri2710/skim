@@ -96,6 +96,15 @@ describe("cli read commands", () => {
     expect(run("outline", "src/missing.ts").code).toBe(2);
   });
 
+  test("discover exits 1 with Try hints on zero matches; show reads comma lists", () => {
+    const miss = run("discover", "zzqqxxyy");
+    expect(miss.code).toBe(1);
+    expect(miss.out).toContain("Try:");
+    const shown = run("show", "src/db.ts:1-2,8", "--json");
+    expect(shown.code).toBe(0);
+    expect((JSON.parse(shown.out) as { data: { parts: { target: string }[] } }).data.parts.map((p) => p.target)).toEqual(["src/db.ts:1-2", "src/db.ts:8"]);
+  });
+
   test("context of a line target includes the flow map and the statement slice", () => {
     const r = run("context", "src/consumers/payment.ts:10");
     expect(r.code).toBe(0);

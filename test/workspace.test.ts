@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { isStale } from "../src/index/indexer.ts";
-import { outline, Session } from "../src/ops.ts";
+import { outline } from "../src/nav/outline.ts";
+import { Session } from "../src/ops.ts";
 import { runChecks } from "../src/rules/check.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { discoverFiles, loadWorkspace } from "../src/workspace/workspace.ts";
@@ -75,7 +76,8 @@ describe("workspace", () => {
     const findings = runChecks(session.workspace, store).map((f) => `${f.ruleId} ${f.location.file}`);
     expect(findings).toContain("idempotency alpha/src/routes/webhooks.ts");
     expect(findings).toContain("idempotency beta/src/routes/webhooks.ts");
-    expect(outline(session, "beta/src/db.ts").data.symbols.map((s) => s.target)).toContain("beta/src/db.ts:saveOrder");
+    const data = outline(session, "beta/src/db.ts").data;
+    expect(data.format === "code" ? data.symbols.map((s) => s.target) : []).toContain("beta/src/db.ts:saveOrder");
     expect(outline(session, join(root, "..", "alpha", "src", "db.ts")).data.file).toBe("alpha/src/db.ts");
   });
 

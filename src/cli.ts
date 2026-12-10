@@ -3,7 +3,13 @@ import { resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { EXIT_CODES } from "./blast/blast.ts";
 import { serveStdio } from "./mcp/server.ts";
-import { blast, callPath, check, context, guide, indexPacket, neighbors, outline, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
+import { compare } from "./nav/compare.ts";
+import { deps } from "./nav/deps.ts";
+import { discover, type DiscoverIn } from "./nav/discover.ts";
+import { outline } from "./nav/outline.ts";
+import { overview } from "./nav/overview.ts";
+import { show } from "./nav/show.ts";
+import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch, type SliceMode } from "./ops.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
 import { toSarif } from "./rules/sarif.ts";
 import { DEFAULT_DEPTH } from "./slice/slice.ts";
@@ -22,7 +28,7 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "outline", "blast", "check", "mcp", "guide"] as const;
+const COMMANDS = ["index", "query", "slice", "context", "outline", "show", "discover", "deps", "overview", "compare", "blast", "check", "mcp", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
@@ -37,7 +43,16 @@ Commands:
                                                  backward: callers up to entry points
                                                  intra: statement slice of the calls on a <relpath>:<line> target
   context <target>                               Source, callers, callees, effects and flow map of a target
-  outline <file>                                 Symbols of a file with line ranges and signatures
+  outline <file>                                 Symbols of code; headings of markdown; keys of yaml/json (depth 2);
+                                                 the first lines of other text
+  show <target>[,<target>...]                    Numbered lines of files, ranges (f:3-9,20-25), symbols (f:name),
+                                                 markdown sections (f.md:Heading) and yaml/json keys (f.yaml:a.b)
+  discover <query> [--in code|comments|strings|all] [--regex] [--scope path]
+                                                 Symbols by name, then file paths, then text in workspace files
+  deps <file>                                    Imports, external modules and dependents of a file (any language)
+  overview [--scope path]                        Languages, directories, entry points, most-imported modules and
+                                                 side effects per project
+  compare <target-a> <target-b>                  Signature, size, callers, callees and effects side by side
   blast [--base <ref>] [--head <ref>]            Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
                                                  base: merge-base with origin/main, else main, else HEAD~1
                                                  head: the working tree unless given
@@ -100,7 +115,8 @@ function parseArgs(argv: string[], cwd: string): ParsedArgs {
   };
 }
 
-const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget"]);
+const VALUE_FLAGS = new Set(["root", "base", "head", "format", "rule", "limit", "depth", "budget", "in", "scope"]);
+const DISCOVER_IN: readonly DiscoverIn[] = ["code", "comments", "strings", "all"];
 
 function isCommand(name: string): name is Command {
   return (COMMANDS as readonly string[]).includes(name);
@@ -166,6 +182,26 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
   switch (command) {
     case "outline":
       return emit(args, outline(session, one(args, "file")));
+    case "show":
+      if (args.positionals.length === 0) throw new UsageError("show takes one or more targets");
+      return emit(args, show(session, args.positionals.join(",")));
+    case "discover": {
+      const where = stringFlag(args, "in") ?? "all";
+      if (!(DISCOVER_IN as readonly string[]).includes(where)) throw new UsageError(`--in must be one of ${DISCOVER_IN.join(", ")}`);
+      return discover(session, one(args, "query"), { in: where as DiscoverIn, regex: args.flags.has("regex"), scope: stringFlag(args, "scope") ?? "" }).then((p) =>
+        emit(args, p, p.data.symbols.length + p.data.files.length + p.data.text.length > 0 ? 0 : 1),
+      );
+    }
+    case "deps":
+      return emit(args, deps(session, one(args, "file")));
+    case "overview":
+      noArgs(args, 0);
+      return emit(args, overview(session, stringFlag(args, "scope") ?? ""));
+    case "compare": {
+      const [a, b, ...rest] = args.positionals;
+      if (a === undefined || b === undefined || rest.length > 0) throw new UsageError("compare takes two targets");
+      return emit(args, compare(session, a, b));
+    }
     case "context":
       return emit(args, context(session, one(args, "target")));
     case "slice": {

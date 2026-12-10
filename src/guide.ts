@@ -24,8 +24,19 @@ Files: git-tracked and untracked-but-not-ignored files (a directory walk outside
 exclude regexes of .skim-rules.yaml.
 
 Which tool for which question (CLI command / MCP tool):
+  What is this codebase?              skim overview [--scope dir]   / skim_overview
   Where is X defined?                 skim query symbol X           / skim_symbol_search
+  Where does X occur at all?          skim discover X [--in code|comments|strings|all] [--regex] [--scope dir]
+                                                                    / skim_discover
+      symbols first, then file paths, then text lines tagged code/comment/string
+  Read code or docs                   skim show <t>[,<t>...]        / skim_show
+      files, line ranges (f:3-9,20-25), symbols (f:name), markdown sections (f.md:Heading),
+      yaml/json keys (f.yaml:a.b)
+  What does a file import / who imports it?
+                                      skim deps <file>              / skim_deps
+  How do two functions differ?        skim compare <a> <b>          / skim_compare
   What is in this file?               skim outline <file>            / skim_outline
+      symbols of code, headings of markdown, keys of yaml/json, first lines of other text
   What does this code do and touch?   skim context <target>          / skim_context
       source, flow map (decisions, loops, actions, exits with reads/writes/calls),
       direct callers and callees, own and transitive side effects

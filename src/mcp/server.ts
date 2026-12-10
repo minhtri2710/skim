@@ -3,7 +3,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import pkg from "../../package.json" with { type: "json" };
-import { blast, callPath, check, context, guide, indexPacket, neighbors, outline, Session, slice, symbolSearch } from "../ops.ts";
+import { compare } from "../nav/compare.ts";
+import { deps } from "../nav/deps.ts";
+import { discover } from "../nav/discover.ts";
+import { outline } from "../nav/outline.ts";
+import { overview } from "../nav/overview.ts";
+import { show } from "../nav/show.ts";
+import { blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
 import { open } from "../store/db.ts";
@@ -72,8 +78,62 @@ function createServer(root: string): { server: McpServer; close: () => void } {
   );
   server.registerTool(
     "skim_outline",
-    { title: "File outline", description: "Symbols of one file with line ranges, signatures, entry points and side effects.", inputSchema: { file: z.string().min(1).describe("root-relative file path"), budget: BUDGET }, annotations: readOnly },
+    {
+      title: "File outline",
+      description: "Structure of any workspace file: symbols of code (line ranges, signatures, entry points, side effects), markdown headings, YAML/JSON keys to depth 2, or the first lines of other text.",
+      inputSchema: { file: z.string().min(1).describe("root-relative file path"), budget: BUDGET },
+      annotations: readOnly,
+    },
     read((a: { file: string; budget?: number | undefined }) => outline(session, a.file)),
+  );
+  server.registerTool(
+    "skim_show",
+    {
+      title: "Read source",
+      description:
+        'Numbered lines of one or more comma-separated targets: a file, line ranges ("src/a.ts:3-9,20-25"), a symbol ("src/a.ts:Class.method"), a markdown section ("README.md:Install") or a YAML/JSON key ("config.yaml:server.port").',
+      inputSchema: { targets: z.string().min(1), budget: BUDGET },
+      annotations: readOnly,
+    },
+    read((a: { targets: string; budget?: number | undefined }) => show(session, a.targets)),
+  );
+  server.registerTool(
+    "skim_discover",
+    {
+      title: "Discover",
+      description: "Find where a name or text occurs: matching symbols first, then file paths, then lines of workspace files classified as code, comment or string. Smart case; zero matches return recovery hints.",
+      inputSchema: {
+        query: z.string().min(1),
+        in: z.enum(["code", "comments", "strings", "all"]).default("all"),
+        regex: z.boolean().default(false),
+        scope: z.string().default("").describe("restrict to a file or directory (root-relative)"),
+        budget: BUDGET,
+      },
+      annotations: readOnly,
+    },
+    read((a: { query: string; in: "code" | "comments" | "strings" | "all"; regex: boolean; scope: string; budget?: number | undefined }) =>
+      discover(session, a.query, { in: a.in, regex: a.regex, scope: a.scope }),
+    ),
+  );
+  server.registerTool(
+    "skim_deps",
+    { title: "File dependencies", description: "Project files a file imports, the external modules it uses, and the project files that import it, for any indexed language.", inputSchema: { file: z.string().min(1), budget: BUDGET }, annotations: readOnly },
+    read((a: { file: string; budget?: number | undefined }) => deps(session, a.file)),
+  );
+  server.registerTool(
+    "skim_overview",
+    {
+      title: "Codebase overview",
+      description: "Skeleton of each project: languages with file counts and analysis depth, directories, entry points, most-imported modules and side-effect summary. Start here in an unknown codebase.",
+      inputSchema: { scope: z.string().default("").describe("restrict to a directory (root-relative)"), budget: BUDGET },
+      annotations: readOnly,
+    },
+    read((a: { scope: string; budget?: number | undefined }) => overview(session, a.scope)),
+  );
+  server.registerTool(
+    "skim_compare",
+    { title: "Compare targets", description: "Two targets side by side: signature, size, direct callers and callees (shared and distinct) and transitive side effects.", inputSchema: { a: TARGET, b: TARGET, budget: BUDGET }, annotations: readOnly },
+    read((a: { a: string; b: string; budget?: number | undefined }) => compare(session, a.a, a.b)),
   );
   server.registerTool(
     "skim_context",

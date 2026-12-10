@@ -50,11 +50,16 @@ describe("mcp server", () => {
       "skim_callees",
       "skim_callers",
       "skim_check",
+      "skim_compare",
       "skim_context",
+      "skim_deps",
+      "skim_discover",
       "skim_guide",
       "skim_index",
       "skim_outline",
+      "skim_overview",
       "skim_path",
+      "skim_show",
       "skim_slice",
       "skim_symbol_search",
     ]);
@@ -100,6 +105,11 @@ describe("mcp server", () => {
     expect(path.json.data.path).toEqual(["src/routes/orders.ts:callback@9", "src/domain/pricing.ts:totalCents", "src/util/money.ts:toCents"]);
     const slice = await call("skim_slice", { target: "src/routes/webhooks.ts:16", mode: "intra" });
     expect(slice.text).toContain("[control] if (event.type === \"payment_intent.succeeded\") {");
+    const shown = await call("skim_show", { targets: "src/db.ts:saveOrder" });
+    expect(shown.text).toContain("8|   return prisma.order.create({ data: order });");
+    expect(shown.json.next).toContain('skim_context {"target":"src/db.ts:saveOrder"}');
+    const found = await call("skim_discover", { query: "saveOrder", in: "code" });
+    expect((found.json.data.symbols as { target: string }[])[0]!.target).toBe("src/db.ts:saveOrder");
     const outline = await call("skim_outline", { file: "src/routes/webhooks.ts" });
     expect(outline.text).toContain("entry: webhook POST /webhooks/stripe/refunds; effect: db-write upsert refund (idempotent)");
   });
