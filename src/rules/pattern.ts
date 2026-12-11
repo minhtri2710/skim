@@ -259,6 +259,7 @@ const WRAPPERS: Partial<Record<Language, [string, string][]>> = {
   scala: [["", ""], ["object _P {\n  def _m = {\n", "\n  }\n}"], ["object _P {\n", "\n}"]],
   dart: [["", ""], ["void _f() {\n", "\n}"], ["void _f() {\n", ";\n}"], ["class _P {\n", "\n}"]],
   elixir: [["", ""], ["defmodule P_ do\n", "\nend"]],
+  lua: [["", ""], ["local _ = ", ""], ["function _f()\n", "\nend"]],
 };
 
 function compileSnippet(snippet: string, lang: Language, grammars: Grammars, where: string): Pat {

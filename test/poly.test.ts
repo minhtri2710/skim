@@ -28,13 +28,12 @@ const edges = store.listEdges();
 const edge = (from: string, to: string, kind: EdgeFact["kind"] = "calls") => edges.find((e) => e.fromId === from && e.toId === to && e.kind === kind);
 
 describe("tree-sitter languages", () => {
-  test("files are recorded with their language; unsupported languages with language and hash only", () => {
+  test("files are recorded with their language", () => {
     const files = new Map(store.listFiles().map((f) => [f.path, f.language]));
     expect(files.get("py/app/db.py")).toBe("python");
     expect(files.get("go/store/store.go")).toBe("go");
     expect(files.get("java/src/main/java/com/shop/App.java")).toBe("java");
     expect(files.get("lua/main.lua")).toBe("lua");
-    expect(store.listSymbols("lua/main.lua")).toEqual([]);
     expect(files.has("README.md")).toBe(false);
   });
 
@@ -101,6 +100,29 @@ describe("tree-sitter languages", () => {
       ["sh/run.sh#main", "sh/lib.sh#greet", "calls"],
     ];
     for (const [from, to, kind] of expected) expect([from, to, kind, edge(from, to, kind)?.provenance.source]).toEqual([from, to, kind, kind === "imports" ? "syntax" : "scope"]);
+  });
+
+  test("lua: module tables are classes, require resolves to project files, calls resolve through the returned table", () => {
+    const sym = (id: string) => {
+      const s = store.getSymbol(id);
+      return s && [s.kind, s.exported];
+    };
+    expect(sym("lua/main.lua#run")).toEqual(["function", false]);
+    expect(sym("lua/shop/orders.lua#M")).toEqual(["class", true]);
+    expect(sym("lua/shop/orders.lua#M.total")).toEqual(["method", true]);
+    expect(sym("lua/shop/util.lua#util.log")).toEqual(["method", true]);
+    const expected: [string, string, EdgeFact["kind"]][] = [
+      ["lua/main.lua#<module>", "lua/shop/orders.lua#<module>", "imports"],
+      ["lua/main.lua#<module>", "lua/shop/util.lua#<module>", "imports"],
+      ["lua/main.lua#<module>", "lua/main.lua#run", "calls"],
+      ["lua/main.lua#run", "lua/shop/orders.lua#M.total", "calls"],
+      ["lua/main.lua#run", "lua/shop/util.lua#util.log", "calls"],
+      ["lua/shop/orders.lua#M.total", "lua/shop/orders.lua#M.round", "calls"],
+    ];
+    for (const [from, to, kind] of expected) {
+      const e = edge(from, to, kind);
+      expect([from, to, kind, e?.provenance.source, e?.provenance.confidence]).toEqual([from, to, kind, kind === "imports" ? "syntax" : "scope", kind === "imports" ? 0.9 : TYPED_CONFIDENCE]);
+    }
   });
 
   test("kotlin, swift, scala, dart and elixir: symbols, imports to project files and calls through declared types", () => {

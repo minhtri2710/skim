@@ -1,12 +1,15 @@
 import { Language, Parser, Query, type Tree } from "@vscode/tree-sitter-wasm";
 import vscodePkg from "@vscode/tree-sitter-wasm/package.json" with { type: "json" };
 import extraPkg from "tree-sitter-wasms/package.json" with { type: "json" };
+import luaPkg from "@tree-sitter-grammars/tree-sitter-lua/package.json" with { type: "json" };
 import type { SyntaxLanguage } from "./registry.ts";
 /*
  * The runtime and every grammar are imported with type "file": under bun each import is the file's path in
  * node_modules, and `bun build --compile` embeds the files so that in the binary it is their embedded path.
  * @vscode/tree-sitter-wasm ships the runtime and most grammars; tree-sitter-wasms adds Kotlin, Swift, Scala, Dart
- * and Elixir, built for the same runtime ABI range.
+ * and Elixir, built for the same runtime ABI range. Lua comes from the grammar's own package
+ * (@tree-sitter-grammars/tree-sitter-lua, MIT, ABI 15): the tree-sitter-wasms Lua build (ABI 13) misparses
+ * "function f(x) return g(x) end".
  */
 import runtimeWasm from "@vscode/tree-sitter-wasm/wasm/tree-sitter.wasm" with { type: "file" };
 import bash from "@vscode/tree-sitter-wasm/wasm/tree-sitter-bash.wasm" with { type: "file" };
@@ -23,6 +26,7 @@ import elixir from "tree-sitter-wasms/out/tree-sitter-elixir.wasm" with { type: 
 import kotlin from "tree-sitter-wasms/out/tree-sitter-kotlin.wasm" with { type: "file" };
 import scala from "tree-sitter-wasms/out/tree-sitter-scala.wasm" with { type: "file" };
 import swift from "tree-sitter-wasms/out/tree-sitter-swift.wasm" with { type: "file" };
+import lua from "@tree-sitter-grammars/tree-sitter-lua/tree-sitter-lua.wasm" with { type: "file" };
 
 /** C files use the C++ grammar (the package ships no C grammar; C++ parses nearly all C). */
 const GRAMMAR: Record<SyntaxLanguage, string> = {
@@ -41,6 +45,7 @@ const GRAMMAR: Record<SyntaxLanguage, string> = {
   scala,
   dart,
   elixir,
+  lua,
 };
 
 let runtime: Promise<void> | undefined;
@@ -101,4 +106,4 @@ export async function loadGrammars(langs: Iterable<SyntaxLanguage>): Promise<Gra
 }
 
 /** Package versions of the grammars, folded into index hashes so a grammar update re-extracts every syntax file. */
-export const GRAMMAR_VERSION = `${vscodePkg.version}+${extraPkg.version}`;
+export const GRAMMAR_VERSION = `${vscodePkg.version}+${extraPkg.version}+lua${luaPkg.version}`;

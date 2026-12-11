@@ -304,6 +304,14 @@ const RAW = [
     message: "subprocess.$F runs through a shell (shell=True): pass an argument list without shell=True",
     pattern: "subprocess.$F($$$, shell=True, $$$)",
   },
+  {
+    id: "builtin/subprocess-shell",
+    language: "lua",
+    severity: "warning",
+    message: "a shell runs a command line built by concatenation ($C): validate or quote every part",
+    any: ["os.execute($C)", "io.popen($C, $$$)"],
+    where: { C: { regex: "\\.\\." } },
+  },
 ];
 
 export const BUILTIN_PATTERNS: readonly PatternRule[] = RAW.map((r) => builtinPatternRule.parse(r));

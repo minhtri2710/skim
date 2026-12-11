@@ -280,4 +280,21 @@ export const SPECS: Record<SyntaxLanguage, LanguageSpec> = {
     bodyField: "body",
     isCall: (call) => !elixirNonCall(call),
   },
+  lua: {
+    // a module-level table (local M = {}) is the class its M.f and M:f functions are members of
+    definitions: `
+      (function_declaration name: [(identifier) (dot_index_expression) (method_index_expression)] @name) @function
+      (assignment_statement (variable_list . name: [(dot_index_expression) (method_index_expression)] @name) (expression_list . value: (function_definition))) @function
+      (chunk (variable_declaration (assignment_statement (variable_list . name: (identifier) @name) (expression_list . value: (table_constructor)))) @class)
+      (chunk (assignment_statement (variable_list . name: (identifier) @name) (expression_list . value: (table_constructor))) @class)`,
+    imports: `(function_call name: (identifier) @fn (#eq? @fn "require")) @import`,
+    calls: `
+      (function_call name: (identifier) @callee) @call
+      (function_call name: (dot_index_expression table: (_) @receiver field: (identifier) @callee)) @call
+      (function_call name: (method_index_expression table: (_) @receiver method: (identifier) @callee)) @call`,
+    selfNames: ["self"],
+    // local function f and local t = {} are file-private; a module table is what the file returns
+    exported: (def) => def.type === "variable_declaration" || !def.children.some((c) => c?.type === "local"),
+    bodyField: "body",
+  },
 };

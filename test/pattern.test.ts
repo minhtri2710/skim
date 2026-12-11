@@ -128,6 +128,32 @@ describe("patterns in Kotlin, Swift, Scala, Dart and Elixir", () => {
   }
 });
 
+describe("patterns in Lua", () => {
+  test("$X, $$$X and a repeated metavariable match; \"$name\" in a Lua string is text, never a metavariable", async () => {
+    const code = [
+      "local function f(db, r, q, x, y)",
+      "  db.query(q, 1, 2)",
+      "  db.query(q)",
+      "  db.queryAll(q)",
+      "  local a = x == x",
+      "  local b = x == y",
+      '  r.send("$name")',
+      '  r.send("other")',
+      "end",
+      "",
+    ].join("\n");
+    const rules = {
+      builtinPatterns: false,
+      patterns: [
+        { id: "q", severity: "error", message: "m", language: "lua", pattern: "$DB.query($Q, $$$REST)" },
+        { id: "eq", severity: "error", message: "m", language: "lua", pattern: "local $V = $A == $A" },
+        { id: "str", severity: "error", message: "m", language: "lua", pattern: '$R.send("$S")', where: { S: { regex: "^.\\$name.$" } } },
+      ],
+    };
+    expect(lines(await run({ "app.lua": code }, rules))).toEqual(["pattern:eq app.lua:5", "pattern:q app.lua:2", "pattern:q app.lua:3", "pattern:str app.lua:7"]);
+  });
+});
+
 describe("built-in pattern pack", () => {
   const cases: [string, Record<string, string>, string[]][] = [
     [
@@ -192,8 +218,11 @@ describe("built-in pattern pack", () => {
     ],
     [
       "subprocess-shell",
-      { "sh.py": "import subprocess\nsubprocess.run('ls ' + d, shell=True)\nsubprocess.run(['ls', d])\nsubprocess.call('ls', shell=False)\n" },
-      ["sh.py:2"],
+      {
+        "sh.py": "import subprocess\nsubprocess.run('ls ' + d, shell=True)\nsubprocess.run(['ls', d])\nsubprocess.call('ls', shell=False)\n",
+        "sh.lua": "os.execute(\"ls \" .. dir)\nos.execute(\"ls\")\nlocal f = io.popen(\"cat \" .. path, \"r\")\n",
+      },
+      ["sh.lua:1", "sh.lua:3", "sh.py:2"],
     ],
   ];
   for (const [rule, files, expected] of cases) {

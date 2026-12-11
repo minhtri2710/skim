@@ -207,6 +207,12 @@ function callParts(lang: SyntaxLanguage, n: Node): { recv: Node | null; name: st
     if (member) return { recv: member.of, name: member.name, args: list };
     return fn.type === "simple_identifier" ? { recv: null, name: fn.text, args: list } : null;
   }
+  if (n.type === "function_call" && lang === "lua") {
+    const fn = field(n, "name");
+    const member = fn ? memberParts(lang, fn) : null;
+    if (member) return { recv: member.of, name: member.name, args };
+    return fn?.type === "identifier" ? { recv: null, name: fn.text, args } : null;
+  }
   switch (n.type) {
     case "call":
       if (lang === "ruby") {
@@ -281,6 +287,11 @@ function memberParts(lang: SyntaxLanguage, n: Node): { of: Node; name: string } 
       name = suffix?.type === "navigation_suffix" ? (named(suffix).find((c) => c.type === "simple_identifier") ?? null) : null;
       break;
     }
+    case "dot_index_expression":
+    case "method_index_expression":
+      of = field(n, "table");
+      name = field(n, n.type === "dot_index_expression" ? "field" : "method");
+      break;
     case "dot":
       if (lang !== "elixir") return null;
       of = field(n, "left");
@@ -449,6 +460,9 @@ function parametersOf(lang: SyntaxLanguage, node: Node): Node | null {
       return node;
     case "dart":
       return node.descendantsOfType("formal_parameter_list")[0] ?? null;
+    case "lua":
+      // M.f = function(a) end: the parameters of the function value
+      return node.type === "assignment_statement" ? field(node.descendantsOfType("function_definition")[0], "parameters") : field(node, "parameters");
     case "elixir": {
       // def name(a, b) or def name(a, b) when guard: the arguments of the head call
       let head = named(named(node).find((c) => c.type === "arguments"))[0];
@@ -778,6 +792,23 @@ export function analyzeScopes(lang: SyntaxLanguage, root: Node, defs: DefView[],
       case "for_in_clause":
         if (lang === "python") shadow(field(n, "left"), n, n.startIndex);
         break;
+      // ---- lua: local a, b = x, y declares; a plain assignment to a name is a global
+      case "assignment_statement": {
+        if (lang !== "lua") break;
+        const list = named(n).find((c) => c.type === "variable_list");
+        const exprs = named(n).find((c) => c.type === "expression_list");
+        const names = list ? fields(list, "name") : [];
+        const values = exprs ? fields(exprs, "value") : [];
+        names.forEach((nm, k) => {
+          const v = values[k];
+          // the import binding of local m = require("x") is the module; a top-level table is its own class
+          if (nm.type !== "identifier" || (v?.type === "function_call" && field(v, "name")?.text === "require")) return;
+          const stmt = n.parent?.type === "variable_declaration" ? n.parent : n;
+          const table = v?.type === "table_constructor" && stmt.parent?.type === "chunk";
+          declare(nm, stmt, table ? { name: nm.text, qualifier: null } : null, table ? null : exprOf(lang, v, self));
+        });
+        break;
+      }
       case "return_statement":
       case "return_expression":
       case "control_transfer_statement":

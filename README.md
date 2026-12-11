@@ -34,9 +34,9 @@ What skim covers from each tool it draws on, what it still lacks, and what it le
 | Tool | skim covers | skim lacks | Left out on purpose |
 | --- | --- | --- | --- |
 | coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
-| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 15 with tree-sitter), fewer framework route detectors | |
+| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
 | dependency-cruiser | `forbidden`, `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, orphans as `unusedFile`, `graph --format dot\|mermaid\|json`, `report` | the `npm-bundled`, `npm-unknown`, `aliased` and `exotic-require` dependency types; `moreThanOneDependencyType`, `couldNotResolve` and orphan conditions; dependency types beyond local/unknown for languages other than TS/JS | |
-| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 17 languages, not Lua, Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
+| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
 | cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
@@ -63,8 +63,8 @@ skim install        # register the MCP server with your coding agents (see below
 | TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint, unused files and exports |
 | Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more; Python also unused files |
 | C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above |
-| Ruby, PHP, C/C++, Bash, Kotlin, Swift, Scala, Dart, Elixir | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares |
-| Other recognized languages (Lua, Perl, SQL, CSS) | file only | language and hash |
+| Ruby, PHP, C/C++, Bash, Kotlin, Swift, Scala, Dart, Elixir, Lua | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares (Lua: a module-level table is a class, `require("a.b")` resolves to `a/b.lua` or `a/b/init.lua`, calls through a required module resolve to the table its file returns) |
+| Other recognized languages (Perl, SQL, CSS) | file only | language and hash |
 
 With `lsp.enabled`, calls the scope resolver leaves unresolved or below 0.85 in Python, Go, Java, Rust and
 C# are asked of a local language server (pyright-langserver, gopls, jdtls, rust-analyzer, csharp-ls by
@@ -77,6 +77,12 @@ Hono, Next.js routes, NestJS controllers and message handlers), Python (requests
 Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go (net/http, database/sql,
 sarama/kafka-go; gin, echo, chi) and Java (Spring JdbcTemplate, RestTemplate, WebClient, KafkaTemplate;
 `@*Mapping`, `@KafkaListener`, `@RabbitListener`). Add your own with `effects` and `entryPoints`.
+
+Grammars embedded in the binary: the tree-sitter runtime and most grammars from
+`@vscode/tree-sitter-wasm` (MIT); Kotlin, Swift, Scala, Dart and Elixir from `tree-sitter-wasms`
+(Unlicense, prebuilt from the upstream grammar repositories); Lua from
+`@tree-sitter-grammars/tree-sitter-lua` 0.4.1 (MIT, Munif Tanjim: its prebuilt `tree-sitter-lua.wasm`,
+ABI 15, installed with scripts blocked).
 
 ## Commands
 
@@ -241,7 +247,7 @@ taint:
 # notInside constrain the context; where checks a bound node's text (regex) or inferred type (type);
 # redact hides bound secrets. TS/JS match the compiler tree, other languages the tree-sitter tree.
 # Languages: typescript, javascript, python, go, java, rust, ruby, php, csharp, cpp, c, bash, kotlin,
-# swift, scala, dart, elixir. A "$name" or "#{x}" interpolation in target code is code, never a
+# swift, scala, dart, elixir, lua. A "$name" or "#{x}" interpolation in target code is code, never a
 # metavariable; in a pattern, "$X" inside a string is a literal metavariable (any string literal).
 builtinPatterns: true                   # the pattern:builtin/* pack
 patterns:

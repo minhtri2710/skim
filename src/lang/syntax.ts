@@ -130,6 +130,8 @@ interface ParsedFile {
   scopes: FileScopes;
   localsByName: Map<string, Local[]>;
   bindings: Map<string, Binding>;
+  /** Lua: the name of the table the file returns (return M), whose members require() callers reach. */
+  moduleTable: string | null;
 }
 
 /** A project class or type (class, struct, interface, trait, module-like container) in a file. */
@@ -209,6 +211,13 @@ function stringContent(n: Node | null | undefined): string | null {
     if (s !== null) return s;
   }
   return null;
+}
+
+/** The identifier of a Lua file's top-level return statement (return M), or null. */
+function luaModuleTable(root: Node): string | null {
+  const ret = root.namedChildren.find((c) => c?.type === "return_statement");
+  const value = ret?.namedChildren.find((c) => c?.type === "expression_list")?.namedChildren[0];
+  return value?.type === "identifier" ? value.text : null;
 }
 
 function normalizePath(path: string): string | null {
@@ -477,6 +486,7 @@ export class SyntaxProject {
         scopes,
         localsByName,
         bindings,
+        moduleTable: lang === "lua" ? luaModuleTable(root) : null,
       };
     } finally {
       tree.delete();
@@ -508,7 +518,8 @@ export class SyntaxProject {
     for (const raw of sorted) {
       while (stack.length > 0 && stack[stack.length - 1]!.raw.end <= raw.node.startIndex) stack.pop();
       const parent = stack[stack.length - 1];
-      const segments = raw.nameNode.text.split(/::|\\/).map((s) => s.trim()).filter((s) => s !== "");
+      // Lua names a table member M.f or M:f
+      const segments = raw.nameNode.text.split(lang === "lua" ? /[.:]/ : /::|\\/).map((s) => s.trim()).filter((s) => s !== "");
       if (segments.length === 0) continue;
       let ownerType: string | null = null;
       if (lang === "go" && raw.node.type === "method_declaration") {
@@ -779,6 +790,11 @@ export class SyntaxProject {
         case "dart":
           out.push(this.dartImport(file, n, line));
           break;
+        case "lua": {
+          const imp = this.luaImport(file, n, line);
+          if (imp) out.push(imp);
+          break;
+        }
         case "elixir": {
           // a module named in a remote call through an alias is already bound by the alias
           if (n.type === "alias" && out.some((o) => o.bindings.some(([l]) => l === n.text.split(".")[0]))) break;
@@ -1071,6 +1087,29 @@ export class SyntaxProject {
       ? [[prefix, { kind: "module", files, ext }]]
       : shown.map((name) => [name, { kind: "name", files, name, ext }] as [string, Binding]);
     return { line, specifier: uri, files, ext, bindings, star: prefix === null && shown.length === 0 };
+  }
+
+  /**
+   * A Lua require("a.b") with a literal name: a/b.lua or a/b/init.lua under the importing file's directory or one
+   * of its ancestors (package.path's "./?.lua" from wherever the program starts). local m = require("a.b") binds m
+   * to the module; a bare require only records the import.
+   */
+  private luaImport(file: string, n: Node, line: number): Import | null {
+    const name = stringContent(n.childForFieldName("arguments")?.namedChildren.find((c) => c?.type === "string"));
+    if (!name) return null;
+    const path = name.split(".").join("/");
+    let files: string[] = [];
+    for (let dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ""; ; dir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "") {
+      const stem = dir === "" ? path : `${dir}/${path}`;
+      files = this.firstExisting([`${stem}.lua`, `${stem}/init.lua`]);
+      if (files.length > 0 || dir === "" || dir.length < this.prefix.length) break;
+    }
+    const ext = files.length === 0 ? name : null;
+    // local m = require("x"): the first name of the declaration the call initializes
+    const assign = n.parent?.parent?.type === "assignment_statement" && n.parent.type === "expression_list" ? n.parent.parent : null;
+    const local = assign?.namedChildren.find((c) => c?.type === "variable_list")?.childForFieldName("name");
+    const bindings: [string, Binding][] = local?.type === "identifier" ? [[local.text, { kind: "module", files, ext }]] : [];
+    return { line, specifier: name, files, ext, bindings, star: false };
   }
 
   /** Project files of an Elixir module by the Mix convention: Shop.OrderService lives in .../shop/order_service.ex. */
@@ -1605,6 +1644,15 @@ export class SyntaxProject {
     };
     switch (v.k) {
       case "module": {
+        // a Lua module is the table its file returns
+        for (const f of p.lang === "lua" ? v.files : []) {
+          const table = this.exists(f) ? this.file(f).moduleTable : null;
+          const cls = table === null ? [] : this.find([f], (d) => d.kind === "class" && d.qualified === table);
+          if (cls.length === 1) {
+            const r = this.viaMembers(cls[0]!, site, 1, false, depth);
+            if (r.targets.length > 0) return { ...r, detail: "module member" };
+          }
+        }
         const hits = this.topLevel(p, v.files, name, site.args);
         return one(hits, TYPED_CONFIDENCE, "module member") ?? (v.ext !== null ? this.ext(v.ext, name, TYPED_CONFIDENCE, "module member (external)") : NONE);
       }
