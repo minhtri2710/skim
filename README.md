@@ -30,6 +30,7 @@ One tool and one index cover work that is usually spread over several tools:
 ## Compared with
 
 What skim covers from each tool it draws on, what it still lacks, and what it leaves out on purpose.
+Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwalk, including where skim loses: [docs/benchmark.md](docs/benchmark.md).
 
 | Tool | skim covers | skim lacks | Left out on purpose |
 | --- | --- | --- | --- |
