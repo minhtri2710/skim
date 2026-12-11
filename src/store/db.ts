@@ -25,7 +25,7 @@ import type {
   VerdictValue,
 } from "../model.ts";
 import type { Language } from "../lang/registry.ts";
-import { DDL, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
+import { DDL, SCHEMA_TABLES, SCHEMA_VERSION, TABLES, type TableName } from "./schema.ts";
 
 export const SKIM_DIR = ".skim";
 
@@ -78,6 +78,25 @@ interface FileRow {
 
 function toFile(r: FileRow): FileFact {
   return { path: r.path, project: r.project, language: r.language as Language, contentHash: r.content_hash, merkleHash: r.merkle_hash };
+}
+
+/** What the indexer last saw of a file on disk (see file_stats in schema.ts). */
+export interface FileStat {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  checkedMs: number;
+  depsKey: string;
+  deps: string[];
+}
+
+interface FileStatRow {
+  path: string;
+  size: number;
+  mtime_ms: number;
+  checked_ms: number;
+  deps_key: string;
+  deps: string;
 }
 
 interface SymbolRow {
@@ -564,6 +583,24 @@ export class Store {
     return this.db.query<FileRow, []>("SELECT * FROM files ORDER BY path").all().map(toFile);
   }
 
+  listFileStats(): FileStat[] {
+    return this.db
+      .query<FileStatRow, []>("SELECT * FROM file_stats ORDER BY path")
+      .all()
+      .map((r) => ({ path: r.path, size: r.size, mtimeMs: r.mtime_ms, checkedMs: r.checked_ms, depsKey: r.deps_key, deps: JSON.parse(r.deps) as string[] }));
+  }
+
+  /** Records a stat of an indexed file (its files row must exist). */
+  upsertFileStat(s: FileStat): void {
+    this.db
+      .query(
+        `INSERT INTO file_stats (path, size, mtime_ms, checked_ms, deps_key, deps) VALUES ($path, $size, $mtime_ms, $checked_ms, $deps_key, $deps)
+         ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, checked_ms = excluded.checked_ms,
+           deps_key = excluded.deps_key, deps = excluded.deps`,
+      )
+      .run({ path: s.path, size: s.size, mtime_ms: s.mtimeMs, checked_ms: s.checkedMs, deps_key: s.depsKey, deps: JSON.stringify(s.deps) });
+  }
+
   getSymbol(id: string): SymbolFact | null {
     const r = this.db.query<SymbolRow, { id: string }>("SELECT * FROM symbols WHERE id = $id").get({ id });
     return r ? toSymbol(r) : null;
@@ -641,7 +678,7 @@ export class Store {
 /** Column names per table of the current DDL, from a scratch in-memory database (computed once). */
 let ddlColumns: Map<string, string> | undefined;
 function columnsOf(db: Database): Map<string, string> {
-  return new Map(TABLES.map((t) => [t, db.query<{ name: string }, []>(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(",")]));
+  return new Map(SCHEMA_TABLES.map((t) => [t, db.query<{ name: string }, []>(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(",")]));
 }
 
 function initSchema(db: Database): void {
@@ -652,7 +689,7 @@ function initSchema(db: Database): void {
     db.transaction(() => db.run(DDL))();
     return;
   }
-  const missing = TABLES.filter((t) => !present.has(t));
+  const missing = SCHEMA_TABLES.filter((t) => !present.has(t));
   let why: string | undefined;
   if (version !== SCHEMA_VERSION) why = `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}`;
   else if (missing.length > 0) why = `index lacks table(s) ${missing.join(", ")} of this skim build`;
@@ -664,7 +701,7 @@ function initSchema(db: Database): void {
       scratch.close();
     }
     const stored = columnsOf(db);
-    const changed = TABLES.filter((t) => stored.get(t) !== ddlColumns!.get(t));
+    const changed = SCHEMA_TABLES.filter((t) => stored.get(t) !== ddlColumns!.get(t));
     if (changed.length > 0) why = `index table(s) ${changed.join(", ")} have other columns than this skim build`;
   }
   if (why === undefined) return;

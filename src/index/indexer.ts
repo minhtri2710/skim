@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { CallExtractor } from "../extract/calls.ts";
@@ -14,7 +14,7 @@ import { SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
 import { compileCatalog, type Catalog } from "../lang/catalog.ts";
 import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
 import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type RefFact, type SymbolFact } from "../model.ts";
-import type { Store } from "../store/db.ts";
+import type { FileStat, Store } from "../store/db.ts";
 import { SCHEMA_VERSION } from "../store/schema.ts";
 import { discoverFiles, type Workspace, type WorkspaceProject } from "../workspace/workspace.ts";
 import { buildLinks, type Links } from "../link/link.ts";
@@ -24,6 +24,12 @@ import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.t
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
 const EXTRACTOR_VERSION = 6;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
+/**
+ * A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much
+ * older than the moment it was last read (git's racily-clean rule, with a margin for coarse mtime clocks): an
+ * edit in the same clock tick as the read could otherwise keep both.
+ */
+export const RACY_MS = 2000;
 
 export interface IndexReport {
   scanned: number;
@@ -45,6 +51,8 @@ export interface IndexReport {
   caveats: string[];
   /** Requests sent to language servers (0 unless lsp.enabled). */
   lspRequests: number;
+  /** Sorted logical paths of the files read from disk (the stat cache did not vouch for them). */
+  read: string[];
 }
 
 interface FileFacts {
@@ -71,12 +79,18 @@ interface ProjectPlan {
   merkle: Map<string, string>;
   contentHashes: Map<string, string>;
   changed: string[];
+  /** Stat cache entries to write for files that stay indexed (changed or not). */
+  stats: Map<string, FileStat>;
+  /** Files read from disk this run (the stat cache did not vouch for them). */
+  read: string[];
 }
 
 interface Plan {
   projects: ProjectPlan[];
   changed: string[];
   removed: string[];
+  /** The stat cache before this run. */
+  stored: ReadonlyMap<string, FileStat>;
 }
 
 /**
@@ -108,7 +122,13 @@ function globalSalt(project: Project, all: readonly string[], ws: Workspace, man
   );
 }
 
-async function planProject(ws: Workspace, wp: WorkspaceProject, stored: ReadonlyMap<string, string>): Promise<ProjectPlan> {
+interface Stored {
+  merkle: ReadonlyMap<string, string>;
+  contentHashes: ReadonlyMap<string, string>;
+  stats: ReadonlyMap<string, FileStat>;
+}
+
+async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored): Promise<ProjectPlan> {
   const discovered = discoverFiles(ws, wp);
   const project = loadProject(wp, discovered);
   const all = discovered.map((f) => wp.prefix + f);
@@ -125,16 +145,39 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
   const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog);
   const manifests = new ManifestIndex(ws);
   const resolver = new ModuleResolver(project, manifests);
+  const salt = globalSalt(project, all, ws, manifests);
+  // resolved imports depend on the file's text, the files that exist, which of them are project files, and the inputs of the salt
+  const depsKey = sha256(JSON.stringify([salt, all, files]));
   const contentHashes = new Map<string, string>();
   const imports = new Map<string, readonly string[]>();
+  const stats = new Map<string, FileStat>();
+  const read: string[] = [];
   for (const file of files) {
-    const text = readFileSync(project.absPath(file), "utf8");
-    contentHashes.set(file, sha256(text));
-    const lang = languages.get(file)!;
-    if (isTypeScriptFamily(lang)) imports.set(file, resolver.importedFiles(file, text));
-    else if (isSyntaxLanguage(lang)) imports.set(file, syntax.dependencies(file));
+    const checkedMs = Date.now();
+    const st = statSync(project.absPath(file));
+    const prev = stored.stats.get(file);
+    const prevHash = stored.contentHashes.get(file);
+    const trusted = prev !== undefined && prevHash !== undefined && prev.size === st.size && prev.mtimeMs === st.mtimeMs && st.mtimeMs + RACY_MS <= prev.checkedMs;
+    let hash: string;
+    let text: string | null = null;
+    if (trusted) hash = prevHash;
+    else {
+      text = readFileSync(project.absPath(file), "utf8");
+      hash = sha256(text);
+      read.push(file);
+    }
+    contentHashes.set(file, hash);
+    let deps: readonly string[];
+    if (prev !== undefined && hash === prevHash && prev.depsKey === depsKey) deps = prev.deps;
+    else {
+      const lang = languages.get(file)!;
+      text ??= readFileSync(project.absPath(file), "utf8");
+      deps = isTypeScriptFamily(lang) ? resolver.importedFiles(file, text) : isSyntaxLanguage(lang) ? syntax.dependencies(file) : [];
+    }
+    imports.set(file, deps);
+    stats.set(file, { path: file, size: st.size, mtimeMs: st.mtimeMs, checkedMs: trusted ? prev.checkedMs : checkedMs, depsKey, deps: [...deps] });
   }
-  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all, ws, manifests) });
+  const merkle = merkleHashes({ contentHashes, imports, salt });
   return {
     workspaceProject: wp,
     project,
@@ -146,20 +189,32 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
     languages,
     merkle,
     contentHashes,
-    changed: files.filter((f) => stored.get(f) !== merkle.get(f)),
+    changed: files.filter((f) => stored.merkle.get(f) !== merkle.get(f)),
+    stats,
+    read,
   };
 }
 
 async function plan(ws: Workspace, store: Store): Promise<Plan> {
-  const stored = new Map(store.listFiles().map((f) => [f.path, f.merkleHash]));
+  const rows = store.listFiles();
+  const stored: Stored = {
+    merkle: new Map(rows.map((f) => [f.path, f.merkleHash])),
+    contentHashes: new Map(rows.map((f) => [f.path, f.contentHash])),
+    stats: new Map(store.listFileStats().map((s) => [s.path, s])),
+  };
   const projects: ProjectPlan[] = [];
   for (const p of ws.projects) projects.push(await planProject(ws, p, stored));
   const current = new Set(projects.flatMap((p) => p.files));
   return {
     projects,
     changed: projects.flatMap((p) => p.changed).sort(),
-    removed: [...stored.keys()].filter((f) => !current.has(f)).sort(),
+    removed: [...stored.merkle.keys()].filter((f) => !current.has(f)).sort(),
+    stored: stored.stats,
   };
+}
+
+function sameStat(a: FileStat, b: FileStat): boolean {
+  return a.size === b.size && a.mtimeMs === b.mtimeMs && a.checkedMs === b.checkedMs && a.depsKey === b.depsKey && a.deps.join("\0") === b.deps.join("\0");
 }
 
 /** True when the stored index does not match the workspace on disk. */
@@ -234,6 +289,14 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
         for (const s of f.get(file)!.symbols) store.upsertSymbol(s);
       }
     }
+    // the stat cache of every indexed file: rewritten when a file was re-extracted (its row was deleted) or its stat moved
+    const changed = new Set(p.changed);
+    for (const pp of p.projects) {
+      for (const [file, s] of pp.stats) {
+        const prev = p.stored.get(file);
+        if (changed.has(file) || prev === undefined || !sameStat(prev, s)) store.upsertFileStat(s);
+      }
+    }
     for (const { pp, facts: f } of facts) {
       for (const file of pp.changed) {
         const ff = f.get(file)!;
@@ -262,6 +325,7 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
     warnings: links!.warnings,
     caveats,
     lspRequests,
+    read: p.projects.flatMap((pp) => pp.read).sort(),
   };
 }
 

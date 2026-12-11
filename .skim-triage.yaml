@@ -1,8 +1,8 @@
 # Triage decisions on skim findings, written by `skim triage <id> <status>`. Ids are skim finding ids.
 
-- id: f490e7d4a9f712606df9ff9c9277b1ced913133998ac8a484b8f781f58087647
+- id: 8f359d2ffd7d6e1967bf6ec714af334a8a31d4265de640ac909e25be6580d2dd
   status: false-positive
   note: "table name comes from the constant TABLES list, not from input"
-- id: ee07bad0a779f7ecb674ab0880cf4e7ed47e2d2ffbac94f4e4ff3493488ae1a2
+- id: ce0bc9bdeb495022aa20c30238081dc96218b14f5f50a59488f238cc6fe6158b
   status: false-positive
   note: "table name comes from the constant TABLES list, not from input"

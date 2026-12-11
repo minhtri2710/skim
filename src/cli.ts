@@ -338,7 +338,7 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
       return emit(args, compare(session, a, b));
     }
     case "context":
-      return emit(args, context(session, one(args, "target")));
+      return context(session, one(args, "target")).then((p) => emit(args, p));
     case "refs": {
       const kind = stringFlag(args, "kind") ?? "all";
       if (!(REF_FILTERS as readonly string[]).includes(kind)) throw new UsageError(`--kind must be one of ${REF_FILTERS.join(", ")}`);
@@ -349,7 +349,7 @@ function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" |
       const modes = (["forward", "backward", "intra"] as const).filter((m) => args.flags.has(m));
       if (modes.length > 1) throw new UsageError("use only one of --forward, --backward, --intra");
       const mode: SliceMode = modes[0] ?? "forward";
-      return emit(args, slice(session, target, mode, intFlag(args, "depth", DEFAULT_DEPTH), args.flags.has("effects")));
+      return slice(session, target, mode, intFlag(args, "depth", DEFAULT_DEPTH), args.flags.has("effects")).then((p) => emit(args, p));
     }
     case "query":
       return runQuery(args, session);

@@ -62,8 +62,8 @@ describe("taint across calls in Python, Go and Java", () => {
 });
 
 describe("statement slices and flow maps for tree-sitter languages", () => {
-  test("python intra slice: parameter, data and sink", () => {
-    const data = slice(session, "py/repo.py:8", "intra", 0, false).data as { slices: { lines: { startLine: number; reason: string }[]; inputs: string[] }[] };
+  test("python intra slice: parameter, data and sink", async () => {
+    const data = (await slice(session, "py/repo.py:8", "intra", 0, false)).data as { slices: { lines: { startLine: number; reason: string }[]; inputs: string[] }[] };
     expect(data.slices[0]!.lines.map((l) => [l.startLine, l.reason])).toEqual([
       [5, "param"],
       [6, "data"],
@@ -73,8 +73,8 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
     expect(data.slices[0]!.inputs).toEqual(["conn"]);
   });
 
-  test("python intra slice: an early return is a guard of the later call", () => {
-    const data = slice(session, "py/app.py:12", "intra", 0, false).data as { slices: { lines: { startLine: number; reason: string }[] }[] };
+  test("python intra slice: an early return is a guard of the later call", async () => {
+    const data = (await slice(session, "py/app.py:12", "intra", 0, false)).data as { slices: { lines: { startLine: number; reason: string }[] }[] };
     expect(data.slices[0]!.lines.map((l) => [l.startLine, l.reason])).toEqual([
       [9, "data"],
       [10, "guard"],
@@ -83,8 +83,8 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
     ]);
   });
 
-  test("go intra slice: the loop and the if header that holds the call", () => {
-    const data = slice(session, "go/handler.go:25", "intra", 0, false).data as { slices: { lines: { startLine: number; reason: string }[] }[] };
+  test("go intra slice: the loop and the if header that holds the call", async () => {
+    const data = (await slice(session, "go/handler.go:25", "intra", 0, false)).data as { slices: { lines: { startLine: number; reason: string }[] }[] };
     expect(data.slices[0]!.lines.map((l) => [l.startLine, l.reason])).toEqual([
       [22, "param"],
       [23, "data"],
@@ -93,8 +93,8 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
     ]);
   });
 
-  test("context flow maps of a Python and a Go function", () => {
-    const py = context(session, "py/repo.py:find_user");
+  test("context flow maps of a Python and a Go function", async () => {
+    const py = await context(session, "py/repo.py:find_user");
     expect(py.caveats.some((c) => c.includes("statement slices and flow maps cover"))).toBe(false);
     expect(py.data.flow.map((n) => [n.kind, n.startLine, n.depth])).toEqual([
       ["entry", 5, 0],
@@ -104,7 +104,7 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
       ["return", 9, 1],
     ]);
     expect(py.data.flow[2]).toMatchObject({ reads: ["name"], writes: ["query"] });
-    const go = context(session, "go/handler.go:Server.Item");
+    const go = await context(session, "go/handler.go:Server.Item");
     expect(go.data.flow.map((n) => [n.kind, n.startLine, n.depth])).toEqual([
       ["entry", 22, 0],
       ["action", 23, 1],
@@ -117,8 +117,8 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
     expect(go.data.flow[3]).toMatchObject({ reads: ["err", "id", "s.repo"], calls: ["s.repo.Find"] });
   });
 
-  test("java: a builder call writes its receiver", () => {
-    const flow = context(session, "java/src/main/java/shop/UserService.java:UserService.rename").data.flow;
+  test("java: a builder call writes its receiver", async () => {
+    const flow = (await context(session, "java/src/main/java/shop/UserService.java:UserService.rename")).data.flow;
     expect(flow.find((n) => n.startLine === 16)).toMatchObject({ writes: ["sql"], reads: ["id", "name", "sql"] });
   });
 });

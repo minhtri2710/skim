@@ -140,6 +140,23 @@ interface ClassRef {
   def: Def;
 }
 
+/**
+ * Definitions of every file of one package (a directory's files of one extension, see PACKAGE_EXT) by name,
+ * each list in file then source order, so a lookup among a file's package siblings is one map access.
+ */
+interface PackageIndex {
+  /** Classes by name. */
+  classes: Map<string, ClassRef[]>;
+  /** Definitions by qualified name, a repeated one (name@line) under its name. */
+  qualified: Map<string, ClassRef[]>;
+  /** Methods by name. */
+  methods: Map<string, ClassRef[]>;
+  /** Methods by owner (qualified class name). */
+  byOwner: Map<string, ClassRef[]>;
+  /** Files with a module-level variable, by its name. */
+  globals: Map<string, string[]>;
+}
+
 /** What an expression evaluates to, as far as scope analysis can tell, with the confidence of that inference. */
 type Val =
   | { k: "class"; ref: ClassRef; static: boolean; conf: number }
@@ -241,6 +258,12 @@ export class SyntaxProject {
   private readonly parsed = new Map<string, ParsedFile>();
   private readonly fileSet: Set<string>;
   private readonly byDir = new Map<string, string[]>();
+  /** Files and directories by their last path segment, for suffix matches. */
+  private readonly filesByBase = new Map<string, string[]>();
+  private readonly dirsByBase = new Map<string, string[]>();
+  private readonly dirFiles = new Map<string, string[]>();
+  private readonly packages = new Map<string, PackageIndex>();
+  private readonly deps = new Map<string, readonly string[]>();
   private readonly goModules = new Map<string, { dir: string; module: string } | null>();
 
   /**
@@ -256,11 +279,16 @@ export class SyntaxProject {
     private readonly catalog: Catalog,
   ) {
     this.fileSet = new Set(files);
-    for (const f of files) {
+    const push = (m: Map<string, string[]>, k: string, v: string) => {
+      const list = m.get(k);
+      if (list) list.push(v);
+      else m.set(k, [v]);
+    };
+    for (const f of [...files].sort()) {
       const d = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "";
-      const list = this.byDir.get(d);
-      if (list) list.push(f);
-      else this.byDir.set(d, [f]);
+      if (!this.byDir.has(d)) push(this.dirsByBase, d.slice(d.lastIndexOf("/") + 1), d);
+      push(this.byDir, d, f);
+      push(this.filesByBase, f.slice(f.lastIndexOf("/") + 1), f);
     }
   }
 
@@ -294,11 +322,16 @@ export class SyntaxProject {
   }
 
   /** Project files a file depends on: resolved imports plus same-package files (Go, Java). */
-  dependencies(file: string): string[] {
-    const p = this.file(file);
-    const out = new Set<string>([...p.imports.flatMap((i) => i.files), ...this.packageSiblings(p)]);
-    out.delete(file);
-    return [...out].sort();
+  dependencies(file: string): readonly string[] {
+    let deps = this.deps.get(file);
+    if (!deps) {
+      const p = this.file(file);
+      const out = new Set<string>([...p.imports.flatMap((i) => i.files), ...this.packageSiblings(p)]);
+      out.delete(file);
+      deps = [...out].sort();
+      this.deps.set(file, deps);
+    }
+    return deps;
   }
 
   facts(file: string): SyntaxFacts {
@@ -822,18 +855,25 @@ export class SyntaxProject {
     return exts.map((ext) => normalizePath(`${dir}/${spec}${ext}`));
   }
 
-  private filesIn(dir: string, ext: string): string[] {
-    return (this.byDir.get(dir) ?? []).filter((f) => f.endsWith(ext)).sort();
+  /** Sorted files of a directory with an extension (the caller must not mutate the list). */
+  private filesIn(dir: string, ext: string): readonly string[] {
+    const key = `${dir}\0${ext}`;
+    let out = this.dirFiles.get(key);
+    if (!out) {
+      out = (this.byDir.get(dir) ?? []).filter((f) => f.endsWith(ext));
+      this.dirFiles.set(key, out);
+    }
+    return out;
   }
 
   /** Project files whose path ends with the given relative path. */
   private suffixMatch(rel: string): string[] {
-    return [...this.fileSet].filter((f) => f === this.prefix + rel || f.endsWith(`/${rel}`)).sort();
+    return (this.filesByBase.get(rel.slice(rel.lastIndexOf("/") + 1)) ?? []).filter((f) => f === this.prefix + rel || f.endsWith(`/${rel}`)).sort();
   }
 
   /** Directories whose path ends with the given relative path. */
   private dirSuffixMatch(rel: string): string[] {
-    return [...this.byDir.keys()].filter((d) => d === this.prefix + rel || d.endsWith(`/${rel}`)).sort();
+    return (this.dirsByBase.get(rel.slice(rel.lastIndexOf("/") + 1)) ?? []).filter((d) => d === this.prefix + rel || d.endsWith(`/${rel}`)).sort();
   }
 
   private pythonModule(file: string, dots: number, dotted: string): string[] {
@@ -1177,7 +1217,10 @@ export class SyntaxProject {
 
   /** The one project definition named name in files, or null when none or several match. */
   private single(p: ParsedFile, files: readonly string[], name: string): string | null {
-    const hits = this.topLevel(p, files, name, -1);
+    return this.only(this.topLevel(p, files, name, -1));
+  }
+
+  private only(hits: readonly ClassRef[]): string | null {
     return hits.length === 1 ? symbolId(hits[0]!.file, hits[0]!.def.qualified) : null;
   }
 
@@ -1196,7 +1239,7 @@ export class SyntaxProject {
       return id ? { id, confidence: TYPED_CONFIDENCE } : null;
     }
     if (binding) return null;
-    const id = this.single(p, [p.file], name) ?? this.single(p, this.packageSiblings(p), name);
+    const id = this.single(p, [p.file], name) ?? this.only(this.pick(p, this.inPackage(p, "qualified", name), -1));
     return id ? { id, confidence: TYPED_CONFIDENCE } : null;
   }
 
@@ -1278,8 +1321,49 @@ export class SyntaxProject {
   private packageSiblings(p: { file: string; lang: SyntaxLanguage }): string[] {
     const ext = PACKAGE_EXT[p.lang];
     if (ext === undefined) return [];
-    const dir = p.file.includes("/") ? p.file.slice(0, p.file.lastIndexOf("/")) : "";
-    return this.filesIn(dir, ext).filter((f) => f !== p.file && (p.lang !== "go" || f.endsWith("_test.go") === p.file.endsWith("_test.go") || !f.endsWith("_test.go")));
+    return this.filesIn(dirOf(p.file), ext).filter((f) => isSibling(p, f));
+  }
+
+  /** The definitions index of the package of a file (null for languages without packages). */
+  private packageIndex(p: { file: string; lang: SyntaxLanguage }): PackageIndex | null {
+    const ext = PACKAGE_EXT[p.lang];
+    if (ext === undefined) return null;
+    const dir = dirOf(p.file);
+    const key = `${dir}\0${ext}`;
+    let idx = this.packages.get(key);
+    if (idx) return idx;
+    idx = { classes: new Map(), qualified: new Map(), methods: new Map(), byOwner: new Map(), globals: new Map() };
+    const add = <T>(m: Map<string, T[]>, k: string, v: T) => {
+      const list = m.get(k);
+      if (list) list.push(v);
+      else m.set(k, [v]);
+    };
+    for (const f of this.filesIn(dir, ext)) {
+      const q = this.file(f);
+      for (const def of q.defs) {
+        const ref = { file: f, def };
+        if (def.kind === "class") add(idx.classes, def.name, ref);
+        if (def.kind === "method") add(idx.methods, def.name, ref);
+        if (def.kind === "method" && def.owner !== null) add(idx.byOwner, def.owner, ref);
+        // a repeated name is qualified name@line: it answers lookups of name (see topLevel)
+        add(idx.qualified, def.qualified.split("@")[0]!, ref);
+      }
+      for (const [name, locals] of q.localsByName) if (locals.some((l) => l.global)) add(idx.globals, name, f);
+    }
+    this.packages.set(key, idx);
+    return idx;
+  }
+
+  /** Definitions of a file's package siblings (not the file itself) under a key of one of the package maps. */
+  private inPackage(p: { file: string; lang: SyntaxLanguage }, map: "classes" | "qualified" | "methods" | "byOwner", key: string): ClassRef[] {
+    const list = this.packageIndex(p)?.[map].get(key);
+    return list ? list.filter((r) => isSibling(p, r.file)) : [];
+  }
+
+  /** Methods of a class declared in its own file, then in the other files of its package (Go). */
+  private packageMethods(ref: ClassRef, lang: SyntaxLanguage): ClassRef[] {
+    const own = this.defsOf(ref.file).filter((d) => d.kind === "method" && d.owner === ref.def.qualified).map((def) => ({ file: ref.file, def }));
+    return [...own, ...this.inPackage({ file: ref.file, lang }, "byOwner", ref.def.qualified)];
   }
 
   private defsOf(file: string): Def[] {
@@ -1334,7 +1418,7 @@ export class SyntaxProject {
       const hit = this.find(binding.files, (d) => d.kind === "class" && (d.qualified === binding.name || d.name === binding.name));
       return { refs: hit, ext: hit.length === 0 ? binding.ext : null };
     }
-    const siblings = this.find(this.packageSiblings(p), isClass);
+    const siblings = this.inPackage(p, "classes", name);
     if (siblings.length > 0) return { refs: siblings, ext: null };
     void pos;
     return { refs: this.find(this.starFiles(p), isClass), ext: null };
@@ -1432,8 +1516,10 @@ export class SyntaxProject {
   private members(ref: ClassRef, name: string, args: number, depth: number): { hits: ClassRef[]; level: number; dispatch: boolean; ext: string | null } {
     for (const c of this.lineage(ref, depth)) {
       // Go methods may be declared in any file of the type's package
-      const files = languageOf(c.ref.file) === "go" ? [c.ref.file, ...this.packageSiblings({ file: c.ref.file, lang: "go" })] : [c.ref.file];
-      let hits = this.find(files, (d) => d.kind === "method" && d.owner === c.ref.def.qualified && d.name === name);
+      let hits =
+        languageOf(c.ref.file) === "go"
+          ? this.packageMethods(c.ref, "go").filter((h) => h.def.name === name)
+          : this.find([c.ref.file], (d) => d.kind === "method" && d.owner === c.ref.def.qualified && d.name === name);
       if (hits.length === 0) continue;
       const exact = hits.filter((h) => h.def.params === args);
       if (exact.length > 0) hits = exact;
@@ -1479,7 +1565,8 @@ export class SyntaxProject {
         }
         const found = this.findClass(p, e.name, e.pos);
         if (found.refs.length === 1) return { k: "class", ref: found.refs[0]!, static: true, conf: 1 };
-        return this.globalVal(this.packageSiblings(p), e.name, depth);
+        const globals = this.packageIndex(p)?.globals.get(e.name) ?? [];
+        return this.globalVal(globals.filter((f) => isSibling(p, f)), e.name, depth);
       }
       case "field": {
         const of = this.typeOf(p, e.of, depth + 1);
@@ -1563,8 +1650,12 @@ export class SyntaxProject {
 
   /** A receiver of unknown type: the method only when exactly one visible file declares one of that name. */
   private byName(p: ParsedFile, site: Site): Resolution {
-    const files = [...new Set([p.file, ...this.packageSiblings(p), ...p.imports.flatMap((i) => i.files)])].sort();
-    const hits = this.find(files, (d) => d.kind === "method" && d.name === site.name);
+    const pkg = this.packageIndex(p) === null ? [] : [p.file, ...this.packageSiblings(p)];
+    const inPkg = new Set(pkg);
+    const others = [...new Set([...(pkg.length === 0 ? [p.file] : []), ...p.imports.flatMap((i) => i.files)])].filter((f) => !inPkg.has(f));
+    const fromPkg = pkg.length === 0 ? [] : [...this.find([p.file], (d) => d.kind === "method" && d.name === site.name), ...this.inPackage(p, "methods", site.name)];
+    // in file order, like a scan of the sorted visible files
+    const hits = sortBy([...fromPkg, ...this.find(others, (d) => d.kind === "method" && d.name === site.name)], (h) => [h.file, h.def.start]);
     if (hits.length === 1) return this.found(hits, NAME_CONFIDENCE, "name match, receiver type unknown");
     if (hits.length > 1) return { ...NONE, ambiguous: true, detail: `${hits.length} candidates named ${site.name}, receiver type unknown` };
     return NONE;
@@ -1572,7 +1663,12 @@ export class SyntaxProject {
 
   /** Top-level definitions named name in files (Python: the last definition wins). */
   private topLevel(p: ParsedFile, files: readonly string[], name: string, args: number): ClassRef[] {
-    let hits = this.find(files, (d) => d.qualified === name || d.qualified.startsWith(`${name}@`));
+    return this.pick(p, this.find(files, (d) => d.qualified === name || d.qualified.startsWith(`${name}@`)), args);
+  }
+
+  /** The definitions among same-name hits a call with args arguments means. */
+  private pick(p: ParsedFile, found: ClassRef[], args: number): ClassRef[] {
+    let hits = found;
     if (hits.length > 1 && p.lang === "python") hits = [hits.reduce((a, b) => (b.def.start > a.def.start && b.file === a.file ? b : a))];
     if (hits.length > 1) {
       const exact = hits.filter((h) => h.def.params === args);
@@ -1618,7 +1714,7 @@ export class SyntaxProject {
           TYPED_CONFIDENCE,
           "nested function",
         ) ??
-        one(this.topLevel(p, this.packageSiblings(p), name, site.args), TYPED_CONFIDENCE, "same package") ??
+        one(this.pick(p, this.inPackage(p, "qualified", name), site.args), TYPED_CONFIDENCE, "same package") ??
         one(this.topLevel(p, this.starFiles(p), name, site.args), NAME_CONFIDENCE, "name match in a wildcard import");
       return lexical ?? NONE;
     }
@@ -1718,9 +1814,7 @@ export class SyntaxProject {
       const out = new Map<string, ClassRef>();
       if (seen.has(key)) return out;
       seen.add(key);
-      for (const f of [t.file, ...this.packageSiblings({ file: t.file, lang: p.lang })]) {
-        for (const d of this.file(f).defs) if (d.kind === "method" && d.owner === t.def.qualified && !out.has(d.name)) out.set(d.name, { file: f, def: d });
-      }
+      for (const m of this.packageMethods(t, p.lang)) if (!out.has(m.def.name)) out.set(m.def.name, m);
       for (const base of this.bases(t, 0)) {
         if (base.k !== "class") continue;
         for (const [n, m] of methodSet(base.ref, seen)) if (!out.has(n)) out.set(n, m);
@@ -1753,6 +1847,15 @@ export class SyntaxProject {
 
 /** Languages whose files see the declarations of the other files of their directory (a package or module) without imports. */
 const PACKAGE_EXT: Partial<Record<SyntaxLanguage, string>> = { go: ".go", java: ".java", csharp: ".cs", kotlin: ".kt", scala: ".scala", swift: ".swift" };
+
+function dirOf(file: string): string {
+  return file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+}
+
+/** True when f, a file of p's package directory, is a package sibling of p (a Go non-test file does not see _test.go files). */
+function isSibling(p: { file: string; lang: SyntaxLanguage }, f: string): boolean {
+  return f !== p.file && (p.lang !== "go" || p.file.endsWith("_test.go") || !f.endsWith("_test.go"));
+}
 
 /** An "overrides" edge found by the scope resolver. */
 interface Override {

@@ -57,7 +57,6 @@ export class Session {
 
   private async refreshNow(): Promise<IndexReport> {
     this.current = loadWorkspace(this.root);
-    this.grammars ??= await loadStatementGrammars();
     const report = await indexWorkspace(this.current, this.store);
     if (report.reextracted.length > 0 || report.removed.length > 0) {
       this.graphCache = undefined;
@@ -71,8 +70,9 @@ export class Session {
     return this.graphCache;
   }
 
-  get source(): SourceView {
-    if (!this.grammars) throw new Error("session read before its first refresh");
+  /** Statement-level source access; loads the statement grammars on first use (most reads never need them). */
+  async source(): Promise<SourceView> {
+    this.grammars ??= await loadStatementGrammars();
     this.sourceCache ??= new SourceView(this.workspace, this.grammars);
     return this.sourceCache;
   }
@@ -141,9 +141,10 @@ interface ContextData {
   slices: IntraSlice[];
 }
 
-export function context(session: Session, targetText: string): Packet<ContextData> {
+export async function context(session: Session, targetText: string): Promise<Packet<ContextData>> {
   const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
-  const { graph, source, store } = session;
+  const { graph, store } = session;
+  const source = await session.source();
   const target = displayTarget(symbol.id);
   const evidence: EvidenceSource[] = [symbolEvidence(symbol.file)];
   const callers = neighborhood(graph, symbol.id, "callers", 1);
@@ -302,9 +303,10 @@ function sliceSections(slice: Slice): Section[] {
   });
 }
 
-export function slice(session: Session, targetText: string, mode: SliceMode, depth: number, effects: boolean): Packet<Slice | { target: string; slices: IntraSlice[] }> {
+export async function slice(session: Session, targetText: string, mode: SliceMode, depth: number, effects: boolean): Promise<Packet<Slice | { target: string; slices: IntraSlice[] }>> {
   const { symbol, lines } = resolveTarget(session.store, session.workspace, targetText);
-  const { graph, source } = session;
+  const { graph } = session;
+  const source = await session.source();
   if (mode === "intra") {
     if (!lines) throw new TargetError("an intra slice needs a <relpath>:<line> target");
     if (!source.hasStatements(symbol.file)) throw new TargetError(`no intra slice for ${symbol.file}: ${NO_STATEMENTS_CAVEAT}`);
@@ -477,9 +479,9 @@ export async function check(session: Session, opts: CheckOptions): Promise<Packe
   const since = opts.newSince === undefined ? undefined : revParse(session.root, opts.newSince);
   const scoped = since === undefined ? current : diffFindings(await baseFindings(session, since), current).introduced;
   const all = scoped.filter((f) => matchesRule(f, opts.rule));
-  if (decision.enabled) await decideFindings(all, session.store, session.workspace, session.source, decision);
+  if (decision.enabled) await decideFindings(all, session.store, session.workspace, await session.source(), decision);
   // with the decision model off, stored verdicts are ignored too: the output is static only
-  const assessed = assess(all, { ws: session.workspace, store: session.store, graph: session.graph, source: session.source, decisionEnabled: decision.enabled });
+  const assessed = assess(all, { ws: session.workspace, store: session.store, graph: session.graph, source: await session.source(), decisionEnabled: decision.enabled });
   const owner = opts.owner?.toLowerCase();
   const selected = assessed.filter((f) => (owner === undefined || (f.owner?.owners ?? []).some((o) => o.toLowerCase() === owner)) && f.risk >= (opts.minRisk ?? 0));
   // a stale verdict judged different evidence, so it never hides a finding

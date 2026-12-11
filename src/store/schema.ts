@@ -25,6 +25,18 @@ CREATE TABLE files (
 ) STRICT;
 CREATE INDEX files_project ON files(project);
 
+-- Stat cache of the indexed files: machine-local, not facts, so left out of dumps. A file whose size and mtime
+-- match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
+-- deps (a JSON array) are its resolved project imports, valid while deps_key (salt and file listing) is unchanged.
+CREATE TABLE file_stats (
+  path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  checked_ms REAL NOT NULL,
+  deps_key TEXT NOT NULL,
+  deps TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE symbols (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -142,6 +154,9 @@ CREATE TABLE verdicts (
 PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
-/** Table names in dump order. */
+/** Fact table names in dump order. */
 export const TABLES = ["projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];
+
+/** Every table of the schema: the fact tables and the stat cache. */
+export const SCHEMA_TABLES = [...TABLES, "file_stats"] as const;
