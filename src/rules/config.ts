@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { DECORATOR_LANGUAGES, LANGUAGES } from "../lang/registry.ts";
-import { EFFECT_KINDS, ENTRY_POINT_KINDS } from "../model.ts";
+import { DEPENDENCY_TYPES, EFFECT_KINDS, ENTRY_POINT_KINDS } from "../model.ts";
 
 export const RULES_FILE = ".skim-rules.yaml";
 
@@ -33,33 +33,75 @@ const severity = z.enum(["error", "warning", "note"]);
 
 const ruleName = z.string().regex(/^[\w.-]+$/, "use letters, digits, '.', '_' or '-'");
 
-/** An import target: a project file path regex, or an external package name regex (matched against the whole name). */
-const importTarget = z
-  .object({ path: regex.optional(), package: regex.optional() })
+/** Conditions on the importing file: path must match, pathNot must not. */
+const fromCondition = z
+  .object({ path: regex.optional(), pathNot: regex.optional() })
   .strict()
-  .refine((t) => (t.path === undefined) !== (t.package === undefined), "set exactly one of to.path or to.package");
+  .refine((f) => f.path !== undefined || f.pathNot !== undefined, "set from.path and/or from.pathNot");
+
+const dependencyType = z.enum(DEPENDENCY_TYPES, {
+  error: (issue) => `unknown dependency type ${JSON.stringify(issue.input)}; use one of ${DEPENDENCY_TYPES.join(", ")}`,
+});
+const dependencyTypes = z.array(dependencyType).min(1);
+
+/**
+ * Conditions on an import target. path and pathNot test project files ($1..$9 stand for from.path's groups); an
+ * external package passes pathNot and never matches path. package matches the whole package name. dependencyTypes:
+ * the import has one of these types; dependencyTypesNot: it has none of them.
+ */
+const targetShape = {
+  path: regex.optional(),
+  pathNot: regex.optional(),
+  package: regex.optional(),
+  dependencyTypes: dependencyTypes.optional(),
+  dependencyTypesNot: dependencyTypes.optional(),
+};
+type TargetShape = { path?: string | undefined; pathNot?: string | undefined; package?: string | undefined; dependencyTypes?: unknown; dependencyTypesNot?: unknown };
+const checkTarget = (t: TargetShape, ctx: z.RefinementCtx) => {
+  if (t.path !== undefined && t.package !== undefined) ctx.addIssue({ code: "custom", message: "set at most one of to.path or to.package" });
+  if (Object.values(t).every((v) => v === undefined)) ctx.addIssue({ code: "custom", message: "set at least one condition on to" });
+};
+
+/**
+ * A forbidden import. With circular: true the import must also lie on an import cycle; via (viaNot) then requires
+ * that the cycle passes (does not pass) through a module matching the regex.
+ */
+const forbiddenTarget = z
+  .object({ ...targetShape, circular: z.literal(true).optional(), via: regex.optional(), viaNot: regex.optional() })
+  .strict()
+  .superRefine((t, ctx) => {
+    checkTarget(t, ctx);
+    if (t.circular && t.package !== undefined) ctx.addIssue({ code: "custom", path: ["package"], message: "a cycle runs through project files; drop to.package" });
+    if (!t.circular && (t.via !== undefined || t.viaNot !== undefined)) ctx.addIssue({ code: "custom", path: ["via"], message: "via and viaNot need to.circular: true" });
+  });
 
 const forbidden = z
   .object({
     name: ruleName,
     severity: severity.default("error"),
     comment: z.string().optional(),
-    from: z.object({ path: regex }).strict(),
-    to: importTarget,
+    from: fromCondition,
+    to: forbiddenTarget,
   })
   .strict();
 
 /** When any allowed rule exists, every import must match one of them. */
-const allowed = z.object({ from: z.object({ path: regex }).strict(), to: importTarget }).strict();
+const allowed = z.object({ from: fromCondition, to: z.object(targetShape).strict().superRefine(checkTarget) }).strict();
 
-/** No transitive import path from a file matching from.path to a file matching to.path. */
+/**
+ * No transitive import path from a file matching from to a file matching to; via (viaNot) restricts the rule to
+ * paths that pass (do not pass) through a module matching the regex.
+ */
 const reachable = z
   .object({
     name: ruleName,
     severity: severity.default("error"),
     comment: z.string().optional(),
-    from: z.object({ path: regex }).strict(),
-    to: z.object({ path: regex }).strict(),
+    from: fromCondition,
+    to: z
+      .object({ path: regex.optional(), pathNot: regex.optional(), via: regex.optional(), viaNot: regex.optional() })
+      .strict()
+      .refine((t) => t.path !== undefined || t.pathNot !== undefined, "set to.path and/or to.pathNot"),
     allowed: z.literal(false),
   })
   .strict();

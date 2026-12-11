@@ -4,8 +4,10 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import type { EdgeFact } from "../src/model.ts";
 import { CallExtractor } from "../src/extract/calls.ts";
+import { ManifestIndex } from "../src/extract/manifests.ts";
 import { ModuleResolver } from "../src/extract/modules.ts";
 import { SymbolTable } from "../src/extract/symbols.ts";
+import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { projectAt } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "app");
@@ -13,7 +15,7 @@ const FIXTURE = join(import.meta.dir, "fixtures", "app");
 function extract(root: string) {
   const project = projectAt(root);
   const symbols = new SymbolTable(project);
-  const modules = new ModuleResolver(project);
+  const modules = new ModuleResolver(project, new ManifestIndex(loadWorkspace(root)));
   const calls = new CallExtractor(project, symbols);
   const out = project.files.map((file) => ({
     file,

@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { CallExtractor } from "../extract/calls.ts";
 import { RefExtractor } from "../extract/refs.ts";
 import { extractEffects } from "../extract/effects.ts";
 import { extractEntryPoints } from "../extract/entrypoints.ts";
+import { ManifestIndex } from "../extract/manifests.ts";
 import { ModuleResolver } from "../extract/modules.ts";
 import { loadProject, type Project } from "../extract/program.ts";
 import { SymbolTable } from "../extract/symbols.ts";
@@ -21,7 +22,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 4;
+const EXTRACTOR_VERSION = 5;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 
 export interface IndexReport {
@@ -80,14 +81,21 @@ interface Plan {
 
 /**
  * Input outside the import graph that changes extraction results for every file of a project: schema and
- * extractor versions, the compiler version, tsconfigs and ambient declarations, and lockfiles
- * (which pin the typings of external packages).
+ * extractor versions, the compiler version, tsconfigs and ambient declarations, lockfiles (which pin the
+ * typings of external packages), and the package.json files that decide the dependency types of imports.
  */
-function globalSalt(project: Project, all: readonly string[], ws: Workspace): string {
+function globalSalt(project: Project, all: readonly string[], ws: Workspace, manifests: ManifestIndex): string {
   const lockfiles = LOCKFILES.filter((f) => existsSync(join(project.root, f))).map((f) => project.prefix + f);
-  const inputs = [...new Set([...project.ambientFiles, ...lockfiles, ...syntaxSaltInputs(all)])].sort();
+  const packageJsons = all.filter((f) => /(^|\/)package\.json$/.test(f));
+  const inputs = [...new Set([...project.ambientFiles, ...lockfiles, ...packageJsons, ...syntaxSaltInputs(all)])].sort();
+  // package.json files above the project root (a workspace root manifest), by workspace-relative path
+  const outer = manifests
+    .rootManifests(project.prefix)
+    .filter((abs) => ws.fromAbsolute(abs) === null)
+    .map((abs) => [relative(ws.root, abs).split(sep).join("/"), sha256(readFileSync(abs, "utf8"))]);
   return sha256(
     JSON.stringify([
+      outer,
       SCHEMA_VERSION,
       EXTRACTOR_VERSION,
       ts.version,
@@ -115,7 +123,8 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
   for (const lang of languages.values()) if (isSyntaxLanguage(lang)) syntaxLangs.add(lang);
   const catalog = compileCatalog(ws.config);
   const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog);
-  const resolver = new ModuleResolver(project);
+  const manifests = new ManifestIndex(ws);
+  const resolver = new ModuleResolver(project, manifests);
   const contentHashes = new Map<string, string>();
   const imports = new Map<string, readonly string[]>();
   for (const file of files) {
@@ -125,7 +134,7 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Readonly
     if (isTypeScriptFamily(lang)) imports.set(file, resolver.importedFiles(file, text));
     else if (isSyntaxLanguage(lang)) imports.set(file, syntax.dependencies(file));
   }
-  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all, ws) });
+  const merkle = merkleHashes({ contentHashes, imports, salt: globalSalt(project, all, ws, manifests) });
   return {
     workspaceProject: wp,
     project,

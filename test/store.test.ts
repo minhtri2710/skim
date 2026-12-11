@@ -98,6 +98,12 @@ describe("store", () => {
       older.run("DROP TABLE refs");
       older.close();
       expect(() => openDatabase(path)).toThrow(/lacks table\(s\) refs/);
+      const other = join(dir, "other.db");
+      openDatabase(other).close();
+      const altered = new Database(other);
+      altered.run("ALTER TABLE edges DROP COLUMN dependency_types");
+      altered.close();
+      expect(() => openDatabase(other)).toThrow(/table\(s\) edges have other columns/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -6,6 +6,7 @@ import { buildGraph, toDot, toMermaid } from "../src/graph/graph.ts";
 import type { FindingFact } from "../src/model.ts";
 import { Session } from "../src/ops.ts";
 import { runChecks } from "../src/rules/check.ts";
+import { loadRulesConfig } from "../src/rules/config.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { indexAt } from "./helpers.ts";
@@ -69,14 +70,14 @@ typesMissing: null
 `);
 
   test("allowed: only imports matching no allowed rule", async () => {
-    expect(await findings(configured, "allowed")).toEqual(["allowed src/ui/view.ts:1 src/ui/view.ts imports src/db.ts, which no allowed rule permits"]);
+    expect(await findings(configured, "allowed")).toEqual(["allowed src/ui/view.ts:1 src/ui/view.ts imports src/db.ts (local), which no allowed rule permits"]);
     expect(await findings(defaults, "allowed")).toEqual([]);
   });
 
   test("reachable: a transitive import path is flagged with its chain; an unreachable target is not", async () => {
     const out = await findings(configured, "reachable");
     expect(out).toEqual([
-      'reachable:ui-not-to-format src/ui/view.ts:2 src/ui/view.ts reaches src/util/format.ts through 2 imports, which rule "ui-not-to-format" forbids',
+      'reachable:ui-not-to-format src/ui/view.ts:2 src/ui/view.ts reaches src/util/format.ts through 2 imports (src/ui/view.ts -> src/util/money.ts -> src/util/format.ts), which rule "ui-not-to-format" forbids',
     ]);
   });
 
@@ -97,6 +98,114 @@ typesMissing: null
     expect(await findings(defaults, "types")).toEqual([
       "types:missing src/util/legacy.ts:2 untyped-lib has no type declarations, so calls and effects through it may be missed; install @types/untyped-lib if it exists",
     ]);
+  });
+});
+
+/** A small project for the dependency-cruiser conditions: pathNot, dependencyTypes, via and back-references. */
+function archFixture(rules: string): string {
+  const root = mkdtempSync(join(tmpdir(), "skim-deprules-arch-"));
+  tmps.push(root);
+  write(root, ".skim-rules.yaml", `undeclared: null\ndevInProd: null\ntypesMissing: null\nunusedExport: null\nunusedFile: null\nunusedDependency: null\nnoCircular: null\n${rules}`);
+  write(
+    root,
+    "package.json",
+    JSON.stringify({ name: "arch", dependencies: { lodash: "4" }, devDependencies: { "vitest-lite": "1" }, peerDependencies: { "react-lite": "1" }, optionalDependencies: { "fsevents-lite": "1" } }),
+  );
+  write(root, "src/models.ts", "export interface Model { x: number }\nexport const VALUE = 1;\n");
+  write(root, "src/ui/typed.ts", 'import { Model } from "../models";\nexport const f = (m: Model) => m.x;\n');
+  write(root, "src/ui/valued.ts", 'import { VALUE } from "../models";\nexport const v = VALUE;\n');
+  write(root, "src/dev.ts", 'import { tool } from "vitest-lite";\nexport const t = tool;\n');
+  write(root, "src/dev.test.ts", 'import { tool } from "vitest-lite";\nexport const t = tool;\n');
+  write(
+    root,
+    "src/load.ts",
+    'import { readFileSync } from "node:fs";\nimport { h } from "react-lite";\nimport { watch } from "fsevents-lite";\nimport pad from "left-pad";\nimport { map } from "lodash";\nexport const later = () => import("./models");\nexport const all = [readFileSync, h, watch, pad, map];\n',
+  );
+  write(root, "src/features/a/index.ts", 'import { u } from "./util";\nimport { b } from "../b/index";\nexport const a = [u, b];\n');
+  write(root, "src/features/a/util.ts", "export const u = 1;\n");
+  write(root, "src/features/b/index.ts", "export const b = 2;\n");
+  write(root, "src/entry.ts", 'import { x } from "./mid/x";\nimport { d } from "./direct";\nexport const e = [x, d];\n');
+  write(root, "src/other.ts", 'import { d } from "./direct";\nexport const o = d;\n');
+  write(root, "src/mid/x.ts", 'import { db } from "../db";\nexport const x = db;\n');
+  write(root, "src/direct.ts", 'import { db } from "./db";\nexport const d = db;\n');
+  write(root, "src/db.ts", "export const db = 0;\n");
+  write(root, "src/cyc/a.ts", 'import { b } from "./b";\nexport const a = () => b;\n');
+  write(root, "src/cyc/b.ts", 'import { a } from "./a";\nexport const b = () => a;\n');
+  write(root, "src/cyc/c.ts", 'import { hub } from "./hub";\nexport const c = () => hub;\n');
+  write(root, "src/cyc/hub.ts", 'import { c } from "./c";\nexport const hub = () => c;\n');
+  return root;
+}
+
+describe("dependency-cruiser conditions", async () => {
+  const root = archFixture(`forbidden:
+  - name: ui-no-models
+    from: { path: "^src/ui/" }
+    to: { path: "^src/models[.]ts$", dependencyTypesNot: [type-only] }
+  - name: no-dev
+    from: { path: "^src/", pathNot: "[.]test[.]ts$" }
+    to: { dependencyTypes: [npm-dev] }
+  - name: no-cross-feature
+    from: { path: "^src/features/([^/]+)/" }
+    to: { path: "^src/features/", pathNot: "^src/features/$1/" }
+  - name: no-hub-cycle
+    from: { path: "^src/cyc/" }
+    to: { circular: true, via: "hub" }
+reachable:
+  - { name: db-via-mid, from: { path: "^src/(entry|other)[.]ts$" }, to: { path: "^src/db[.]ts$", via: "^src/mid/" }, allowed: false }
+`);
+
+  test("extraction classifies every import edge once with dependency-cruiser's types", async () => {
+    const store = openDatabase(":memory:");
+    await indexAt(root, store);
+    const types = (file: string) =>
+      store
+        .listEdges("imports")
+        .filter((e) => e.provenance.file === file)
+        .map((e) => `${e.toId} ${(e.dependencyTypes ?? []).join(",")}`);
+    expect(types("src/load.ts")).toEqual([
+      "ext:fsevents-lite#<module> npm-optional",
+      "ext:left-pad#<module> npm-no-pkg",
+      "ext:lodash#<module> npm",
+      "ext:node:fs#<module> core",
+      "ext:react-lite#<module> npm-peer",
+      "src/models.ts#<module> local,dynamic-import",
+    ]);
+    expect(types("src/ui/typed.ts")).toEqual(["src/models.ts#<module> local,type-only"]);
+    expect(types("src/ui/valued.ts")).toEqual(["src/models.ts#<module> local"]);
+    expect(types("src/dev.ts")).toEqual(["ext:vitest-lite#<module> npm-dev"]);
+  });
+
+  test("dependencyTypesNot: [type-only] exempts an import used only as a type", async () => {
+    expect(await findings(root, "forbidden:ui-no-models")).toEqual([
+      'forbidden:ui-no-models src/ui/valued.ts:1 src/ui/valued.ts imports src/models.ts (local), which rule "ui-no-models" forbids',
+    ]);
+  });
+
+  test("dependencyTypes: [npm-dev] flags production code; from.pathNot exempts the test file", async () => {
+    expect(await findings(root, "forbidden:no-dev")).toEqual(['forbidden:no-dev src/dev.ts:1 src/dev.ts imports vitest-lite (npm-dev), which rule "no-dev" forbids']);
+  });
+
+  test("$1 in to.pathNot forbids cross-feature imports and allows same-feature ones", async () => {
+    expect(await findings(root, "forbidden:no-cross-feature")).toEqual([
+      'forbidden:no-cross-feature src/features/a/index.ts:2 src/features/a/index.ts imports src/features/b/index.ts (local), which rule "no-cross-feature" forbids',
+    ]);
+  });
+
+  test("circular with via: only the import closing a cycle through a matching module", async () => {
+    expect(await findings(root, "forbidden:no-hub-cycle")).toEqual([
+      'forbidden:no-hub-cycle src/cyc/c.ts:1 src/cyc/c.ts imports src/cyc/hub.ts (local) in the cycle src/cyc/c.ts -> src/cyc/hub.ts -> src/cyc/c.ts, which rule "no-hub-cycle" forbids',
+    ]);
+  });
+
+  test("reachable with via: only paths through the via module, named in full", async () => {
+    expect(await findings(root, "reachable")).toEqual([
+      'reachable:db-via-mid src/entry.ts:1 src/entry.ts reaches src/db.ts through 2 imports (src/entry.ts -> src/mid/x.ts -> src/db.ts), which rule "db-via-mid" forbids',
+    ]);
+  });
+
+  test("an unknown dependency type fails validation with the valid list", () => {
+    const bad = archFixture("forbidden:\n  - { name: x, from: { path: a }, to: { dependencyTypes: [npm-prod] } }\n");
+    expect(() => loadRulesConfig(bad)).toThrow(/forbidden\.0\.to\.dependencyTypes\.0: unknown dependency type "npm-prod"; use one of local, npm, npm-dev/);
   });
 });
 

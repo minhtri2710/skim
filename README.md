@@ -35,7 +35,7 @@ What skim covers from each tool it draws on, what it still lacks, and what it le
 | --- | --- | --- | --- |
 | coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
 | codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 15 with tree-sitter), fewer framework route detectors | |
-| dependency-cruiser | `forbidden`, `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, orphans as `unusedFile`, `graph --format dot\|mermaid\|json`, `report` | rule conditions such as `pathNot`, `dependencyTypes` and `via` | |
+| dependency-cruiser | `forbidden`, `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, orphans as `unusedFile`, `graph --format dot\|mermaid\|json`, `report` | the `npm-bundled`, `npm-unknown`, `aliased` and `exotic-require` dependency types; `moreThanOneDependencyType`, `couldNotResolve` and orphan conditions; dependency types beyond local/unknown for languages other than TS/JS | |
 | semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 12 languages, not Kotlin, Swift, Scala, Dart or Elixir | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
 | cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
@@ -154,6 +154,15 @@ forbidden:                              # an import that must not exist
     comment: UI goes through the API
     from: { path: "^src/ui/" }
     to: { path: "^src/db\\.ts$" }       # or { package: "^pg$" }
+  - name: no-cross-feature              # $1..$9 in to.path/to.pathNot are from.path's groups
+    from: { path: "^src/features/([^/]+)/" }
+    to: { path: "^src/features/", pathNot: "^src/features/$1/" }
+  - name: no-dev-deps
+    from: { path: "^src/", pathNot: "\\.test\\.ts$" }
+    to: { dependencyTypes: [npm-dev], dependencyTypesNot: [type-only] }
+  - name: no-cycle-through-index        # only imports that close a cycle passing a module matching via
+    from: { path: "^src/" }
+    to: { circular: true, via: "/index\\.ts$" }   # or viaNot
 layers:                                 # top to bottom: a lower layer must not import a higher one
   - { name: ui, path: "^src/ui/" }
   - { name: api, path: "^src/routes/" }
@@ -172,6 +181,30 @@ allowed:                                # when present, every import must match 
 allowedSeverity: warning
 reachable:                              # no transitive import path from -> to
   - { name: domain-pure, from: { path: "^src/domain/" }, to: { path: "^src/db/" }, allowed: false }
+  - { name: no-db-via-repo, from: { path: "^src/api/" }, to: { path: "^src/db/", via: "^src/repo/" }, allowed: false }
+```
+
+Conditions, as in dependency-cruiser. `from` takes `path` and `pathNot`; `to` takes `path`, `pathNot`,
+`package` (whole package name), `dependencyTypes` (the import has one of them) and `dependencyTypesNot`
+(it has none); every condition set must hold. An external package passes `pathNot` and fails `path`.
+`reachable.to` takes `path`, `pathNot`, `via` and `viaNot`: the chain must pass through a module matching
+`via`, and no module on it may match `viaNot` (the end points do not count). `forbidden` with
+`to.circular: true` flags an import only when its target leads back to the importer; `via`/`viaNot` then
+apply to the rest of the cycle. Findings name the dependency types, and for chains and cycles the whole path.
+
+Dependency types are set once per import edge at extraction:
+
+| Type | Meaning |
+| --- | --- |
+| `local` | a project file |
+| `npm`, `npm-dev`, `npm-optional`, `npm-peer` | the field of the nearest package.json that declares the package (several when it is in several) |
+| `npm-no-pkg` | a package the nearest package.json does not declare |
+| `core` | `node:`, `bun:` and Node built-in modules |
+| `type-only` | `import type`, `export type`, `import("x")` types, or an import whose names are all used only as types |
+| `dynamic-import` | `import("x")` |
+| `unknown` | unresolved, or no package.json above the file; imports of other languages are `local` or `unknown` |
+
+```yaml
 
 # Packages (on by default; null turns one off)
 deprecated: { severity: warning }       # installed package.json marked deprecated

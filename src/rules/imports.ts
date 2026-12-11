@@ -1,4 +1,4 @@
-import { MODULE_NAME, type EdgeFact } from "../model.ts";
+import { MODULE_NAME, type DependencyType, type EdgeFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
 
 export interface ImportEdge {
@@ -7,26 +7,39 @@ export interface ImportEdge {
   toFile?: string;
   /** External package, when the import targets one. */
   toPackage?: string;
+  /** The specifier of an import that resolves to neither. */
+  toUnresolved?: string;
   edge: EdgeFact;
 }
 
 const EXT_MODULE = /^ext:(.+)#<module>$/;
+const UNRESOLVED = "unresolved:";
 
 function fileOf(moduleId: string): string | undefined {
   const suffix = `#${MODULE_NAME}`;
-  return moduleId.endsWith(suffix) && !moduleId.startsWith("ext:") ? moduleId.slice(0, -suffix.length) : undefined;
+  return moduleId.endsWith(suffix) && !moduleId.startsWith("ext:") && !moduleId.startsWith(UNRESOLVED) ? moduleId.slice(0, -suffix.length) : undefined;
 }
 
-/** Import edges whose importer is a project module, toward a project file or an external package. */
+/** Import edges whose importer is a project module, toward a project file, an external package or an unresolved specifier. */
 export function importEdges(store: Store): ImportEdge[] {
   return store.listEdges("imports").flatMap((edge): ImportEdge[] => {
     const from = fileOf(edge.fromId);
     if (!from) return [];
+    if (edge.toId.startsWith(UNRESOLVED)) return [{ from, toUnresolved: edge.toId.slice(UNRESOLVED.length), edge }];
     const toFile = fileOf(edge.toId);
     if (toFile) return [{ from, toFile, edge }];
     const pkg = EXT_MODULE.exec(edge.toId)?.[1];
     return pkg ? [{ from, toPackage: pkg, edge }] : [];
   });
+}
+
+/** What an import targets, for messages: the file, the package or the unresolved specifier. */
+export function targetOf(e: ImportEdge): string {
+  return e.toFile ?? e.toPackage ?? e.toUnresolved!;
+}
+
+export function dependencyTypesOf(e: ImportEdge): readonly DependencyType[] {
+  return e.edge.dependencyTypes ?? [];
 }
 
 export function location(e: ImportEdge) {
@@ -36,10 +49,10 @@ export function location(e: ImportEdge) {
 export function importEvidence(e: ImportEdge) {
   return {
     from: e.from,
-    to: e.toFile ?? e.toPackage,
+    to: targetOf(e),
     line: e.edge.provenance.startLine,
     specifier: e.edge.provenance.detail,
+    dependencyTypes: dependencyTypesOf(e),
     provenance: { source: e.edge.provenance.source, confidence: e.edge.provenance.confidence },
   };
 }
-

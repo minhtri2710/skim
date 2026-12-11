@@ -50,7 +50,9 @@ CREATE INDEX symbols_name ON symbols(name);
 CREATE TABLE edges (
   from_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
   to_id TEXT NOT NULL,
-  kind TEXT NOT NULL,${PROVENANCE},
+  kind TEXT NOT NULL,
+  -- comma-separated dependency types of an imports edge, '' for other kinds
+  dependency_types TEXT NOT NULL,${PROVENANCE},
   PRIMARY KEY (from_id, to_id, kind, prov_start_line)
 ) STRICT;
 CREATE INDEX edges_from ON edges(from_id);

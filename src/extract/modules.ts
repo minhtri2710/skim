@@ -1,7 +1,8 @@
 import { builtinModules } from "node:module";
 import ts from "typescript";
-import { moduleId, type EdgeFact } from "../model.ts";
+import { DEPENDENCY_TYPES, moduleId, type DependencyType, type EdgeFact } from "../model.ts";
 import { sortBy } from "../sort.ts";
+import type { ManifestIndex } from "./manifests.ts";
 import type { Project } from "./program.ts";
 import { lineOf } from "./symbols.ts";
 
@@ -69,29 +70,82 @@ interface ModuleFacts {
   readonly imports: readonly string[];
 }
 
-function specifierNodes(sf: ts.SourceFile): ts.StringLiteralLike[] {
-  const out: ts.StringLiteralLike[] = [];
+/** How a specifier is used apart from its target: erased at compile time, loaded by import(), or neither (null). */
+type ImportMode = "type-only" | "dynamic-import" | null;
+
+interface Specifier {
+  node: ts.StringLiteralLike;
+  mode: ImportMode;
+}
+
+/** Value names an import clause binds (inline "type" specifiers excluded). */
+function boundNames(clause: ts.ImportClause): ts.Identifier[] {
+  const names: ts.Identifier[] = [];
+  if (clause.name) names.push(clause.name);
+  const b = clause.namedBindings;
+  if (b && ts.isNamespaceImport(b)) names.push(b.name);
+  if (b && ts.isNamedImports(b)) for (const e of b.elements) if (!e.isTypeOnly) names.push(e.name);
+  return names;
+}
+
+/** For each import alias of a file that is used at all: whether some use is in a value position (one walk per file). */
+function aliasUses(sf: ts.SourceFile, checker: ts.TypeChecker): Map<ts.Symbol, boolean> {
+  const out = new Map<ts.Symbol, boolean>();
   const visit = (node: ts.Node): void => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      out.push(node.moduleSpecifier);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteralLike(node.moduleReference.expression)
-    ) {
-      out.push(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && node.arguments.length === 1) {
-      const arg = node.arguments[0]!;
-      const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      if ((isImport || isRequire) && ts.isStringLiteralLike(arg)) out.push(arg);
-    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
-      out.push(node.argument.literal);
+    if (ts.isImportDeclaration(node)) return;
+    if (ts.isIdentifier(node)) {
+      const sym = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+      if (sym && sym.flags & ts.SymbolFlags.Alias) out.set(sym, (out.get(sym) ?? false) || !ts.isPartOfTypeNode(node));
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return out;
+}
+
+function specifierNodes(sf: ts.SourceFile, checker: ts.TypeChecker): Specifier[] {
+  const out: Specifier[] = [];
+  let uses: Map<ts.Symbol, boolean> | undefined;
+  // type-only: every bound name is used, and only in type positions (an unused name may be a value kept for its side effects)
+  const onlyTypeUses = (clause: ts.ImportClause): boolean => {
+    uses ??= aliasUses(sf, checker);
+    return boundNames(clause).every((n) => {
+      const sym = checker.getSymbolAtLocation(n);
+      return sym !== undefined && uses!.get(sym) === false;
+    });
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const c = node.importClause;
+      out.push({ node: node.moduleSpecifier, mode: c && (c.isTypeOnly || onlyTypeUses(c)) ? "type-only" : null });
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const c = node.exportClause;
+      const typeOnly = node.isTypeOnly || (c !== undefined && ts.isNamedExports(c) && c.elements.length > 0 && c.elements.every((e) => e.isTypeOnly));
+      out.push({ node: node.moduleSpecifier, mode: typeOnly ? "type-only" : null });
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      out.push({ node: node.moduleReference.expression, mode: node.isTypeOnly ? "type-only" : null });
+    } else if (ts.isCallExpression(node) && node.arguments.length === 1) {
+      const arg = node.arguments[0]!;
+      const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if ((isImport || isRequire) && ts.isStringLiteralLike(arg)) out.push({ node: arg, mode: isImport ? "dynamic-import" : null });
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
+      out.push({ node: node.argument.literal, mode: "type-only" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Sorts dependency types into DEPENDENCY_TYPES order. */
+function orderTypes(types: Iterable<DependencyType>): DependencyType[] {
+  const set = new Set(types);
+  return DEPENDENCY_TYPES.filter((t) => set.has(t));
 }
 
 type ResolvedImport =
@@ -104,7 +158,10 @@ type ResolvedImport =
 export class ModuleResolver {
   private readonly caches = new Map<ts.CompilerOptions, ts.ModuleResolutionCache>();
 
-  constructor(private readonly project: Project) {}
+  constructor(
+    private readonly project: Project,
+    private readonly manifests: ManifestIndex,
+  ) {}
 
   private cache(options: ts.CompilerOptions): ts.ModuleResolutionCache {
     let cache = this.caches.get(options);
@@ -146,43 +203,50 @@ export class ModuleResolver {
     const sf = this.project.sourceFile(file);
     const options = this.project.options(file);
     const from = moduleId(file);
-    const edges = new Map<string, EdgeFact>();
+    const edges = new Map<string, { edge: EdgeFact; base: DependencyType[]; modes: ImportMode[] }>();
     const externals = new Set<string>();
     const imports = new Set<string>();
-    for (const spec of specifierNodes(sf)) {
+    for (const { node: spec, mode } of specifierNodes(sf, this.project.checker(file))) {
       const r = this.resolve(file, spec.text, ts.getModeForUsageLocation(sf, spec, options));
       let toId: string;
       let detail: string;
       let confidence = 1;
+      let base: DependencyType[];
       if (r.kind === "other") continue;
       if (r.kind === "project") {
         toId = moduleId(r.file);
         detail = spec.text;
         imports.add(r.file);
+        base = ["local"];
       } else if (r.kind === "unresolved") {
         toId = `unresolved:${spec.text}`;
         detail = `unresolved ${spec.text}`;
         confidence = 0.5;
+        base = ["unknown"];
       } else {
         externals.add(r.pkg);
         toId = externalModuleId(r.pkg);
         detail = r.resolvedFile ? `${spec.text} -> ${r.resolvedFile}` : `${spec.text} (unresolved)`;
         if (!r.resolvedFile) confidence = 0.5;
+        base = this.manifests.packageTypes(file, r.pkg);
       }
       const line = lineOf(sf, spec.getStart(sf));
       const key = `${toId}|${line}`;
-      if (!edges.has(key)) {
-        edges.set(key, {
-          fromId: from,
-          toId,
-          kind: "imports",
-          provenance: { source: "ast", file, startLine: line, endLine: line, confidence, detail },
-        });
+      const seen = edges.get(key);
+      if (seen) seen.modes.push(mode);
+      else {
+        const edge: EdgeFact = { fromId: from, toId, kind: "imports", provenance: { source: "ast", file, startLine: line, endLine: line, confidence, detail } };
+        edges.set(key, { edge, base, modes: [mode] });
       }
     }
+    // a mode holds for an edge only when every specifier behind it has it (one value import on the line wins)
+    const typed = [...edges.values()].map(({ edge, base, modes }) => {
+      const mode = modes.every((m) => m === modes[0]) ? modes[0] : null;
+      return { ...edge, dependencyTypes: orderTypes(mode ? [...base, mode] : base) };
+    });
     return {
       file,
-      edges: sortBy([...edges.values()], (e) => [e.toId, e.provenance.startLine]),
+      edges: sortBy(typed, (e) => [e.toId, e.provenance.startLine]),
       externals: [...externals].sort(),
       imports: [...imports].sort(),
     };

@@ -5,6 +5,7 @@ import {
   moduleId,
   sha256,
   symbolId,
+  type DependencyType,
   type EdgeFact,
   type EdgeKind,
   type EffectFact,
@@ -308,11 +309,16 @@ export class SyntaxProject {
       const key = `${fromId}|${toId}|${kind}|${line}`;
       if (!edges.has(key)) edges.set(key, { fromId, toId, kind, provenance: { source, file, startLine: line, endLine: line, confidence, detail } });
     };
+    // dependency types: a project file is local; an external module or an unresolved import is unknown (no package manifest is read for these languages)
+    const addImport = (toId: string, line: number, confidence: number, detail: string, type: DependencyType) => {
+      const key = `${mod}|${toId}|imports|${line}`;
+      if (!edges.has(key)) edges.set(key, { fromId: mod, toId, kind: "imports", dependencyTypes: [type], provenance: { source: "syntax", file, startLine: line, endLine: line, confidence, detail } });
+    };
     for (const imp of p.imports) {
-      for (const f of imp.files) add(mod, moduleId(f), "imports", imp.line, IMPORT_CONFIDENCE, imp.specifier);
+      for (const f of imp.files) addImport(moduleId(f), imp.line, IMPORT_CONFIDENCE, imp.specifier, "local");
       if (imp.files.length === 0) {
-        if (imp.ext !== null) add(mod, `ext:${imp.ext}#${MODULE_NAME}`, "imports", imp.line, IMPORT_CONFIDENCE, `${imp.specifier} (external)`);
-        else add(mod, `unresolved:${imp.specifier}`, "imports", imp.line, 0.5, `unresolved ${imp.specifier}`);
+        if (imp.ext !== null) addImport(`ext:${imp.ext}#${MODULE_NAME}`, imp.line, IMPORT_CONFIDENCE, `${imp.specifier} (external)`, "unknown");
+        else addImport(`unresolved:${imp.specifier}`, imp.line, 0.5, `unresolved ${imp.specifier}`, "unknown");
       }
     }
     const resolutions = p.calls.map((call) => this.resolve(p, siteOf(call)));

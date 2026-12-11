@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  DependencyType,
   EdgeFact,
   EdgeKind,
   EffectFact,
@@ -97,6 +98,7 @@ interface EdgeRow extends ProvenanceRow {
   from_id: string;
   to_id: string;
   kind: string;
+  dependency_types: string;
 }
 
 interface RefRow extends ProvenanceRow {
@@ -180,7 +182,10 @@ function toSymbol(r: SymbolRow): SymbolFact {
 }
 
 function toEdge(r: EdgeRow): EdgeFact {
-  return { fromId: r.from_id, toId: r.to_id, kind: r.kind as EdgeKind, provenance: toProvenance(r) };
+  const kind = r.kind as EdgeKind;
+  if (kind !== "imports") return { fromId: r.from_id, toId: r.to_id, kind, provenance: toProvenance(r) };
+  const dependencyTypes = r.dependency_types === "" ? [] : (r.dependency_types.split(",") as DependencyType[]);
+  return { fromId: r.from_id, toId: r.to_id, kind, dependencyTypes, provenance: toProvenance(r) };
 }
 
 function toRef(r: RefRow): RefFact {
@@ -365,10 +370,10 @@ export class Store {
   upsertEdge(e: EdgeFact): void {
     this.db
       .query(
-        `INSERT INTO edges (from_id, to_id, kind, ${PROV_COLS}) VALUES ($from_id, $to_id, $kind, ${PROV_VALS})
-         ON CONFLICT (from_id, to_id, kind, prov_start_line) DO UPDATE SET ${PROV_SET}`,
+        `INSERT INTO edges (from_id, to_id, kind, dependency_types, ${PROV_COLS}) VALUES ($from_id, $to_id, $kind, $dependency_types, ${PROV_VALS})
+         ON CONFLICT (from_id, to_id, kind, prov_start_line) DO UPDATE SET dependency_types = excluded.dependency_types, ${PROV_SET}`,
       )
-      .run({ from_id: e.fromId, to_id: e.toId, kind: e.kind, ...provenanceParams(e.provenance) });
+      .run({ from_id: e.fromId, to_id: e.toId, kind: e.kind, dependency_types: (e.dependencyTypes ?? []).join(","), ...provenanceParams(e.provenance) });
   }
 
   upsertRef(r: RefFact): void {
@@ -641,17 +646,36 @@ export class Store {
   }
 }
 
+/** Column names per table of the current DDL, from a scratch in-memory database (computed once). */
+let ddlColumns: Map<string, string> | undefined;
+function columnsOf(db: Database): Map<string, string> {
+  return new Map(TABLES.map((t) => [t, db.query<{ name: string }, []>(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(",")]));
+}
+
 function initSchema(db: Database): void {
   const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
   const present = new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
-  if (version === SCHEMA_VERSION && TABLES.every((t) => present.has(t))) return;
   const tables = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get()?.n ?? 0;
   if (version === 0 && tables === 0) {
     db.transaction(() => db.run(DDL))();
     return;
   }
   const missing = TABLES.filter((t) => !present.has(t));
-  const why = version !== SCHEMA_VERSION ? `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}` : `index lacks table(s) ${missing.join(", ")} of this skim build`;
+  let why: string | undefined;
+  if (version !== SCHEMA_VERSION) why = `index schema version ${version} does not match skim schema version ${SCHEMA_VERSION}`;
+  else if (missing.length > 0) why = `index lacks table(s) ${missing.join(", ")} of this skim build`;
+  else {
+    if (!ddlColumns) {
+      const scratch = new Database(":memory:");
+      scratch.run(DDL);
+      ddlColumns = columnsOf(scratch);
+      scratch.close();
+    }
+    const stored = columnsOf(db);
+    const changed = TABLES.filter((t) => stored.get(t) !== ddlColumns!.get(t));
+    if (changed.length > 0) why = `index table(s) ${changed.join(", ")} have other columns than this skim build`;
+  }
+  if (why === undefined) return;
   throw new SchemaMismatchError(`${why}; delete the ${SKIM_DIR} directory and re-run skim index`);
 }
 

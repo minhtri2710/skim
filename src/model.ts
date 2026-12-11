@@ -141,11 +141,22 @@ export function routeKey(r: Pick<RouteFact, "service" | "method" | "path">): str
   return `route:${r.service} ${r.method} ${r.path}`;
 }
 
+/**
+ * How an import edge depends on its target, in dependency-cruiser's vocabulary: local (a project file), npm,
+ * npm-dev, npm-optional, npm-peer (the package.json field declaring the package), npm-no-pkg (a package the nearest
+ * package.json does not declare), core (node:, bun: and Node builtins), type-only (erased at compile time),
+ * dynamic-import (import()), unknown (unresolved, or an external module skim cannot classify).
+ */
+export const DEPENDENCY_TYPES = ["local", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "core", "type-only", "dynamic-import", "unknown"] as const;
+export type DependencyType = (typeof DEPENDENCY_TYPES)[number];
+
 export interface EdgeFact {
   fromId: string;
   /** A project symbol id, or "ext:<package>#<name>". Not a foreign key. */
   toId: string;
   kind: EdgeKind;
+  /** Imports edges only: their dependency types, in DEPENDENCY_TYPES order. */
+  dependencyTypes?: DependencyType[];
   provenance: Provenance;
 }
 
