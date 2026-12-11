@@ -213,6 +213,9 @@ class FileSymbolCollector {
       const memberExported = exported && !hasModifier(member, ts.SyntaxKind.PrivateKeyword) && !(member.name && ts.isPrivateIdentifier(member.name));
       if ((ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member)) && member.body && memberName) {
         this.visitChildren(member.body, this.add(inner, memberName, "method", member, member.name, memberExported));
+      } else if (ts.isMethodDeclaration(member) && hasModifier(member, ts.SyntaxKind.AbstractKeyword) && memberName && !this.used.has([...inner, memberName].join("."))) {
+        // an abstract method: the target of calls through the base type (an overload signature without body is not)
+        this.add(inner, memberName, "method", member, member.name, memberExported);
       } else if (ts.isPropertyDeclaration(member) && isFunctionInitializer(member.initializer) && memberName) {
         const kind = ts.isArrowFunction(member.initializer) ? "arrow" : "method";
         this.visitChildren(member.initializer, this.add(inner, memberName, kind, member, member.name, memberExported));
@@ -265,6 +268,18 @@ class FileSymbolCollector {
         for (const m of node.members) {
           const name = propertyNameText(m.name);
           if (name !== undefined) this.add(inner, name, "field", m, m.name, exported);
+        }
+      }
+      // interface members are what calls through the interface type target (dispatched via overrides edges);
+      // an overloaded member is one symbol, at its first signature
+      if (ts.isInterfaceDeclaration(node)) {
+        const seen = new Set<string>();
+        for (const m of node.members) {
+          const name = propertyNameText(m.name);
+          if (name === undefined || seen.has(name)) continue;
+          seen.add(name);
+          if (ts.isMethodSignature(m)) this.add(inner, name, "method", m, m.name, exported);
+          else if (ts.isPropertySignature(m)) this.add(inner, name, "field", m, m.name, exported);
         }
       }
       return;

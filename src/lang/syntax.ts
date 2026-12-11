@@ -576,11 +576,12 @@ export class SyntaxProject {
         stack.push({ raw, qualified, role: "container" });
         continue;
       }
-      if (used.has(qualified)) qualified = `${qualified}@${raw.node.startPosition.row + 1}`;
-      used.add(qualified);
       const inClass = ownerType !== null || (parent !== undefined && parent.role !== "function") || segments.length > 1;
       const kind: SymbolKind = raw.role === "class" ? "class" : inClass ? "method" : "function";
+      // the owner comes from the name before a repeated one (an overload) gets its @line suffix
       const owner = kind === "method" ? qualified.slice(0, qualified.length - name.length - 1) || null : null;
+      if (used.has(qualified)) qualified = `${qualified}@${raw.node.startPosition.row + 1}`;
+      used.add(qualified);
       const nestedInFunction = stack.some((s) => s.role === "function");
       const body = raw.node.childForFieldName(spec.bodyField);
       const head = body ? raw.node.text.slice(0, body.startIndex - raw.node.startIndex) : raw.body ? raw.node.text : raw.node.text.split("\n")[0]!;
@@ -1330,7 +1331,19 @@ export class SyntaxProject {
   private packageSiblings(p: { file: string; lang: SyntaxLanguage }): string[] {
     const ext = PACKAGE_EXT[p.lang];
     if (ext === undefined) return [];
-    return this.filesIn(dirOf(p.file), ext).filter((f) => isSibling(p, f));
+    return this.packageFiles(p.lang, dirOf(p.file), ext).filter((f) => isSibling(p, f));
+  }
+
+  /**
+   * Files of the package in a directory: its files of the extension, and for a JVM source set other than main
+   * (Maven/Gradle src/test/java/p) those of the same package in the module's main set, which it is compiled against.
+   */
+  private packageFiles(lang: SyntaxLanguage, dir: string, ext: string): readonly string[] {
+    const own = this.filesIn(dir, ext);
+    const set = JVM_LANGUAGES.has(lang) ? JVM_SOURCE_SET.exec(dir) : null;
+    if (set === null || set[2] === "main") return own;
+    const main = this.filesIn(`${set[1] ?? ""}src/main/${set[3]}/${set[4]}`, ext);
+    return main.length === 0 ? own : [...own, ...main].sort();
   }
 
   /** The definitions index of the package of a file (null for languages without packages). */
@@ -1347,7 +1360,7 @@ export class SyntaxProject {
       if (list) list.push(v);
       else m.set(k, [v]);
     };
-    for (const f of this.filesIn(dir, ext)) {
+    for (const f of this.packageFiles(p.lang, dir, ext)) {
       const q = this.file(f);
       for (const def of q.defs) {
         const ref = { file: f, def };
@@ -1856,6 +1869,10 @@ export class SyntaxProject {
 
 /** Languages whose files see the declarations of the other files of their directory (a package or module) without imports. */
 const PACKAGE_EXT: Partial<Record<SyntaxLanguage, string>> = { go: ".go", java: ".java", csharp: ".cs", kotlin: ".kt", scala: ".scala", swift: ".swift" };
+
+const JVM_LANGUAGES: ReadonlySet<SyntaxLanguage> = new Set(["java", "kotlin", "scala"]);
+/** A package directory in a Maven/Gradle source set: module prefix, set name, language directory, package path. */
+const JVM_SOURCE_SET = /^(.*\/)?src\/([^/]+)\/(java|kotlin|scala)\/(.+)$/;
 
 function dirOf(file: string): string {
   return file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";

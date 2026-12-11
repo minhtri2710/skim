@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
@@ -173,6 +173,38 @@ describe("tree-sitter languages", () => {
       const runs = s.edgesFrom("py/app/service.py#go").filter((e) => e.kind === "calls");
       expect(runs.map((e) => [e.toId, e.provenance.source])).toEqual([["unresolved:run", "scope"]]);
     });
+  });
+
+  test("a call picks the overload with its number of arguments", async () => {
+    const root = mkdtempSync(join(tmpdir(), "skim-poly-"));
+    tmps.push(root);
+    mkdirSync(join(root, "p"));
+    writeFileSync(join(root, "p/Repo.java"), "package p;\npublic interface Repo {\n  Object findAll();\n  Object findAll(int page);\n}\n");
+    writeFileSync(join(root, "p/Ctl.java"), "package p;\nclass Ctl {\n  private Repo repo;\n  Object a(int page) { return repo.findAll(page); }\n  Object b() { return repo.findAll(); }\n}\n");
+    const s = openDatabase(":memory:");
+    await indexAt(root, s);
+    const callees = (id: string) => s.edgesFrom(id).filter((e) => e.kind === "calls").map((e) => e.toId);
+    expect(callees("p/Ctl.java#Ctl.a")).toEqual(["p/Repo.java#Repo.findAll@4"]);
+    expect(callees("p/Ctl.java#Ctl.b")).toEqual(["p/Repo.java#Repo.findAll"]);
+  });
+
+  test("a JVM test source set sees its package in the main source set without imports", async () => {
+    const root = mkdtempSync(join(tmpdir(), "skim-poly-"));
+    tmps.push(root);
+    const write = (rel: string, text: string) => {
+      mkdirSync(join(root, rel, ".."), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    };
+    write("svc/src/main/java/p/Pet.java", "package p;\npublic class Pet { public void setName(String n) {} }\n");
+    write("svc/src/test/java/p/PetTests.java", 'package p;\nclass PetTests { void t() { Pet pet = new Pet(); pet.setName("x"); } }\n');
+    const s = openDatabase(":memory:");
+    await indexAt(root, s);
+    expect(s.edgesFrom("svc/src/test/java/p/PetTests.java#PetTests.t").map((e) => [e.kind, e.toId]).sort()).toEqual([
+      ["calls", "svc/src/main/java/p/Pet.java#Pet.setName"],
+      ["instantiates", "svc/src/main/java/p/Pet.java#Pet"],
+    ]);
+    write("svc/src/main/java/p/Pet.java", "package p;\npublic class Pet { public void rename(String n) {} }\n");
+    expect((await indexAt(root, s)).reextracted).toEqual(["svc/src/main/java/p/Pet.java", "svc/src/test/java/p/PetTests.java"]);
   });
 
   test("ids are stable across runs and an edit re-extracts the file and its importers only", async () => {

@@ -220,6 +220,16 @@ describe("unused class and enum members", () => {
     ]);
   });
 
+  test("public members of a class a package exposes are API, unless the package is private", async () => {
+    const files = (pkg: Record<string, unknown>) => ({
+      "tsconfig.json": BASE["tsconfig.json"]!,
+      "package.json": json({ name: "calc", main: "src/index.ts", ...pkg }),
+      "src/index.ts": "export class Calc {\n  add(a: number): number {\n    return a + 1;\n  }\n\n  reset(): void {}\n}\n\nexport const two = new Calc().add(1);\n",
+    });
+    expect(await unused(workspace(files({})))).toEqual([]);
+    expect(await unused(workspace(files({ private: true })))).toEqual(["unused:class-member src/index.ts:6"]);
+  });
+
   test("a class read by a computed member name is skipped with a caveat; null turns the rules off", async () => {
     const root = workspace(MEMBERS);
     const session = new Session(root, openDatabase(":memory:"));

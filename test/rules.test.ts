@@ -161,6 +161,13 @@ describe("rules config", () => {
     expect(layers[0]!.message).toContain("higher layer infra");
   });
 
+  test("a cycle closed only by a type-only import is reported", async () => {
+    const root = copyFixture();
+    edit(root, "src/util/format.ts", 'import { CURRENCY } from "./money";', 'import type { Money } from "./money";\nexport type Amount = Money;\nconst CURRENCY = "EUR";');
+    edit(root, "src/util/money.ts", 'export const CURRENCY = "EUR";', 'export const CURRENCY = "EUR";\nexport type Money = number;');
+    expect(summary((await check(root)).filter((f) => f.ruleId === "no-circular"))).toEqual(["no-circular src/util/format.ts:1"]);
+  });
+
   test("invalid config fails with the offending path", async () => {
     const root = copyFixture();
     writeFileSync(join(root, ".skim-rules.yaml"), "forbidden:\n  - name: x\n    from: { path: '(' }\n    to: { path: a, package: b }\n");

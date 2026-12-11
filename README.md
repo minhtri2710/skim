@@ -175,7 +175,7 @@ layers:                                 # top to bottom: a lower layer must not 
   - { name: api, path: "^src/routes/" }
   - { name: domain, path: "^src/domain/" }
 layerSeverity: error
-noCircular: { severity: warning }       # null turns the cycle check off
+noCircular: { severity: warning }       # every import cycle, type-only imports included; null turns it off
 entries: ["^scripts/"]                  # extra entry files for the unused rules, on top of package.json
                                         # main/exports/bin/scripts, pyproject scripts, entry points, tests,
                                         # index/main/cli/server/app, *.config.*, Python __main__ guards,

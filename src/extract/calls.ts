@@ -261,6 +261,14 @@ export class CallExtractor {
     }
   }
 
+  private getterTarget(decl: ts.GetAccessorDeclaration, fromId: string): CallTarget | undefined {
+    if (isAbstractOrInterfaceMember(decl)) return { ...this.declarationId(decl), confidence: 0.8, detail: `dispatch ${qualifiedDeclarationName(decl)}` };
+    const rel = this.project.relPath(decl.getSourceFile().fileName);
+    if (rel === null || !this.project.isProjectFile(rel)) return undefined;
+    const toId = this.exactProjectSymbol(rel, decl);
+    return toId && toId !== fromId ? { toId, source: "type", confidence: 1, detail: "getter" } : undefined;
+  }
+
   private addReference(
     node: ts.Identifier,
     sf: ts.SourceFile,
@@ -269,8 +277,15 @@ export class CallExtractor {
     addEdge: (fromId: string, kind: EdgeKind, t: CallTarget, line: number) => void,
   ): void {
     const symbol = resolveAlias(checker, checker.getSymbolAtLocation(node));
-    const decl = symbol?.valueDeclaration;
+    const valueDecl = symbol?.valueDeclaration;
+    const decl = valueDecl && ts.isExportAssignment(valueDecl) ? wrappedDeclaration(valueDecl.expression, checker) : valueDecl;
     if (!decl) return;
+    if (ts.isGetAccessor(decl) && !isAssignmentTarget(node)) {
+      // reading an accessor property runs the getter: a call (overriding getters are reached through dispatch)
+      const target = this.getterTarget(decl, fromId);
+      if (target) addEdge(fromId, "calls", target, lineOf(sf, node.getStart(sf)));
+      return;
+    }
     const isFunction = isFunctionLikeValue(decl);
     if (!isFunction && !ts.isVariableDeclaration(decl)) return;
     const rel = this.project.relPath(decl.getSourceFile().fileName);
@@ -280,6 +295,23 @@ export class CallExtractor {
     const kind: EdgeKind = isFunction ? "references" : "reads";
     addEdge(fromId, kind, { toId, source: "type", confidence: 1, detail: isFunction ? "value reference" : "variable read" }, lineOf(sf, node.getStart(sf)));
   }
+}
+
+/**
+ * The declaration a default export wraps in higher-order calls: X in "export default observer(X)",
+ * "withRouter(observer(X))" or "connect(map)(X)" (the first argument, innermost first); undefined otherwise.
+ */
+function wrappedDeclaration(expr: ts.Expression, checker: ts.TypeChecker): ts.Declaration | undefined {
+  let e = expr;
+  while (ts.isCallExpression(e) && e.arguments.length > 0) e = e.arguments[0]!;
+  if (e === expr || !ts.isIdentifier(e)) return undefined;
+  return resolveAlias(checker, checker.getSymbolAtLocation(e))?.valueDeclaration;
+}
+
+function isAssignmentTarget(node: ts.Identifier): boolean {
+  const access = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node;
+  const p = access.parent;
+  return ts.isBinaryExpression(p) && p.left === access && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 }
 
 function isDeclarationName(node: ts.Identifier): boolean {

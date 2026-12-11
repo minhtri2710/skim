@@ -77,6 +77,9 @@ function sharingHost(options: ts.CompilerOptions, cache: Map<string, ts.SourceFi
   // the default library files skim embeds (TypeScript's own lookup is relative to typescript.js, absent in a binary)
   host.getDefaultLibLocation = () => TS_LIB_DIR;
   host.getDefaultLibFileName = (o) => join(TS_LIB_DIR, ts.getDefaultLibFileName(o));
+  // as in tsserver, a referenced project is read from its sources, not from its (usually unbuilt) .d.ts output;
+  // createProgram reads this hook from any host, though the public CompilerHost type does not declare it
+  (host as ts.CompilerHost & { useSourceOfProjectReferenceRedirect(): boolean }).useSourceOfProjectReferenceRedirect = () => true;
   const parse = host.getSourceFile.bind(host);
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
     const o = typeof languageVersionOrOptions === "object" ? languageVersionOrOptions : { languageVersion: languageVersionOrOptions };
@@ -110,14 +113,22 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
   const isSourcePath = (rel: string): boolean => known.has(rel) && languageOf(rel) !== null && !DECLARATION_EXT.test(rel);
 
   const depth = (config: string | undefined) => (config === undefined ? 0 : toPosix(relative(root, config)).split("/").length);
-  const configs = sortBy(
-    discovered.filter((f) => f === "tsconfig.json" || f.endsWith("/tsconfig.json")).map((f) => join(root, f)),
-    (p) => [depth(p), p],
-  );
+  // every tsconfig.json, and the configs they reference (a solution config with files: [] names its projects only
+  // through references, e.g. tsconfig.app.json), followed transitively; configs outside the project are not read
+  const parsedByPath = new Map<string, ts.ParsedCommandLine>();
+  const pending = discovered.filter((f) => f === "tsconfig.json" || f.endsWith("/tsconfig.json")).map((f) => join(root, f));
+  while (pending.length > 0) {
+    const path = pending.pop()!;
+    if (parsedByPath.has(path) || relPath(path) === null || !ts.sys.fileExists(path)) continue;
+    const parsed = parseTsconfig(path);
+    parsedByPath.set(path, parsed);
+    for (const ref of parsed.projectReferences ?? []) pending.push(ts.resolveProjectReferencePath(ref));
+  }
+  const configs = sortBy([...parsedByPath.keys()], (p) => [depth(p), p]);
   const inferredFiles = configs.length > 0 ? [] : discovered.filter((f) => isSourcePath(prefix + f));
   const parsedConfigs =
     configs.length > 0
-      ? configs.map(parseTsconfig)
+      ? configs.map((c) => parsedByPath.get(c)!)
       : inferredFiles.length > 0
         ? [ts.parseJsonConfigFileContent({ compilerOptions: INFERRED_OPTIONS, files: inferredFiles }, ts.sys, root)]
         : [];

@@ -164,8 +164,12 @@ export function dynamicMemberTargets(store: Store): string[] {
   return [...new Set(store.listRefs().filter((r) => r.provenance.detail === DYNAMIC_MEMBER_ACCESS).map((r) => r.toId))].sort();
 }
 
-/** Files a package.json exposes to other packages: main, module, types, exports and browser (not bin or scripts). */
+/**
+ * Files a package.json exposes to other packages: main, module, types, exports and browser (not bin or scripts).
+ * A "private": true package is never published, so it has none: its entries are reached only from its own code.
+ */
 function publicEntries(m: Manifest, known: ReadonlySet<string>): string[] {
+  if (m.json.private === true) return [];
   const named = [...strings(m.json.main), ...strings(m.json.module), ...strings(m.json.types), ...strings(m.json.exports), ...strings(m.json.browser)];
   return named.map((p) => sourceOf(m.dir, p, known)).filter((p): p is string => p !== null);
 }
