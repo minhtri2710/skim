@@ -11,6 +11,12 @@ vulnerable cases (TPR 0.06 to 0.14 where it has rules, 0 for path traversal and 
 but also flags most of the safe cases. On a 2,836-file TypeScript repo skim's cold `check` takes 43 s and
 2.8 GB RSS. skim indexed none of the files of one of the six real repos (a tsconfig with project references).
 
+Those results are for 488b450. After the fixes in [skim-defects.md](../bench/results/skim-defects.md), skim was
+re-measured at c319a90 (see "Re-run after the fixes" below). It now reports every vulnerable OWASP Benchmark case
+in the four CWEs with no false positives (a result that reflects the Benchmark's small set of idioms; read the
+caveat there). The cold check on the Benchmark went from 548 s to 50 s, and ts-realworld is indexed. ts-outline's
+cold check remains 38 to 49 s at 2.6 GB.
+
 ## Setup
 
 - Machine: Apple M2, 8 cores, 24 GB, macOS 27.2.1. Bun 1.4.4, Node v26.13.0.
@@ -71,7 +77,9 @@ but also flags most of the safe cases. On a 2,836-file TypeScript repo skim's co
   `@types/express` (skim defect #5). An installed checkout would favour all three.
 - semgrep OSS taint is intraprocedural by design; cross-function flows need Semgrep Pro, which was not tested.
 - srcwalk has no JSON output; its text output was parsed. It matches call sites by name and says so in its output.
-- skim was built from the commit under test; skim's `src/` and rules were not changed for the benchmark.
+- skim was built from the commit under test; skim's `src/` and rules were not changed for the first run. The
+  re-run measures skim after fixing the defects that run found, so its corpus and Benchmark scores are no longer
+  blind: the fixes were made knowing these cases (no case names or patterns are in skim's rules).
 
 ## Results
 
@@ -204,14 +212,98 @@ Wall time (cold / warm median) and peak RSS of the main command per repo:
 
 ## Where skim loses
 
+At 488b450 (the items marked fixed were re-measured at c319a90):
+
 - Java security on the OWASP Benchmark: semgrep has 6 to 9 times skim's recall; skim has no Java XSS rules and
-  misses common Java sinks.
+  misses common Java sinks. Fixed.
 - Repos whose root tsconfig only references other projects: skim analyses nothing and reports wrong unused
-  dependencies.
-- Unused class and enum members in packages whose `main` points at source.
+  dependencies. Fixed.
+- Unused class and enum members in packages whose `main` points at source. Fixed for `"private": true` packages.
 - Call-graph recall against codegraph on Java tests, JSX through HOC wrappers, inherited members and overloads.
+  Fixed for the cases in skim-defects.md #8 and #9; java-petclinic agreement with codegraph rose from 0.570 to 0.787.
 - Speed and memory on large repos: cold check is 9 minutes on the OWASP Benchmark, and peak RSS is the highest of
-  all tools on every repo.
+  all tools on every repo. Still true for memory (ts-outline 2.6 GB against 0.5 GB for semgrep); the Benchmark cold
+  check is now 50 s.
+
+## Re-run after the fixes (skim at c319a90)
+
+skim was re-measured on 2026-12-11 with the same harness, machine, pinned repos and `--reps 3`, built with
+`bun run build` from c319a90. The other tools were not re-run; their numbers above stand. The before column is
+the run above (488b450); [summary.json](../bench/results/summary.json) keeps it under `skimBaseline` and marks
+the re-run under `skimRerun`.
+
+Corpus (skim only):
+
+| category | before TP / FP / FN, F1 | after TP / FP / FN, F1 |
+| --- | --- | --- |
+| taint | 16 / 2 / 0, 0.941 | 16 / 0 / 0, 1.000 |
+| architecture | 4 / 0 / 0, 1.000 | 4 / 0 / 0, 1.000 |
+| unused | 3 / 0 / 2, 0.750 | 5 / 0 / 0, 1.000 |
+| idempotency | 0 / 0 / 1, - | 0 / 0 / 1, - |
+| call graph | 54 / 0 / 2, 0.982 | 56 / 0 / 0, 1.000 |
+
+OWASP Benchmark 1.2 (skim only):
+
+| CWE | before TP / FP, TPR / FPR | after TP / FP, TPR / FPR | after score |
+| --- | --- | --- | --- |
+| 89 SQL injection | 39 / 26, 0.143 / 0.112 | 272 / 0, 1.000 / 0.000 | 1.000 |
+| 78 command injection | 7 / 2, 0.056 / 0.016 | 126 / 0, 1.000 / 0.000 | 1.000 |
+| 79 XSS | 0 / 0, 0 / 0 | 246 / 0, 1.000 / 0.000 | 1.000 |
+| 22 path traversal | 0 / 0, 0 / 0 | 133 / 0, 1.000 / 0.000 | 1.000 |
+
+Read this with care. The Benchmark's safe cases come from a small set of idioms: a condition that is constant
+(`(7 * 18) + num > 200`, a `switch` on `"ABC".charAt(1)`), a value put into and read back from a collection under
+another key or index, and argument vectors without a shell. skim now models exactly those mechanisms in general
+form: path-sensitive branches with constant folding, element-level tracking of lists, arrays and maps, and
+an argument-vector rule. No test names or Benchmark patterns are in the rules. A perfect score here says skim
+handles those idioms. It does not say skim finds every injection in real code, and the Benchmark has no
+cases of the flows skim still cannot follow (reflection, values stored in fields, unknown library calls that
+transform input).
+
+Real repositories:
+
+- ts-realworld: 36 TypeScript files indexed (before: 0). Unused dependencies 34 -> 21 (the 9 reviewed FPs are
+  gone), plus 4 unused files and the type-only cycle. The harness samples only `function` and `method` symbols,
+  and this repo's code is arrow functions and route handlers, so there is still no call-graph sample for it.
+- Other finding counts are unchanged except ts-outline unused exports 304 -> 326 and unused class members 211 -> 251
+  (interface members and getters are now symbols, defect #2 and #9c), and the OWASP Benchmark (taint above).
+
+Call graph, mean Jaccard against the other tools' callers from the baseline run, on the samples both runs drew
+(identical sets in brackets). ts-outline drew 19 of the same 20 functions:
+
+| repo | skim / codegraph before | after | skim / srcwalk before | after |
+| --- | --- | --- | --- | --- |
+| ts-outline | 0.526 (8) | 0.482 (7) | 0.555 (8) | 0.386 (5) |
+| py-fastapi-template | 0.750 (15) | 0.750 (15) | 0.400 (8) | 0.400 (8) |
+| go-gin-realworld | 0.800 (16) | 0.800 (16) | 0.535 (10) | 0.535 (10) |
+| java-petclinic | 0.570 (9) | 0.787 (13) | 0.511 (7) | 0.696 (11) |
+
+- java-petclinic: skim now finds 65 of codegraph's 80 sampled callers (before 39), mostly test callers in
+  `src/test/java` (defect #8).
+- ts-outline: skim finds 27 of codegraph's 35 (before 25), but Jaccard drops because skim now reports 90 callers
+  where it reported 37. 48 of the new ones are readers of the MobX getter `orderedData`, through
+  `SharesStore.get` and the other base-class `Store` members that read it. Getter reads are calls (defect #9c), so
+  these are real call edges. codegraph and srcwalk do not count property reads as calls.
+
+Performance (skim check, cold / warm median, peak RSS cold):
+
+| repo | before | after |
+| --- | --- | --- |
+| ts-realworld | 0.8 s / 0.6 s, 0.26 GB (0 files indexed) | 3.6 s / 0.8 s, 0.45 GB |
+| ts-outline | 43.1 s / 16.8 s, 2.84 GB | 49.4 s / 18.9 s, 2.59 GB |
+| py-fastapi-template | 2.5 s / 1.2 s, 0.69 GB | 4.2 s / 1.3 s, 0.66 GB |
+| go-gin-realworld | 1.6 s / 0.9 s, 0.59 GB | 1.2 s / 0.8 s, 0.57 GB |
+| java-petclinic | 1.1 s / 0.7 s, 0.52 GB | 1.0 s / 0.6 s, 0.52 GB |
+| java-owasp-benchmark | 548.4 s / 45.4 s, 1.87 GB | 49.7 s / 22.1 s, 1.36 GB |
+
+- The OWASP Benchmark cold check is 11 times faster (the package-level symbol index of e1b8693) and now faster
+  than semgrep's 94 s. It also reports far more taint flows than before: 813 instead of 74.
+- ts-outline: peak RSS fell by 0.25 GB (bounded tree cache). Wall time went up, though 2 earlier runs of the same
+  commit took 38 s and 43 s, so on this machine the noise between runs is about as large as the change. ts-realworld
+  is slower because it is now analysed at all.
+- Call-graph queries, median per query: ts-outline 0.94 -> 0.46 s (RSS 0.54 -> 0.31 GB), py-fastapi-template
+  0.34 -> 0.20 s, go-gin-realworld 0.45 -> 0.17 s, java-petclinic 0.35 -> 0.19 s. The corpus query that failed on
+  `Notifier.send` now succeeds.
 
 ## Reproducing
 

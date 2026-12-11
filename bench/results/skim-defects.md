@@ -1,8 +1,22 @@
 # skim defects found by the benchmark
 
-Found while running `bun run bench` against skim 0.1.0 at commit 488b450. None were fixed in this change: the
-benchmark measures skim as it is. Each entry has a minimal repro; `skim` is the compiled binary and every command
-runs from the repro directory.
+Found while running `bun run bench` against skim 0.1.0 at commit 488b450. The benchmark measured skim as it
+was; the entries below keep the original description and repro. Each entry has a minimal repro; `skim` is the
+compiled binary and every command runs from the repro directory.
+
+## Status
+
+| # | defect | status |
+| --- | --- | --- |
+| 1 | solution tsconfig indexes no files | fixed in 683eff0: project references are followed transitively (ts-realworld: 36 files indexed) |
+| 2 | interface members are not symbols | fixed in 683eff0: interface method and property signatures and abstract methods are symbols |
+| 3 | argument-vector spawns flagged | fixed in c88bfcd and c319a90: flagged only when the program is tainted, or a shell runs a tainted `-c`/`/c` command |
+| 4 | members hidden by `main` | fixed in 683eff0: a `"private": true` package has no public entries |
+| 5 | idempotency without `@types/express` | not fixed: the untyped route alone still gives no receiver type for `pool.query`; kept as a documented limitation |
+| 6 | OWASP Benchmark misses and FPs | fixed in c88bfcd: cases A, B, D, H are reported and G is not; Java XSS sinks added (see docs/benchmark.md for the re-run) |
+| 7 | type-only cycles not reported | documented in 683eff0: `no-circular` includes type-only imports (README); the ts-realworld miss came from #1 |
+| 8 | same-package types across source roots | fixed in 683eff0: a test source set also sees `src/main/<lang>/<pkg>` |
+| 9 | call-graph misses | fixed in 683eff0: `export default hoc(X)` renders, overloads (`findAll(Pageable)`), and getter reads as calls (`BaseTask.options`) |
 
 ## 1. TypeScript solution tsconfig (project references) indexes no files
 

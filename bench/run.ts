@@ -48,8 +48,8 @@ const AGREEMENT_CATEGORIES = ["taint", "architecture", "unused"] as const;
 const OWASP_CWES = [89, 78, 79, 22];
 const SAMPLE_SIZE = 20;
 
-/** CWEs each tool has Java rules for (skim: src/rules/taint-catalog.ts has no Java XSS sink). */
-const OWASP_SUPPORT: Record<string, number[]> = { semgrep: [89, 78, 79, 22], skim: [89, 78, 22] };
+/** CWEs each tool has Java rules for. */
+const OWASP_SUPPORT: Record<string, number[]> = { semgrep: [89, 78, 79, 22], skim: [89, 78, 79, 22] };
 
 const TEST_FILE = /(^|\/)(test|tests|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|Tests?\.java$/;
 
