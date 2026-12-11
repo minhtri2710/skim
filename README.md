@@ -383,7 +383,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }          # blast needs the base commit
       - uses: oven-sh/setup-bun@v2
-      - run: git clone --depth 1 https://github.com/<you>/skim "$RUNNER_TEMP/skim" && (cd "$RUNNER_TEMP/skim" && bun install --frozen-lockfile)
+      - run: git clone --depth 1 https://github.com/minhtri2710/skim "$RUNNER_TEMP/skim" && (cd "$RUNNER_TEMP/skim" && bun install --frozen-lockfile)
       - run: bun "$RUNNER_TEMP/skim/src/cli.ts" ci --base "origin/${{ github.base_ref }}" --sarif skim.sarif
       - if: always()
         uses: github/codeql-action/upload-sarif@v3

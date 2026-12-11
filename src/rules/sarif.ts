@@ -22,7 +22,7 @@ export function toSarif(findings: readonly SarifFinding[], version: string): obj
           driver: {
             name: "skim",
             version,
-            informationUri: "https://github.com/beowulf/skim",
+            informationUri: "https://github.com/minhtri2710/skim",
             rules: ruleIds.map((id) => {
               const meta = RULES[ruleFamily(id)];
               return { id, name: meta.title, shortDescription: { text: meta.title }, fullDescription: { text: meta.description } };
