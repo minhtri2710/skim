@@ -87,6 +87,47 @@ describe("structural patterns", () => {
   });
 });
 
+describe("patterns in Kotlin, Swift, Scala, Dart and Elixir", () => {
+  const rules = (language: string, str: string) => ({
+    builtinPatterns: false,
+    patterns: [
+      { id: "q", severity: "error", message: "m", language, pattern: "$DB.query($Q, $$$REST)" },
+      { id: "eq", severity: "error", message: "m", language, pattern: "$A == $A" },
+      { id: "str", severity: "error", message: "m", language, pattern: `$R.send(${str})` },
+    ],
+  });
+  const body = (decl: string, end: string, semi: string, assign: string, s: (n: string) => string) =>
+    [
+      decl,
+      `  db.query(q, 1, 2)${semi}`,
+      `  db.query(q)${semi}`,
+      `  db.queryAll(q)${semi}`,
+      `  ${assign}a = x == x${semi}`,
+      `  ${assign}b = x == y${semi}`,
+      `  r.send(${s("name")})${semi}`,
+      `  r.send(${s("other")})${semi}`,
+      `  r.send("plain")${semi}`,
+      end,
+      "",
+    ].join("\n");
+  const cases: [string, string, string, (n: string) => string][] = [
+    ["kotlin", "App.kt", body("fun f(db: Db, r: R, q: String, x: Int, y: Int) {", "}", "", "val ", (n) => `"$${n}"`), (n) => `"$${n}"`],
+    ["swift", "App.swift", body("func f(db: Db, r: R, q: String, x: Int, y: Int) {", "}", "", "let ", (n) => `"\\(${n})"`), (n) => `"\\(${n})"`],
+    ["scala", "App.scala", body("object App {\n  def f(db: Db, r: R, q: String, x: Int, y: Int) = {", "}\n}", "", "val ", (n) => `s"$${n}"`), (n) => `s"$${n}"`],
+    ["dart", "app.dart", body("void f(Db db, R r, String q, int x, int y) {", "}", ";", "var ", (n) => `"$${n}"`), (n) => `"$${n}"`],
+    ["elixir", "app.ex", body("defmodule App do\n  def f(db, r, q, x, y) do", "end\nend", "", "", (n) => `"#{${n}}"`), (n) => `"#{${n}}"`],
+  ];
+  for (const [language, file, code, str] of cases) {
+    test(`${language}: $X, $$$X and a repeated metavariable match; an interpolated "$name" is code, never a metavariable`, async () => {
+      const shift = language === "scala" || language === "elixir" ? 1 : 0;
+      const at = (n: number) => `${file}:${n + shift}`;
+      expect(lines(await run({ [file]: code }, rules(language, str("name"))))).toEqual(
+        [`pattern:eq ${at(5)}`, `pattern:q ${at(2)}`, `pattern:q ${at(3)}`, `pattern:str ${at(7)}`].sort(),
+      );
+    });
+  }
+});
+
 describe("built-in pattern pack", () => {
   const cases: [string, Record<string, string>, string[]][] = [
     [
@@ -96,8 +137,10 @@ describe("built-in pattern pack", () => {
         "auth.py": "import jwt, os\na = jwt.encode({'sub': 1}, 'hunter2-very-secret', algorithm='HS256')\nb = jwt.encode({'sub': 1}, os.environ['KEY'], algorithm='HS256')\n",
         "go/auth.go": "package auth\nfunc a(t *jwt.Token) { t.SignedString([]byte(\"hunter2-very-secret\")) }\nfunc b(t *jwt.Token, k []byte) { t.SignedString(k) }\n",
         "src/p/Auth.java": "package p;\nclass Auth {\n  Object a = Algorithm.HMAC256(\"hunter2-very-secret\");\n  Object b = Algorithm.HMAC256(System.getenv(\"KEY\"));\n}\n",
+        "kt/Auth.kt": "val a = Algorithm.HMAC256(\"hunter2-very-secret\")\nval b = Algorithm.HMAC256(System.getenv(\"KEY\"))\n",
+        "ex/auth.ex": "defmodule Auth do\n  def a, do: Joken.Signer.create(\"HS256\", \"hunter2-very-secret\")\n  def b, do: Joken.Signer.create(\"HS256\", System.get_env(\"KEY\"))\nend\n",
       },
-      ["auth.py:2", "go/auth.go:2", "src/auth.ts:3", "src/p/Auth.java:3"],
+      ["ex/auth.ex:2", "kt/Auth.kt:1", "auth.py:2", "go/auth.go:2", "src/auth.ts:3", "src/p/Auth.java:3"],
     ],
     [
       "tls-verification-disabled",
@@ -105,8 +148,12 @@ describe("built-in pattern pack", () => {
         "src/tls.ts": "import https from \"https\";\nexport const a = new https.Agent({ keepAlive: true, rejectUnauthorized: false });\nexport const b = new https.Agent({ rejectUnauthorized: true });\n",
         "tls.py": "import requests\nrequests.get('https://x', verify=False)\nrequests.get('https://x', verify=True)\n",
         "go/tls.go": "package tls\nvar a = &tls.Config{MinVersion: 1, InsecureSkipVerify: true}\nvar b = &tls.Config{InsecureSkipVerify: false}\n",
+        "kt/Tls.kt": "class Tm : X509TrustManager {\n  override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}\n  override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { check(chain) }\n}\nval a = OkHttpClient.Builder().hostnameVerifier { _, _ -> true }\nval b = OkHttpClient.Builder().hostnameVerifier { h, _ -> h == \"x\" }\n",
+        "ios/Tls.swift": "let a = ServerTrustManager(evaluators: [\"x\": DisabledTrustEvaluator()])\nlet b = ServerTrustManager(evaluators: [\"x\": PinnedCertificatesTrustEvaluator()])\n",
+        "dart/tls.dart": "void f(HttpClient c) {\n  c.badCertificateCallback = (cert, host, port) => true;\n  c.badCertificateCallback = (cert, host, port) => host == 'x';\n}\n",
+        "ex/tls.ex": "defmodule Tls do\n  def a(u), do: HTTPoison.get(u, [], ssl: [verify: :verify_none])\n  def b(u), do: HTTPoison.get(u, [], ssl: [verify: :verify_peer])\nend\n",
       },
-      ["go/tls.go:2", "src/tls.ts:2", "tls.py:2"],
+      ["dart/tls.dart:2", "ex/tls.ex:2", "ios/Tls.swift:1", "kt/Tls.kt:2", "kt/Tls.kt:5", "go/tls.go:2", "src/tls.ts:2", "tls.py:2"],
     ],
     [
       "weak-password-hash",
@@ -122,8 +169,12 @@ describe("built-in pattern pack", () => {
       {
         "src/tok.ts": "export const resetToken = Math.random().toString(36);\nexport const jitter = Math.random() * 100;\n",
         "tok.py": "import random\nsession_id = random.getrandbits(64)\ndelay = random.random()\n",
+        "kt/Tok.kt": "val resetToken = Random.nextLong()\nval jitter = Random.nextInt(100)\n",
+        "sc/Tok.scala": "object Tok {\n  val sessionToken = Random.alphanumeric.take(16).mkString\n  val delay = Random.nextInt(9)\n}\n",
+        "dart/tok.dart": "void f() {\n  final otp = Random().nextInt(999999);\n  final roll = Random().nextInt(6);\n  final nonce = Random.secure().nextInt(999999);\n}\n",
+        "ex/tok.ex": "defmodule Tok do\n  def a do\n    token = :rand.uniform(1_000_000)\n    delay = :rand.uniform(10)\n    {token, delay}\n  end\nend\n",
       },
-      ["src/tok.ts:1", "tok.py:2"],
+      ["dart/tok.dart:2", "ex/tok.ex:3", "kt/Tok.kt:1", "sc/Tok.scala:2", "src/tok.ts:1", "tok.py:2"],
     ],
     [
       "sql-string-building",
@@ -132,8 +183,12 @@ describe("built-in pattern pack", () => {
         "sql.py": "def q(cur, x):\n    cur.execute('SELECT * FROM t WHERE id = %s' % x)\n    cur.execute(f'DELETE FROM t WHERE id = {x}')\n    cur.execute('SELECT * FROM t WHERE id = %s', (x,))\n",
         "go/sql.go": "package sql\nfunc q(db *sql.DB, id string) {\n  db.Query(fmt.Sprintf(\"SELECT * FROM t WHERE id = '%s'\", id))\n  db.Query(\"SELECT * FROM t WHERE id = $1\", id)\n}\n",
         "src/p/Repo.java": "package p;\nclass Repo {\n  void q(java.sql.Statement s, String id) throws Exception {\n    s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\");\n    s.executeQuery(\"SELECT * FROM t\");\n  }\n}\n",
+        "kt/Repo.kt": "fun q(s: java.sql.Statement, id: String) {\n  s.executeQuery(\"SELECT * FROM t WHERE id = '$id'\")\n  s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")\n  s.executeQuery(\"SELECT * FROM t WHERE id = '${ORDER}'\")\n  s.executeQuery(\"SELECT * FROM t\")\n}\n",
+        "sc/Repo.scala": "object Repo {\n  def q(s: java.sql.Statement, id: String) = {\n    s.executeQuery(s\"SELECT * FROM t WHERE id = '$id'\")\n    s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")\n    s.executeQuery(\"SELECT * FROM t WHERE id = '$id'\")\n  }\n}\n",
+        "dart/repo.dart": "void q(Database db, String id) {\n  db.rawQuery(\"SELECT * FROM t WHERE id = '$id'\");\n  db.rawQuery('SELECT * FROM t WHERE id = ' + id);\n  db.rawQuery('SELECT * FROM t WHERE id = ?', [id]);\n}\n",
+        "ex/repo.ex": "defmodule RepoQ do\n  def a(id), do: Repo.query(\"SELECT * FROM t WHERE id = #{id}\")\n  def b(id), do: Repo.query(\"SELECT * FROM t WHERE id = $1\", [id])\n  def c(id), do: Ecto.Adapters.SQL.query!(Repo, \"DELETE FROM t WHERE id = #{id}\", [])\nend\n",
       },
-      ["go/sql.go:3", "sql.py:2", "sql.py:3", "src/p/Repo.java:4", "src/sql.ts:3", "src/sql.ts:4"],
+      ["dart/repo.dart:2", "dart/repo.dart:3", "ex/repo.ex:2", "ex/repo.ex:4", "kt/Repo.kt:2", "kt/Repo.kt:3", "sc/Repo.scala:3", "sc/Repo.scala:4", "go/sql.go:3", "sql.py:2", "sql.py:3", "src/p/Repo.java:4", "src/sql.ts:3", "src/sql.ts:4"],
     ],
     [
       "subprocess-shell",

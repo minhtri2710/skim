@@ -36,7 +36,7 @@ What skim covers from each tool it draws on, what it still lacks, and what it le
 | coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
 | codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 15 with tree-sitter), fewer framework route detectors | |
 | dependency-cruiser | `forbidden`, `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, orphans as `unusedFile`, `graph --format dot\|mermaid\|json`, `report` | the `npm-bundled`, `npm-unknown`, `aliased` and `exotic-require` dependency types; `moreThanOneDependencyType`, `couldNotResolve` and orphan conditions; dependency types beyond local/unknown for languages other than TS/JS | |
-| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 12 languages, not Kotlin, Swift, Scala, Dart or Elixir | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
+| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 17 languages, not Lua, Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
 | cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
@@ -240,6 +240,9 @@ taint:
 # node, $$$X any number (arguments, statements), $_ anything. any/all/not combine snippets; inside and
 # notInside constrain the context; where checks a bound node's text (regex) or inferred type (type);
 # redact hides bound secrets. TS/JS match the compiler tree, other languages the tree-sitter tree.
+# Languages: typescript, javascript, python, go, java, rust, ruby, php, csharp, cpp, c, bash, kotlin,
+# swift, scala, dart, elixir. A "$name" or "#{x}" interpolation in target code is code, never a
+# metavariable; in a pattern, "$X" inside a string is a literal metavariable (any string literal).
 builtinPatterns: true                   # the pattern:builtin/* pack
 patterns:
   - id: no-console-in-api
@@ -405,7 +408,8 @@ jobs:
   use it cannot bind. Members used only through reflection, templates or serialization are flagged;
   triage them or decorate them.
 - Pattern rules match syntax, not data flow: a pattern for `exec($CMD)` does not know where `$CMD`
-  came from. Use taint for that.
+  came from. Use taint for that. The Dart grammar has no call or member node; skim folds each
+  `.b` and `(c)` selector with the code before it, so `$X.b($$$)` binds and matches `a.b(c)`.
 - Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a
   `sanitizers` entry. Guards are recognized for allowlist checks (includes/has/test) and prefix checks
   (startsWith).

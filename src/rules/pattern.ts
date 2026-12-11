@@ -138,11 +138,34 @@ function fromTs(sf: ts.SourceFile): Tree {
 // --- tree-sitter trees ------------------------------------------------------------------------------------------
 
 const SYNTAX_DROP = new Set([",", ";", "(", ")", "{", "}", "[", "]", ":", "."]);
-const STRING_TYPES = new Set(["string", "string_literal", "interpreted_string_literal", "raw_string_literal", "template_string", "encapsed_string"]);
+const STRING_TYPES = new Set(["string", "string_literal", "interpreted_string_literal", "raw_string_literal", "template_string", "encapsed_string", "line_string_literal", "multi_line_string_literal"]);
 const QUOTES = /^('''|"""|'|"|`)|('''|"""|'|"|`)$/g;
 
-function fromSyntax(root: Node, src: string): Tree {
-  const nodes: GNode[] = [];
+/**
+ * Dart has no call or member-access node: a.b(c) parses as the run "a, selector .b, selector (c)" inside the
+ * enclosing node. Each selector is folded with the code before it into a "selector_expression", so a.b(c) is one
+ * node that a metavariable can bind and a pattern can match at, the same shape in patterns and targets.
+ */
+function foldSelectors(kids: GNode[], parent: GNode): GNode[] {
+  const out: GNode[] = [];
+  for (const k of kids) {
+    const prev = out[out.length - 1];
+    if (k.kind !== "selector" || !prev?.named) {
+      out.push(k);
+      continue;
+    }
+    const s: GNode = { ...prev, kind: "selector_expression", leaf: false, end: k.end, endLine: k.endLine, kids: [prev, k], parent, lit: null };
+    // the fold takes the field of the run's first node; inside it neither part has one, as in a pattern
+    prev.parent = s;
+    prev.field = null;
+    k.parent = s;
+    k.field = null;
+    out[out.length - 1] = s;
+  }
+  return out;
+}
+
+function fromSyntax(root: Node, src: string, lang: SyntaxLanguage): Tree {
   const build = (n: Node, field: string | null, parent: GNode | null): GNode => {
     let lit: Lit | null = null;
     if (STRING_TYPES.has(n.type)) {
@@ -165,21 +188,28 @@ function fromSyntax(root: Node, src: string): Tree {
       src,
       ts: null,
     };
-    nodes.push(g);
     for (let i = 0; i < n.childCount; i++) {
       const c = n.child(i);
       if (!c || /comment/.test(c.type) || (!c.isNamed && (SYNTAX_DROP.has(c.type) || c.text.trim() === ""))) continue;
       g.kids.push(build(c, n.fieldNameForChild(i), g));
     }
+    if (lang === "dart") g.kids = foldSelectors(g.kids, g);
     return g;
   };
-  return { root: build(root, null, null), nodes };
+  const top = build(root, null, null);
+  const nodes: GNode[] = [];
+  const walk = (n: GNode): void => {
+    nodes.push(n);
+    for (const k of n.kids) walk(k);
+  };
+  walk(top);
+  return { root: top, nodes };
 }
 
 function parseSyntax(grammars: Grammars, lang: SyntaxLanguage, src: string): { tree: Tree; error: boolean } {
   const t = grammars.parse(lang, src);
   try {
-    return { tree: fromSyntax(t.rootNode, src), error: t.rootNode.hasError };
+    return { tree: fromSyntax(t.rootNode, src, lang), error: t.rootNode.hasError };
   } finally {
     t.delete();
   }
@@ -224,6 +254,11 @@ const WRAPPERS: Partial<Record<Language, [string, string][]>> = {
   javascript: [["", ""], ["(", ")"], ["class _P {\n", "\n}"]],
   go: [["package _p\nfunc _() {\n", "\n}"], ["package _p\n", ""], ["package _p\nvar _ = ", ""]],
   java: [["", ""], ["", ";"], ["class _P {\n", "\n}"], ["class _P { void _m() {\n", "\n} }"]],
+  kotlin: [["", ""], ["class _P {\n", "\n}"], ["fun _f() {\n", "\n}"]],
+  swift: [["", ""], ["class _P {\n", "\n}"], ["func _f() {\n", "\n}"]],
+  scala: [["", ""], ["object _P {\n  def _m = {\n", "\n  }\n}"], ["object _P {\n", "\n}"]],
+  dart: [["", ""], ["void _f() {\n", "\n}"], ["void _f() {\n", ";\n}"], ["class _P {\n", "\n}"]],
+  elixir: [["", ""], ["defmodule P_ do\n", "\nend"]],
 };
 
 function compileSnippet(snippet: string, lang: Language, grammars: Grammars, where: string): Pat {
@@ -244,9 +279,10 @@ function compileSnippet(snippet: string, lang: Language, grammars: Grammars, whe
     const ends = new Set([start + body.length, start + body.replace(/;$/, "").length]);
     let best: { node: GNode; depth: number } | null = null;
     for (const n of tree.nodes) {
-      if (n.start !== start || !ends.has(n.end)) continue;
+      // the root spans any snippet a wrapper leaves bare; it is never the snippet's own node
+      if (n.parent === null || n.start !== start || !ends.has(n.end)) continue;
       let depth = 0;
-      for (let p = n.parent; p; p = p.parent) depth++;
+      for (let p: GNode | null = n.parent; p; p = p.parent) depth++;
       if (!best || depth > best.depth) best = { node: n, depth };
     }
     if (best) return toPat(best.node);
