@@ -1,1 +1,1 @@
-Scanner fixture. Every secret below is a documented example or an obviously fake value (EXAMPLE markers); none is a real credential.
+Scanner fixture. The secret-bearing files (config/aws.ts, config/tokens.ts, config/settings.py, config/not-secrets.py, config/deploy.pem, docker/Dockerfile, .env, .env.local) are not committed: test/support/fake-secrets.ts builds their fake values at runtime and writes them into the temporary copy the test scans.

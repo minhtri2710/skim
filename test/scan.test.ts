@@ -9,6 +9,7 @@ import { loadStatementGrammars, SourceView } from "../src/slice/source.ts";
 import { open } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { redact } from "../src/scan/scan.ts";
+import { FAKE, TRACKED_SECRET_FILES, UNTRACKED_SECRET_FILES, writeFiles } from "./support/fake-secrets.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "infra");
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -16,12 +17,12 @@ const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOS
 const root = mkdtempSync(join(tmpdir(), "skim-scan-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-// env files live under env/ in the fixture (a committed .env would be ignored by most global gitignores)
-cpSync(FIXTURE, root, { recursive: true, filter: (src) => !src.endsWith("/env") });
-cpSync(join(FIXTURE, "env", "committed.env"), join(root, ".env"));
+// secret-bearing files are generated, not committed; .env is force-added (most global gitignores ignore it)
+cpSync(FIXTURE, root, { recursive: true });
+writeFiles(root, TRACKED_SECRET_FILES);
 for (const args of [["init", "-q"], ["add", "-A"], ["add", "-f", ".env"]]) Bun.spawnSync(["git", ...args], { cwd: root, env: GIT_ENV });
-// copied after git add: present on disk but untracked
-cpSync(join(FIXTURE, "env", "local.env"), join(root, ".env.local"));
+// written after git add: present on disk but untracked
+writeFiles(root, UNTRACKED_SECRET_FILES);
 
 function skim(args: string[]) {
   const r = Bun.spawnSync(["bun", CLI, "check", "--root", root, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: GIT_ENV });
@@ -32,18 +33,9 @@ const json = skim(["--json"]);
 const findings = (JSON.parse(json.out) as { data: { findings: FindingFact[] } }).data.findings;
 const where = (rule: string) => findings.filter((f) => f.ruleId === rule).map((f) => `${f.location.file}:${f.location.startLine}`).sort();
 
-/**
- * Every secret value of the fixture, read from it (so this file holds none): quoted strings and assigned values of
- * 16+ characters in the secret-bearing files, and the private key body.
- */
-const fixture = (file: string) => readFileSync(join(FIXTURE, file), "utf8");
-const SECRETS = [
-  ...["config/aws.ts", "config/tokens.ts", "config/settings.py", "docker/Dockerfile", "env/committed.env", "env/local.env"].flatMap((file) =>
-    [...fixture(file).matchAll(/["']([^"'\s]{16,})["']|=([^\s"']{16,})/g)].map((m) => m[1] ?? m[2]!),
-  ),
-  fixture("config/deploy.pem").split("\n")[1]!,
-];
-const AWS_KEY = /"(AKIA\w+)"/.exec(fixture("config/aws.ts"))![1]!;
+/** Every fake secret value written into the scanned copy, including the private key body. */
+const SECRETS = Object.values(FAKE);
+const AWS_KEY = FAKE.awsAccessKey;
 const outputs = [json.out, skim([]).out, skim(["--format", "sarif"]).out, skim(["--format", "markdown"]).out];
 
 describe("secret scanner", () => {
