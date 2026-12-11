@@ -43,6 +43,12 @@ export interface SinkMatcher extends Matcher {
   rule: string;
   /** Positional arguments that must not be tainted; null for every argument. */
   args: readonly number[] | null;
+  /**
+   * Process calls taking an argument vector from position from: an array or list argument, or (spread) the
+   * arguments themselves. The call is injectable when the program is tainted, or the program is a shell run with
+   * -c or /c and a later element is tainted. A command string at from (no known vector) is checked as a plain argument.
+   */
+  argv?: { from: number; spread: boolean };
   /** The call text must match (e.g. shell: true) or must not match (e.g. SafeLoader). */
   when?: RegExp;
   unless?: RegExp;

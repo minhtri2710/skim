@@ -45,7 +45,10 @@ const SOURCES: SourceMatcher[] = [
   src(GO, /^r\.(URL\.Query|URL\.Path|URL\.RawQuery|FormValue|PostFormValue|Form|PostForm|Header\.Get|Body|Cookie)\b/),
   src(GO, /^c\.(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|QueryParam|FormValue)\b/),
   // servlets
-  src(JAVA, /^request\.(getParameter|getParameterValues|getHeader|getQueryString|getInputStream|getReader|getCookies|getRequestURI)\b/),
+  src(
+    JAVA,
+    /^request\.(getParameter|getParameterValues|getParameterMap|getParameterNames|getHeader|getHeaders|getHeaderNames|getQueryString|getInputStream|getReader|getCookies|getRequestURI|getPathInfo|getServletPath)\b/,
+  ),
 ];
 
 const PARAM_SOURCES: CompiledTaint["paramSources"] = [
@@ -93,17 +96,23 @@ const SINKS: SinkMatcher[] = [
   // Go
   sink("sql-injection", GO, { pattern: /(^|\.)(Query|QueryRow|Exec)$/ }),
   sink("sql-injection", GO, { pattern: /(^|\.)(QueryContext|QueryRowContext|ExecContext)$/, args: [1] }),
-  sink("command-injection", GO, { pattern: /^exec\.Command(Context)?$/, args: null }),
+  sink("command-injection", GO, { pattern: /^exec\.Command$/, args: [], argv: { from: 0, spread: true } }),
+  sink("command-injection", GO, { pattern: /^exec\.CommandContext$/, args: [], argv: { from: 1, spread: true } }),
   sink("ssrf", GO, { pattern: /^http\.(Get|Post|Head|NewRequest|NewRequestWithContext)$/, args: null, fixedOriginSafe: true }),
   sink("path-traversal", GO, { pattern: /^(os\.(Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll)|ioutil\.ReadFile|http\.ServeFile)$/, args: null }),
   sink("open-redirect", GO, { pattern: /^http\.Redirect$/, args: [2], fixedOriginSafe: true }),
   // Java
-  sink("sql-injection", JAVA, { pattern: /(^|\.)(executeQuery|executeUpdate|execute|prepareStatement|addBatch|createQuery|createNativeQuery)$/ }),
+  sink("sql-injection", JAVA, { pattern: /(^|\.)(executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)$/ }),
   sink("sql-injection", JAVA, { module: /^org\.springframework\.jdbc\b/, member: /^(update|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|batchUpdate)$/ }),
-  sink("command-injection", JAVA, { pattern: /^Runtime\.getRuntime\.exec$|^ProcessBuilder$/, args: null }),
+  // Runtime.exec(command or argv, env, dir): a tainted environment is injectable too
+  sink("command-injection", JAVA, { module: /^java\.lang$/, member: /^exec$/, args: [1], argv: { from: 0, spread: false } }),
+  sink("command-injection", JAVA, { pattern: /^ProcessBuilder$/, args: [], argv: { from: 0, spread: true } }),
+  sink("command-injection", JAVA, { module: /^java\.lang$/, member: /^command$/, args: [], argv: { from: 0, spread: true } }),
   sink("path-traversal", JAVA, { pattern: /^(File|FileInputStream|FileReader|FileOutputStream|Paths\.get|Path\.of)$/, args: null }),
   sink("ssrf", JAVA, { pattern: /^URL$/, fixedOriginSafe: true }),
   sink("open-redirect", JAVA, { pattern: /(^|\.)sendRedirect$/, fixedOriginSafe: true }),
+  // the servlet response body and a JSP page's writer
+  sink("xss", JAVA, { pattern: /(^|\.)(getWriter|getOutputStream|getOut)\.(print|println|write|printf|format|append)$/, args: null }),
 ];
 
 const SANITIZERS: SanitizerMatcher[] = [
@@ -126,7 +135,7 @@ const SANITIZERS: SanitizerMatcher[] = [
   clean(GO, ["xss", "open-redirect"], { pattern: /^(html\.EscapeString|url\.QueryEscape|url\.PathEscape|template\.HTMLEscapeString)$/ }),
   clean(JAVA, ALL, { pattern: /^(Integer\.(parseInt|valueOf)|Long\.(parseLong|valueOf)|UUID\.fromString|Boolean\.parseBoolean)$/ }),
   clean(JAVA, ["path-traversal"], { pattern: /^FilenameUtils\.getName$/ }),
-  clean(JAVA, ["xss"], { pattern: /^(StringEscapeUtils\.escapeHtml4?|HtmlUtils\.htmlEscape|Encode\.forHtml)$/ }),
+  clean(JAVA, ["xss"], { pattern: /^(StringEscapeUtils\.escapeHtml4?|HtmlUtils\.htmlEscape|Encode\.forHtml\w*|ESAPI\.encoder\.encodeForHTML(Attribute)?)$/ }),
 ];
 
 /** Built-in sources, sinks and sanitizers plus the custom taint rules of .skim-rules.yaml (a custom id equal to a built-in one extends it). */

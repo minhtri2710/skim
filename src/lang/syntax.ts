@@ -1443,7 +1443,8 @@ export class SyntaxProject {
     const siblings = this.inPackage(p, "classes", name);
     if (siblings.length > 0) return { refs: siblings, ext: null };
     void pos;
-    return { refs: this.find(this.starFiles(p), isClass), ext: null };
+    const star = this.find(this.starFiles(p), isClass);
+    return { refs: star, ext: star.length === 0 && p.lang === "java" && JAVA_LANG.has(name) ? "java.lang" : null };
   }
 
   private resolveType(p: ParsedFile, t: TypeRef, pos: number, depth: number): Val | null {
@@ -1466,12 +1467,28 @@ export class SyntaxProject {
         return nested.length === 1 ? { k: "class", ref: nested[0]!, static: false, conf: 1 } : null;
       }
       if (q?.k === "ext") return { k: "ext", module: q.module, type: t.name, value: true, conf: 1 };
-      // a namespace or package path that is no binding (C# namespaces, Java FQNs): the name decides
+      const fq = q === null ? this.javaQualified(p, t.qualifier, t.name, pos) : null;
+      if (fq) return { ...fq, ...(fq.k === "class" ? { static: false } : { value: true }) } as Val;
+      // a namespace or package path that is no binding (C# namespaces): the name decides
     }
     const found = this.findClass(p, t.name, pos);
     if (found.refs.length === 1) return { k: "class", ref: found.refs[0]!, static: false, conf: 1 };
     if (found.refs.length === 0 && found.ext !== null) return { k: "ext", module: found.ext, type: t.name, value: true, conf: 1 };
     return null;
+  }
+
+  /**
+   * A Java class named by its fully qualified name (java.io.File, org.acme.util.Helper): the project class at the
+   * package path, or an external type of that package. Null when the qualifier is no package path or a variable.
+   */
+  private javaQualified(p: ParsedFile, qualifier: string, name: string, pos: number): Val | null {
+    if (p.lang !== "java" || !JAVA_PACKAGE.test(qualifier) || !/^[A-Z]/.test(name)) return null;
+    const root = qualifier.split(".")[0]!;
+    if (this.localAt(p, root, pos) || p.bindings.has(root)) return null;
+    const files = this.suffixMatch(`${qualifier.replace(/\./g, "/")}/${name}.java`);
+    const cls = this.find(files, (d) => d.kind === "class" && d.qualified === name);
+    if (cls.length === 1) return { k: "class", ref: cls[0]!, static: true, conf: 1 };
+    return files.length === 0 ? { k: "ext", module: qualifier, type: name, value: false, conf: 1 } : null;
   }
 
   /** Module-level variables named name in files, typed in their own file. */
@@ -1560,6 +1577,8 @@ export class SyntaxProject {
     if (dotted !== null && e.k === "field") {
       const b = p.bindings.get(dotted);
       if (b?.kind === "module") return { k: "module", files: b.files, ext: b.ext };
+      const fq = this.javaQualified(p, dotted.slice(0, dotted.lastIndexOf(".")), e.name, e.pos);
+      if (fq) return fq;
     }
     switch (e.k) {
       case "self": {
@@ -1587,6 +1606,7 @@ export class SyntaxProject {
         }
         const found = this.findClass(p, e.name, e.pos);
         if (found.refs.length === 1) return { k: "class", ref: found.refs[0]!, static: true, conf: 1 };
+        if (found.refs.length === 0 && found.ext !== null) return { k: "ext", module: found.ext, type: e.name, value: false, conf: 1 };
         const globals = this.packageIndex(p)?.globals.get(e.name) ?? [];
         return this.globalVal(globals.filter((f) => isSibling(p, f)), e.name, depth);
       }
@@ -1871,6 +1891,13 @@ export class SyntaxProject {
 const PACKAGE_EXT: Partial<Record<SyntaxLanguage, string>> = { go: ".go", java: ".java", csharp: ".cs", kotlin: ".kt", scala: ".scala", swift: ".swift" };
 
 const JVM_LANGUAGES: ReadonlySet<SyntaxLanguage> = new Set(["java", "kotlin", "scala"]);
+/** A Java package path: two or more lowercase segments (java.io, org.acme.util). */
+const JAVA_PACKAGE = /^[a-z_][\w$]*(\.[a-z_][\w$]*)+$/;
+/** Classes of java.lang that code names without an import (the package is implicit). */
+const JAVA_LANG: ReadonlySet<string> = new Set([
+  "Boolean", "Byte", "Character", "CharSequence", "Class", "Double", "Float", "Integer", "Iterable", "Long", "Math", "Number",
+  "Object", "Process", "ProcessBuilder", "Runtime", "Short", "String", "StringBuffer", "StringBuilder", "System", "Thread",
+]);
 /** A package directory in a Maven/Gradle source set: module prefix, set name, language directory, package path. */
 const JVM_SOURCE_SET = /^(.*\/)?src\/([^/]+)\/(java|kotlin|scala)\/(.+)$/;
 

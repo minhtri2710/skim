@@ -220,7 +220,15 @@ describe("package lookups", () => {
     await indexAt(root, store);
     expect(performance.now() - t).toBeLessThan(4000);
     const calls = store.edgesFrom("src/p/C7.java#C7.run7").map((e) => `${e.kind} ${e.toId}`);
-    expect(calls).toEqual(["calls src/p/C7.java#C7.helper", "calls src/p/C8.java#C8.run8"]);
+    // java.lang names need no import and java.util.List is fully qualified: both resolve as external types
+    expect(calls).toEqual([
+      "calls ext:java.lang#String.valueOf",
+      "instantiates ext:java.lang#StringBuilder",
+      "calls ext:java.lang#StringBuilder.toString",
+      "calls ext:java.util#List.add",
+      "calls src/p/C7.java#C7.helper",
+      "calls src/p/C8.java#C8.run8",
+    ]);
     expect(store.edgesFrom("src/p/C7.java#C7.helper").map((e) => e.toId)).toEqual(["src/p/Util.java#Util.twice"]);
   });
 });

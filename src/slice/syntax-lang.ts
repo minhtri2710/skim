@@ -155,6 +155,16 @@ export function syntaxChain(text: string): string {
   return out.replace(/\s+/g, "").replace(/\?\./g, ".");
 }
 
+/**
+ * A Java chain without its package and type arguments: "java.io.File" -> "File", "java.util.ArrayList<String>" ->
+ * "ArrayList", "org.owasp.esapi.ESAPI.encoder.encodeForHTML" -> "ESAPI.encoder.encodeForHTML". A package is two or
+ * more lowercase segments before a capitalized one; a single lowercase segment is a variable (request.getParameter).
+ */
+function javaChain(chain: string): string {
+  const plain = chain.includes("<") ? chain.replace(/<[^<>]*(<[^<>]*>[^<>]*)*>/g, "") : chain;
+  return plain.replace(/^([a-z_$][\w$]*\.){2,}(?=[A-Z])/, "");
+}
+
 interface CallParts {
   /** Callee access chain: "cursor.execute", "jdbcTemplate.update", "StringBuilder". */
   chain: string;
@@ -178,10 +188,11 @@ export function callParts(lang: StatementLanguage, call: Node): CallParts {
   let receiver: Node | null = null;
   if (lang === "java" && call.type === "method_invocation") {
     receiver = call.childForFieldName("object");
-    chain = syntaxChain(`${receiver ? `${receiver.text}.` : ""}${call.childForFieldName("name")?.text ?? ""}`);
+    chain = javaChain(syntaxChain(`${receiver ? `${receiver.text}.` : ""}${call.childForFieldName("name")?.text ?? ""}`));
   } else {
     const callee = call.childForFieldName(shape.callee);
     chain = syntaxChain(callee?.text ?? "");
+    if (lang === "java") chain = javaChain(chain);
     const objField = callee ? v.members[callee.type] : undefined;
     if (objField && callee!.type !== "subscript" && callee!.type !== "index_expression") receiver = callee!.childForFieldName(objField);
   }

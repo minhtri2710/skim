@@ -294,3 +294,127 @@ describe("tree cache of the syntax taint analyzer", () => {
     }
   });
 });
+
+describe("syntax taint: paths, constants, collections and argument vectors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-taint-flow-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (file: string, text: string) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  };
+  const lines = (text: string, marker: string) => text.split("\n").flatMap((l, i) => (l.includes(marker) ? [i + 1] : []));
+  const java = [
+    "package app;",
+    "",
+    "import javax.servlet.http.HttpServletRequest;",
+    "import javax.servlet.http.HttpServletResponse;",
+    "",
+    "public class Web {",
+    "    public void handle(HttpServletRequest request, HttpServletResponse response, java.sql.Statement st) throws Exception {",
+    "        String p = request.getParameter(\"q\");",
+    "        if (p == null) p = \"\";",
+    "        st.execute(\"SELECT \" + p); // FLAG sql",
+    "        int n = 3;",
+    "        String a = (2 * 5) + n > 10 ? \"fixed\" : p;",
+    "        st.execute(\"SELECT \" + a); // SAFE ternary",
+    "        String b = \"fixed\";",
+    "        if ((7 * 6) - n > 100) b = p;",
+    "        st.execute(\"SELECT \" + b); // SAFE if",
+    "        char c = \"XYZ\".charAt(1);",
+    "        String d;",
+    "        switch (c) {",
+    "            case 'X': d = p; break;",
+    "            case 'Y': d = \"fixed\"; break;",
+    "            default: d = p;",
+    "        }",
+    "        st.execute(\"SELECT \" + d); // SAFE switch",
+    "        java.util.List<String> l = new java.util.ArrayList<String>();",
+    "        l.add(\"one\");",
+    "        l.add(p);",
+    "        l.add(\"three\");",
+    "        l.remove(0);",
+    "        st.execute(l.get(1)); // SAFE list",
+    "        st.execute(l.get(0)); // FLAG list",
+    "        java.util.HashMap<String, Object> m = new java.util.HashMap<String, Object>();",
+    "        m.put(\"k1\", \"fixed\");",
+    "        m.put(\"k2\", p);",
+    "        st.execute((String) m.get(\"k1\")); // SAFE map",
+    "        st.execute((String) m.get(\"k2\")); // FLAG map",
+    "        StringBuilder sb = new StringBuilder();",
+    "        sb.append(\"SELECT \").append(p);",
+    "        st.execute(sb.toString()); // FLAG builder",
+    "        Runtime r = Runtime.getRuntime();",
+    "        r.exec(\"ls \" + p); // FLAG command",
+    "        r.exec(new String[] {\"sh\", \"-c\", \"ls \" + p}); // FLAG shell",
+    "        r.exec(new String[] {\"ls\", p}); // SAFE argv",
+    "        java.util.List<String> argv = new java.util.ArrayList<String>();",
+    "        argv.add(\"bash\");",
+    "        argv.add(\"-c\");",
+    "        argv.add(p);",
+    "        new ProcessBuilder(argv).start(); // FLAG builder-shell",
+    "        new java.io.File(p).delete(); // FLAG path",
+    "        response.getWriter().println(p); // FLAG xss",
+    "        response.getWriter().println(org.springframework.web.util.HtmlUtils.htmlEscape(p)); // SAFE escaped",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+  const go = [
+    "package main",
+    "",
+    "import (",
+    "\t\"net/http\"",
+    "\t\"os/exec\"",
+    ")",
+    "",
+    "func run(w http.ResponseWriter, r *http.Request) {",
+    "\tname := r.FormValue(\"name\")",
+    "\texec.Command(\"git\", \"log\", name) // SAFE argv",
+    "\texec.Command(\"sh\", \"-c\", \"git log \"+name) // FLAG shell",
+    "\texec.Command(name) // FLAG program",
+    "\targs := []string{\"/bin/bash\", \"-c\"}",
+    "\targs = append(args, name)",
+    "\texec.Command(args[0], args[1:]...) // FLAG spread",
+    "}",
+    "",
+  ].join("\n");
+  const py = [
+    "import subprocess",
+    "from flask import request",
+    "",
+    "def view(cursor):",
+    "    q = request.args.get(\"q\")",
+    "    mode = 2",
+    "    sql = \"SELECT 1\" if mode * 3 > 5 else q",
+    "    cursor.execute(sql)  # SAFE conditional",
+    "    if mode == 1:",
+    "        sql = q",
+    "    elif mode == 2:",
+    "        sql = \"SELECT 2\"",
+    "    else:",
+    "        sql = q",
+    "    cursor.execute(sql)  # SAFE elif",
+    "    d = {\"a\": \"SELECT 3\", \"b\": q}",
+    "    cursor.execute(d[\"a\"])  # SAFE dict",
+    "    cursor.execute(d[\"b\"])  # FLAG dict",
+    "",
+  ].join("\n");
+
+  test("flags the tainted paths and elements and only them", async () => {
+    put("app/Web.java", java);
+    put("cmd/main.go", go);
+    put("py/view.py", py);
+    const store = openDatabase(":memory:");
+    await indexAt(dir, store);
+    const got = (await runChecks(loadWorkspace(dir), store))
+      .filter((f) => f.ruleId.startsWith("taint:"))
+      .map((f) => `${f.location.file}:${f.location.startLine}`)
+      .sort();
+    const expected = [
+      ...lines(java, "// FLAG").map((l) => `app/Web.java:${l}`),
+      ...lines(go, "// FLAG").map((l) => `cmd/main.go:${l}`),
+      ...lines(py, "# FLAG").map((l) => `py/view.py:${l}`),
+    ].sort();
+    expect(got).toEqual(expected);
+  });
+});
