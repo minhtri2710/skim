@@ -92,11 +92,11 @@ class EntryPointCollector {
     }
   }
 
-  private route(site: CallSite, method: string, path: string, handlers: readonly ts.Expression[]): void {
+  private route(site: CallSite, method: string, path: string, handlers: readonly ts.Expression[], confidence: number): void {
     const r = routeEntry(method, path);
     for (const h of handlers) {
       const id = this.handlerId(h);
-      if (id) this.add(site.fromId, id, r.kind, r.retryable, r.detail, "handles-route", site.node);
+      if (id) this.add(site.fromId, id, r.kind, r.retryable, r.detail, "handles-route", site.node, confidence);
     }
   }
 
@@ -177,13 +177,13 @@ class EntryPointCollector {
       this.customCall(site, pkg);
       if (ROUTE_PACKAGES.has(pkg) && ROUTE_METHODS.has(member) && ts.isCallExpression(site.node)) {
         const path = staticText(args[0], this.checker);
-        if (path !== undefined) this.route(site, member, path, args.slice(1));
+        if (path !== undefined) this.route(site, member, path, args.slice(1), target.confidence);
       } else if (ROUTE_PACKAGES.has(pkg) && member === "route" && args.length === 1) {
         const opts = args[0];
         const handler = property(opts, "handler");
         const methods = property(opts, "method");
         const list = methods && ts.isArrayLiteralExpression(methods) ? [...methods.elements] : methods ? [methods] : [];
-        for (const m of list) this.route(site, this.text(m), this.text(property(opts, "url") ?? property(opts, "path")), handler ? [handler] : []);
+        for (const m of list) this.route(site, this.text(m), this.text(property(opts, "url") ?? property(opts, "path")), handler ? [handler] : [], target.confidence);
       } else if ((pkg === "kafkajs" || pkg === "kafka-lite") && member === "run") {
         const handler = property(args[0], "eachMessage") ?? property(args[0], "eachBatch");
         this.queue(site, `kafka:${this.kafkaTopic(site)}`, handler);

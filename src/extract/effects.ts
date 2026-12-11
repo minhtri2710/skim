@@ -46,11 +46,12 @@ export function extractEffects(project: Project, file: string, calls: FileCalls,
         idempotent: match.idempotent,
         callSite,
         provenance: {
-          source: "type",
+          // "ast" when the package came from the receiver's import because its declarations are absent
+          source: target.source === "ast" ? "ast" : "type",
           file,
           startLine: callSite.startLine,
           endLine: callSite.endLine,
-          confidence: match.confidence,
+          confidence: target.source === "ast" ? Math.min(match.confidence, target.confidence) : match.confidence,
           detail: `${target.toId} (${ext.declFile})`,
         },
       });

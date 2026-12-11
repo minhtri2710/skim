@@ -49,11 +49,62 @@ export function importedPackage(expr: ts.Expression, checker: ts.TypeChecker): s
   while (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root)) root = root.expression;
   if (!ts.isIdentifier(root)) return undefined;
   const decl = checker.getSymbolAtLocation(root)?.declarations?.[0];
-  if (!decl || !(ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl) || ts.isImportEqualsDeclaration(decl))) return undefined;
-  let n: ts.Node = decl;
-  while (!ts.isImportDeclaration(n) && !ts.isImportEqualsDeclaration(n) && n.parent) n = n.parent;
-  const spec = ts.isImportDeclaration(n) ? n.moduleSpecifier : ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) ? n.moduleReference.expression : undefined;
-  return spec && ts.isStringLiteralLike(spec) && !spec.text.startsWith(".") && !spec.text.startsWith("/") ? packageOfSpecifier(spec.text) : undefined;
+  return decl && importOf(decl)?.pkg;
+}
+
+/** The argument of require("x"), or undefined. */
+function requireSpecifier(expr: ts.Expression | undefined): ts.Expression | undefined {
+  return expr && ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "require" && expr.arguments.length === 1 ? expr.arguments[0] : undefined;
+}
+
+/**
+ * Bare package a binding declaration imports, with the exported name it binds (undefined for a default or namespace
+ * binding): ES imports, import = require, const x = require("x") and const { a } = require("x"); undefined otherwise.
+ */
+function importOf(decl: ts.Declaration): { pkg: string; name: string | undefined } | undefined {
+  let spec: ts.Expression | undefined;
+  let name: string | undefined;
+  if (ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl)) {
+    if (ts.isImportSpecifier(decl)) name = (decl.propertyName ?? decl.name).text;
+    let n: ts.Node = decl;
+    while (!ts.isImportDeclaration(n) && n.parent) n = n.parent;
+    spec = ts.isImportDeclaration(n) ? n.moduleSpecifier : undefined;
+  } else if (ts.isImportEqualsDeclaration(decl)) {
+    spec = ts.isExternalModuleReference(decl.moduleReference) ? decl.moduleReference.expression : undefined;
+  } else if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && ts.isVariableDeclaration(decl.parent.parent)) {
+    const key = decl.propertyName ?? decl.name;
+    if (!ts.isIdentifier(key)) return undefined;
+    name = key.text;
+    spec = requireSpecifier(decl.parent.parent.initializer);
+  } else if (ts.isVariableDeclaration(decl)) {
+    spec = requireSpecifier(decl.initializer);
+  }
+  return spec && ts.isStringLiteralLike(spec) && !spec.text.startsWith(".") && !spec.text.startsWith("/") ? { pkg: packageOfSpecifier(spec.text), name } : undefined;
+}
+
+const MAX_BINDING_HOPS = 8;
+
+/**
+ * The package and qualified name syntax alone gives an expression: the import its root binding comes from, followed
+ * through local variables initialized from a call, `new` or member access. "app.post" with `const app = express()`
+ * gives { pkg: "express", name: "express.post" }; "pool.query" with `const pool = new Pool()` and Pool from "pg" gives
+ * { pkg: "pg", name: "Pool.query" }. Undefined for project code, parameters and relative imports.
+ */
+export function syntacticImport(expr: ts.Expression, checker: ts.TypeChecker, hops = 0): { pkg: string; name: string } | undefined {
+  let x = expr;
+  while (ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) || ts.isAsExpression(x) || ts.isSatisfiesExpression(x) || ts.isTypeAssertionExpression(x) || ts.isAwaitExpression(x)) x = x.expression;
+  if (ts.isPropertyAccessExpression(x)) {
+    const base = syntacticImport(x.expression, checker, hops);
+    return base && { pkg: base.pkg, name: `${base.name}.${x.name.text}` };
+  }
+  // the value a call or construction returns comes from the same package: express() is an express application
+  if (ts.isCallExpression(x) || ts.isNewExpression(x)) return syntacticImport(x.expression, checker, hops);
+  if (!ts.isIdentifier(x) || hops > MAX_BINDING_HOPS) return undefined;
+  const decl = checker.getSymbolAtLocation(x)?.declarations?.[0];
+  if (!decl) return undefined;
+  const imported = importOf(decl);
+  if (imported) return { pkg: imported.pkg, name: imported.name ?? x.text };
+  return ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.initializer ? syntacticImport(decl.initializer, checker, hops + 1) : undefined;
 }
 
 function externalModuleId(pkg: string): string {

@@ -161,6 +161,39 @@ setInterval(() => void sync, 60000);
   });
 });
 
+describe("packages without installed declarations", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-untyped-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, module: "ESNext", moduleResolution: "Bundler", types: [] }, include: ["*.ts"] }));
+  // no node_modules: every package call below has no declaration, so the import of the receiver names the package
+  writeFileSync(
+    join(dir, "server.ts"),
+    `const express = require("express");
+const { Pool } = require("pg");
+import { exec } from "./local";
+
+const pool = new Pool();
+const app = express();
+app.post("/hooks/pay", async (req: any) => {
+  await pool.query("INSERT INTO pay (id) VALUES ($1)", [req.body.id]);
+});
+app.get("/local", () => exec("DELETE FROM x"));
+`,
+  );
+  writeFileSync(join(dir, "local.ts"), "export const exec = (sql: string) => sql;\n");
+  const out = analyze(dir);
+
+  test("a route and a db write are attributed through require bindings at the syntax confidence", () => {
+    expect(out.flatMap((f) => f.entryPoints).map((e) => [e.kind, e.detail, e.provenance.source, e.provenance.confidence])).toEqual([
+      ["http", "GET /local", "ast", 0.85],
+      ["webhook", "POST /hooks/pay", "ast", 0.85],
+    ]);
+    expect(out.flatMap((f) => f.effects).map((e) => [e.kind, e.operation, e.target, e.provenance.source, e.provenance.confidence])).toEqual([
+      ["db-write", "insert", "pay", "ast", 0.85],
+    ]);
+  });
+});
+
 describe("NestJS controllers and message handlers", () => {
   const dir = mkdtempSync(join(tmpdir(), "skim-nest-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));

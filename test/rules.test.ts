@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -82,6 +82,17 @@ describe("rules on the fixture", async () => {
     expect(run.results).toHaveLength(findings.length);
     for (const r of run.results) expect(run.tool.driver.rules[r.ruleIndex]!.id).toBe(r.ruleId);
     expect(run.results.map((r) => r.level).sort()).toEqual(["error", "error", "error", "warning"]);
+  });
+});
+
+describe("benchmark idempotency corpus without installed packages", () => {
+  test("flags the unguarded webhook insert, not the upsert or the read-checked one", async () => {
+    const corpus = join(import.meta.dir, "..", "bench", "corpus", "idempotency", "ts");
+    const root = mkdtempSync(join(tmpdir(), "skim-corpus-"));
+    tmps.push(root);
+    cpSync(corpus, root, { recursive: true, filter: (src) => !/\/(\.skim|node_modules)(\/|$)/.test(src) });
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+    expect(summary((await check(root)).filter((f) => f.ruleId === "idempotency"))).toEqual(["idempotency src/server.ts:10"]);
   });
 });
 

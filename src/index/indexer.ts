@@ -22,7 +22,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 8;
+const EXTRACTOR_VERSION = 9;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 /**
  * A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much

@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { EdgeFact, EdgeKind, ProvenanceSource } from "../model.ts";
 import { sortBy } from "../sort.ts";
-import { packageOfDeclaration } from "./modules.ts";
+import { packageOfDeclaration, syntacticImport } from "./modules.ts";
 import type { Project } from "./program.ts";
 import { lineOf, type SymbolTable } from "./symbols.ts";
 
@@ -12,7 +12,7 @@ export interface ExternalTarget {
   name: string;
   /** Last segment of name, e.g. "query". */
   member: string;
-  /** Display path of the declaration file. */
+  /** Display path of the declaration file; the package name when it has no declarations (see untypedTarget). */
   declFile: string;
 }
 
@@ -40,6 +40,9 @@ export interface FileCalls {
   /** Sorted calls, instantiates and references edges. */
   readonly edges: readonly EdgeFact[];
 }
+
+/** Confidence of an external call target inferred from imports when the callee has no declaration. */
+const UNTYPED_CONFIDENCE = 0.85;
 
 const NAMED_CONTAINERS = new Set([
   ts.SyntaxKind.FunctionDeclaration,
@@ -136,7 +139,7 @@ export class CallExtractor {
   externalOf(expr: ts.Expression, checker: ts.TypeChecker): ExternalTarget | undefined {
     const symbol = resolveAlias(checker, checker.getSymbolAtLocation(calleeNameNode(expr)));
     const decl = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
-    if (!decl) return undefined;
+    if (!decl) return this.untypedTarget(expr, checker)?.external;
     const rel = this.project.relPath(decl.getSourceFile().fileName);
     if (rel !== null && this.project.isProjectFile(rel)) return undefined;
     return this.externalTarget(decl).external;
@@ -166,6 +169,25 @@ export class CallExtractor {
     };
   }
 
+  /**
+   * The external target of a callee without any declaration, as when the package's types are not installed: the
+   * import its receiver binding comes from names the package (see syntacticImport). Inferred from syntax, so below
+   * the confidence of a declaration.
+   */
+  private untypedTarget(expr: ts.Expression, checker: ts.TypeChecker): CallTarget | undefined {
+    const origin = syntacticImport(expr, checker);
+    if (!origin) return undefined;
+    const { pkg, name } = origin;
+    const member = name.slice(name.lastIndexOf(".") + 1);
+    return {
+      toId: `ext:${pkg}#${name}`,
+      source: "ast",
+      confidence: UNTYPED_CONFIDENCE,
+      detail: `no declaration; import of ${pkg}`,
+      external: { pkg, name, member, declFile: pkg },
+    };
+  }
+
   private resolveTargets(call: ts.CallExpression | ts.NewExpression, checker: ts.TypeChecker, fromId: string): CallTarget[] {
     const signatureDecl = checker.getResolvedSignature(call)?.declaration;
     const calleeSymbol = resolveAlias(checker, checker.getSymbolAtLocation(calleeNameNode(call.expression)));
@@ -174,6 +196,8 @@ export class CallExtractor {
     const decl: ts.Node | undefined =
       (named || ts.isConstructorDeclaration(signatureDecl ?? call) ? signatureDecl : undefined) ?? calleeDecl ?? signatureDecl;
     if (!decl || ts.isJSDocSignature(decl)) {
+      const untyped = this.untypedTarget(call.expression, checker);
+      if (untyped) return [untyped];
       const text = call.expression.getText().replace(/\s+/g, " ").slice(0, 80);
       return [{ toId: `unresolved:${text}`, source: "ast", confidence: 0.3, detail: "no declaration" }];
     }
