@@ -15,7 +15,7 @@ One tool and one index cover work that is usually spread over several tools:
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
 - Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
 - Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
-- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs.
+- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
 - Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
 - Structural pattern rules (code snippets with metavariables, like Semgrep or ast-grep) and a built-in pack: hard-coded JWT secrets, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell subprocesses.
@@ -41,7 +41,7 @@ What skim covers from each tool it draws on, what it still lacks, and what it le
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
 | Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
-| knip | `unusedFile`, `unusedExport`, `unusedDependency` (TS/JS; files also Python) | unused class and enum members; knip's framework plugins | |
+| knip | `unusedFile`, `unusedExport`, `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS) | knip's framework plugins | |
 | ast-grep | structural `patterns` (as for semgrep) | | rewrites |
 | aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
 
@@ -176,6 +176,8 @@ entries: ["^scripts/"]                  # extra entry files for the unused rules
 unusedFile: { severity: warning }       # TS/JS and Python files no entry file reaches through imports
 unusedExport: { severity: warning }     # exports no other file uses; null turns a rule off
 unusedDependency: { severity: warning } # dependencies no file imports, no script runs, no config names
+unusedClassMember: { severity: warning } # methods and properties nothing references (see below)
+unusedEnumMember: { severity: warning }  # TS enum members nothing references
 allowed:                                # when present, every import must match one of these
   - { from: { path: "^src/" }, to: { package: "^(zod|pg)$" } }
 allowedSeverity: warning
@@ -392,6 +394,16 @@ jobs:
 - The unused rules see static imports and references only. Files loaded by computed paths, framework
   conventions skim does not know (file-based routes, plugin directories) or tools that read files by
   glob show up as unused until `entries` names them. unused:export covers TS/JS only.
+- unused:class-member and unused:enum-member never flag constructors, overrides and implementations
+  (either side), decorated or annotated members, public members of decorated classes, lifecycle and
+  protocol names (Angular, React, NestJS, Web Components, Lit, Android, toString/equals/Dispose and
+  the like), Python dunders, or public members of exported classes a package.json main, module,
+  types, exports or browser entry exposes. A class or enum read by a computed name (`this[key]`,
+  `getattr(self, name)`, `Object.values(E)`) is skipped as a whole, and check names it in a caveat.
+  Python, Java, C# and Kotlin get only non-public members, and only when the name occurs nowhere
+  else in files of the language (Java and Kotlin together): the scope resolver leaves no fact for a
+  use it cannot bind. Members used only through reflection, templates or serialization are flagged;
+  triage them or decorate them.
 - Pattern rules match syntax, not data flow: a pattern for `exec($CMD)` does not know where `$CMD`
   came from. Use taint for that.
 - Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a

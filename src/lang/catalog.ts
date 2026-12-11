@@ -379,6 +379,24 @@ function goRoute(v: EntryView): EntryMatch[] {
 
 const TSJS: readonly Language[] = ["typescript", "javascript"];
 
+/**
+ * Members a framework or the runtime calls by name: Angular, React class components, NestJS, Web Components and Lit
+ * lifecycle hooks, JS protocol methods, Java/Kotlin entry and serialization hooks, Android activity callbacks, C#
+ * object and disposal methods. The unused-member rule never flags them; Python dunder methods are matched by shape.
+ */
+export const LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
+  "ngOnInit", "ngOnChanges", "ngDoCheck", "ngAfterContentInit", "ngAfterContentChecked", "ngAfterViewInit", "ngAfterViewChecked", "ngOnDestroy",
+  "render", "componentDidMount", "componentDidUpdate", "componentWillUnmount", "shouldComponentUpdate", "getSnapshotBeforeUpdate", "componentDidCatch",
+  "getDerivedStateFromProps", "getDerivedStateFromError", "state", "defaultProps", "propTypes", "contextType", "displayName",
+  "onModuleInit", "onModuleDestroy", "onApplicationBootstrap", "beforeApplicationShutdown", "onApplicationShutdown",
+  "connectedCallback", "disconnectedCallback", "attributeChangedCallback", "adoptedCallback", "observedAttributes",
+  "firstUpdated", "updated", "willUpdate", "shouldUpdate", "styles", "properties",
+  "toString", "toJSON", "valueOf", "then",
+  "main", "equals", "hashCode", "finalize", "readObject", "writeObject", "readResolve", "writeReplace", "readObjectNoData", "serialVersionUID", "close", "run", "call", "compareTo",
+  "onCreate", "onStart", "onResume", "onPause", "onStop", "onDestroy", "onRestart", "onCreateView", "onViewCreated", "onDestroyView", "onSaveInstanceState",
+  "Main", "ToString", "Equals", "GetHashCode", "Dispose", "DisposeAsync", "Finalize",
+]);
+
 /** NestJS @Controller("orders") + @Post(":id") on a method. */
 function nestRoute(v: EntryView): EntryMatch[] {
   if (v.on !== "function") return [];

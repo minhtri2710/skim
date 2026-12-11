@@ -45,7 +45,7 @@ export interface FileFact {
 /** A module is represented as the symbol "<relpath>#<module>" of kind "module". */
 export const MODULE_NAME = "<module>";
 
-/** interface, type and enum: TS declarations; field: a Java or Go field. */
+/** interface, type and enum: TS declarations; field: a class property (TS, Java), a Go struct field or a TS enum member. */
 export type SymbolKind =
   | "module"
   | "function"
@@ -71,6 +71,8 @@ export interface SymbolFact {
   signature: string;
   /** sha256 of the symbol's own tokens (comments and whitespace excluded, nested symbols replaced by placeholders). */
   bodyHash: string;
+  /** Names of its decorators, annotations or attributes as written without "@" ("Get", "router.get"), in source order. */
+  decorators: string[];
 }
 
 /**
@@ -161,6 +163,8 @@ export interface EdgeFact {
 }
 
 export const REF_KINDS = ["call", "read", "write", "type", "import"] as const;
+/** Provenance detail of a read of a class or enum by a computed member name (this[key], getattr(self, name), Object.values(E)): any member may be used. */
+export const DYNAMIC_MEMBER_ACCESS = "dynamic member access";
 /** How a reference uses its target: called, read, assigned, named as a type, or named in an import or export clause. */
 export type RefKind = (typeof REF_KINDS)[number];
 

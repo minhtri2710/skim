@@ -72,6 +72,13 @@ function anonymousCallbackRole(fn: ts.ArrowFunction | ts.FunctionExpression): "r
   return null;
 }
 
+/** Decorator names of a class or member as written: "Get" for @Get("/x"), "ns.Dec" for @ns.Dec. */
+function decoratorNames(node: ts.Node): string[] {
+  const target = ts.isVariableDeclaration(node) && node.initializer && ts.isClassExpression(node.initializer) ? node.initializer : node;
+  if (!ts.canHaveDecorators(target)) return [];
+  return (ts.getDecorators(target) ?? []).map((d) => (ts.isCallExpression(d.expression) ? d.expression.expression : d.expression).getText().replace(/\s+/g, ""));
+}
+
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   return ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === kind) ?? false);
 }
@@ -117,6 +124,7 @@ class FileSymbolCollector {
         exported: false,
         signature: "",
         bodyHash: "",
+        decorators: [],
       },
       start: 0,
       end: this.sf.end,
@@ -145,7 +153,7 @@ class FileSymbolCollector {
         .getConstructSignatures()
         .map((s) => c.signatureToString(s, node, SIGNATURE_FLAGS, ts.SignatureKind.Construct))
         .join("; ");
-    } else if (kind === "variable") {
+    } else if (kind === "variable" || kind === "field") {
       text = c.typeToString(c.getTypeAtLocation(nameNode ?? node), node, SIGNATURE_FLAGS);
     } else {
       const fn = ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)
@@ -185,6 +193,7 @@ class FileSymbolCollector {
         exported,
         signature: this.signature(kind, node, nameNode),
         bodyHash: "",
+        decorators: decoratorNames(node),
       },
       start,
       end: node.end,
@@ -207,6 +216,9 @@ class FileSymbolCollector {
       } else if (ts.isPropertyDeclaration(member) && isFunctionInitializer(member.initializer) && memberName) {
         const kind = ts.isArrowFunction(member.initializer) ? "arrow" : "method";
         this.visitChildren(member.initializer, this.add(inner, memberName, kind, member, member.name, memberExported));
+      } else if (ts.isPropertyDeclaration(member) && memberName && !hasModifier(member, ts.SyntaxKind.DeclareKeyword)) {
+        const field = this.add(inner, memberName, "field", member, member.name, memberExported);
+        if (member.initializer) this.visit(member.initializer, field);
       } else {
         this.visitChildren(member, inner);
       }
@@ -247,7 +259,14 @@ class FileSymbolCollector {
     }
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
       const kind = ts.isInterfaceDeclaration(node) ? "interface" : ts.isTypeAliasDeclaration(node) ? "type" : "enum";
-      this.add(prefix, node.name.text, kind, node, node.name, hasModifier(node, ts.SyntaxKind.DefaultKeyword) || this.isExported(node.name));
+      const exported = hasModifier(node, ts.SyntaxKind.DefaultKeyword) || this.isExported(node.name);
+      const inner = this.add(prefix, node.name.text, kind, node, node.name, exported);
+      if (ts.isEnumDeclaration(node)) {
+        for (const m of node.members) {
+          const name = propertyNameText(m.name);
+          if (name !== undefined) this.add(inner, name, "field", m, m.name, exported);
+        }
+      }
       return;
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {

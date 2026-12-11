@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import type { FindingFact } from "../src/model.ts";
+import { check, Session } from "../src/ops.ts";
 import { runChecks } from "../src/rules/check.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
@@ -106,5 +107,129 @@ describe("unused rules", () => {
       "unused:file py/app/stale.py:1",
       "unused:file src/dead.ts:1",
     ]);
+  });
+});
+
+describe("unused class and enum members", () => {
+  const MEMBERS: Record<string, string> = {
+    "tsconfig.json": BASE["tsconfig.json"]!,
+    "package.json": json({ name: "members", private: true }),
+    "src/main.ts": [
+      'import { Billing, type Charger } from "./billing";',
+      'import { Color } from "./color";',
+      'import { Bag } from "./bag";',
+      'import { OrdersController } from "./orders";',
+      "",
+      "const c: Charger = new Billing();",
+      "c.charge(1);",
+      "export const red = Color.Red;",
+      'export const bag = new Bag().get("a");',
+      "export const ctl = new OrdersController();",
+      "",
+    ].join("\n"),
+    "src/billing.ts": [
+      "export interface Charger {",
+      "  charge(n: number): void;",
+      "}",
+      "",
+      "export class Billing implements Charger {",
+      "  charge(n: number): void {",
+      "    this.log(n);",
+      "  }",
+      "",
+      "  private log(n: number): void {",
+      "    console.log(n);",
+      "  }",
+      "",
+      "  private stale(): void {}",
+      "}",
+      "",
+    ].join("\n"),
+    "src/color.ts": "export enum Color {\n  Red,\n  Green,\n}\n",
+    "src/bag.ts": [
+      "export class Bag {",
+      "  private a = 1;",
+      "  private b = 2;",
+      "  get(key: string): number {",
+      "    return (this as Record<string, number>)[key] ?? 0;",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+    "src/orders.ts": [
+      'import { Get } from "@nestjs/common";',
+      "",
+      "export class OrdersController {",
+      '  @Get(":id")',
+      "  find(): string {",
+      '    return "x";',
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+    "java/src/App.java": [
+      "public class App {",
+      "  private final Repo repo = new Repo();",
+      "",
+      "  public static void main(String[] args) {",
+      "    new App().start();",
+      "  }",
+      "",
+      "  void start() {",
+      "    repo.load();",
+      "  }",
+      "",
+      "  private void orphan() {}",
+      "}",
+      "",
+    ].join("\n"),
+    "java/src/Repo.java": "class Repo {\n  void load() {}\n}\n",
+    "py/__main__.py": "from svc import Svc, Dyn\nSvc().run()\nDyn().get('x')\n",
+    "py/svc.py": [
+      "class Svc:",
+      "    def run(self):",
+      "        return self._helper()",
+      "",
+      "    def _helper(self):",
+      "        return 1",
+      "",
+      "    def _dead(self):",
+      "        return 2",
+      "",
+      "",
+      "class Dyn:",
+      "    def get(self, name):",
+      "        return getattr(self, name)",
+      "",
+      "    def _hidden(self):",
+      "        return 3",
+      "",
+    ].join("\n"),
+    "cs/Worker.cs": "public class Worker {\n  public void Run() { Step(); }\n  private void Step() {}\n  private void Gone() {}\n}\n",
+    "kt/Job.kt": "class Job {\n  fun run() { step() }\n  private fun step() {}\n  private fun gone() {}\n}\n",
+  };
+
+  test("unused private methods and enum members; interface dispatch, decorators and typed-field calls are uses", async () => {
+    expect(await unused(workspace(MEMBERS))).toEqual([
+      "unused:class-member cs/Worker.cs:4",
+      "unused:class-member java/src/App.java:12",
+      "unused:class-member kt/Job.kt:4",
+      "unused:class-member py/svc.py:8",
+      "unused:class-member src/billing.ts:14",
+      "unused:enum-member src/color.ts:3",
+    ]);
+  });
+
+  test("a class read by a computed member name is skipped with a caveat; null turns the rules off", async () => {
+    const root = workspace(MEMBERS);
+    const session = new Session(root, openDatabase(":memory:"));
+    await session.refresh();
+    const packet = await check(session, { all: true, hideRejected: false });
+    expect(packet.data.findings.some((f) => f.location.file === "src/bag.ts" || (f.location.file === "py/svc.py" && f.location.startLine > 11))).toBe(false);
+    const caveat = packet.caveats.find((c) => c.startsWith("unused members not checked"));
+    expect(caveat).toContain("src/bag.ts:Bag");
+    expect(caveat).toContain("py/svc.py:Dyn");
+    const off = workspace({ ...MEMBERS, ".skim-rules.yaml": "unusedClassMember: null\nunusedEnumMember: null\n" });
+    expect(await unused(off)).toEqual([]);
   });
 });

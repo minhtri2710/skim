@@ -94,8 +94,19 @@ export function argsOf(list: Node | null): Arg[] {
   return out;
 }
 
-/** Name and arguments of a Python decorator or a Java annotation. */
+/** Name and arguments of a Python decorator, a Java or Kotlin annotation, or a C# attribute. */
 export function decoratorOf(n: Node): { name: string; args: Arg[] } | null {
+  if (n.type === "attribute") {
+    const name = n.childForFieldName("name")?.text;
+    return name ? { name, args: argsOf(n.namedChildren.find((c) => c?.type === "attribute_argument_list") ?? null) } : null;
+  }
+  if (n.type === "annotation" && n.childForFieldName("name") === null) {
+    // Kotlin: (annotation (user_type)) or (annotation (constructor_invocation (user_type) (value_arguments)))
+    const inner = n.namedChildren.find((c) => c !== null && (c.type === "user_type" || c.type === "constructor_invocation"));
+    const type = inner?.type === "constructor_invocation" ? inner.namedChildren.find((c) => c?.type === "user_type") : inner;
+    const args = inner?.type === "constructor_invocation" ? inner.namedChildren.find((c) => c?.type === "value_arguments") : null;
+    return type ? { name: type.text.replace(/\s+/g, ""), args: argsOf(args ?? null) } : null;
+  }
   if (n.type === "decorator") {
     const expr = n.namedChildren.find((c) => c !== null && !/comment/.test(c.type));
     if (!expr) return null;

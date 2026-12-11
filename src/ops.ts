@@ -13,6 +13,7 @@ import { runAudit } from "./scan/audit.ts";
 import { TERRAFORM_CAVEAT } from "./scan/iac.ts";
 import { assess, type AssessedFinding } from "./rules/assess.ts";
 import { runChecks } from "./rules/check.ts";
+import { dynamicMemberTargets } from "./rules/unused.ts";
 import { loadTriage, saveTriage, TRIAGE_FILE, TRIAGE_STATUSES, type TriageEntry, type TriageStatus } from "./rules/triage.ts";
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
@@ -520,6 +521,9 @@ export async function check(session: Session, opts: CheckOptions): Promise<Packe
   caveats.push("risk = severity weight x reachability from entry points (1, else 0.5) x confidence (decision P(real) when judged); a ranking, not a probability");
   if (shown.some((f) => f.ruleId.startsWith("iac:tf-"))) caveats.push(TERRAFORM_CAVEAT);
   if (shown.some((f) => f.ruleId.startsWith("secrets:"))) caveats.push("secret values are redacted to their first 4 characters and length");
+  const { unusedClassMember, unusedEnumMember } = session.workspace.config;
+  const dynamic = unusedClassMember || unusedEnumMember ? dynamicMemberTargets(session.store) : [];
+  if (dynamic.length > 0) caveats.push(`unused members not checked in ${dynamic.length} class(es) or enum(s) read by a computed member name: ${dynamic.map(displayTarget).join(", ")}`);
   if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
   return {
     title: `check: ${shown.length} ${since === undefined ? "" : "new "}findings (${counts.join(", ")})${opts.rule ? ` for rule ${opts.rule}` : ""}`,

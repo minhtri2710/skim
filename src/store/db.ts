@@ -92,6 +92,7 @@ interface SymbolRow {
   exported: number;
   signature: string;
   body_hash: string;
+  decorators: string;
 }
 
 interface EdgeRow extends ProvenanceRow {
@@ -178,6 +179,7 @@ function toSymbol(r: SymbolRow): SymbolFact {
     exported: r.exported === 1,
     signature: r.signature,
     bodyHash: r.body_hash,
+    decorators: r.decorators === "" ? [] : r.decorators.split(","),
   };
 }
 
@@ -263,7 +265,6 @@ const ROUTE_ORDER = "ORDER BY service, method, path, prov_file, prov_start_line"
 
 /** Deterministic ORDER BY for full-table dumps, by primary key. */
 const DUMP_ORDER: Record<TableName, string> = {
-  meta: "ORDER BY key",
   projects: "ORDER BY name",
   files: "ORDER BY path",
   symbols: "ORDER BY id",
@@ -297,16 +298,6 @@ export class Store {
   /** Runs fn in one transaction (a savepoint when nested); rolls back on throw. */
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
-  }
-
-  getMeta(key: string): string | null {
-    return this.db.query<{ value: string }, { key: string }>("SELECT value FROM meta WHERE key = $key").get({ key })?.value ?? null;
-  }
-
-  setMeta(key: string, value: string): void {
-    this.db
-      .query("INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .run({ key, value });
   }
 
   /** Row counts of every table. */
@@ -345,12 +336,12 @@ export class Store {
   upsertSymbol(s: SymbolFact): void {
     this.db
       .query(
-        `INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash)
-         VALUES ($id, $kind, $name, $file, $start_line, $start_col, $end_line, $end_col, $exported, $signature, $body_hash)
+        `INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators)
+         VALUES ($id, $kind, $name, $file, $start_line, $start_col, $end_line, $end_col, $exported, $signature, $body_hash, $decorators)
          ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, file = excluded.file,
            start_line = excluded.start_line, start_col = excluded.start_col, end_line = excluded.end_line,
            end_col = excluded.end_col, exported = excluded.exported, signature = excluded.signature,
-           body_hash = excluded.body_hash`,
+           body_hash = excluded.body_hash, decorators = excluded.decorators`,
       )
       .run({
         id: s.id,
@@ -364,6 +355,7 @@ export class Store {
         exported: s.exported ? 1 : 0,
         signature: s.signature,
         body_hash: s.bodyHash,
+        decorators: s.decorators.join(","),
       });
   }
 

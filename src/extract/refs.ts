@@ -1,5 +1,5 @@
 import ts from "typescript";
-import type { RefFact, RefKind } from "../model.ts";
+import { DYNAMIC_MEMBER_ACCESS, type RefFact, type RefKind } from "../model.ts";
 import { sortBy } from "../sort.ts";
 import type { Project } from "./program.ts";
 import { rangeOf, type SymbolTable } from "./symbols.ts";
@@ -21,7 +21,7 @@ function anchorOf(decl: ts.Node): ts.Node {
 const IMPORT_NAMES = (n: ts.Node) => ts.isImportSpecifier(n) || ts.isExportSpecifier(n) || ts.isImportClause(n);
 
 /** True for the name of the declaration itself (not an occurrence that uses it); import and export names are uses. */
-function declaresName(id: ts.Identifier): boolean {
+function declaresName(id: ts.Identifier | ts.PrivateIdentifier): boolean {
   const p = id.parent;
   if (IMPORT_NAMES(p) || ts.isNamespaceImport(p)) return false;
   return ts.isDeclarationStatement(p) || ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isPropertyAssignment(p) ||
@@ -44,7 +44,7 @@ function isAssignmentTarget(n: ts.Node): boolean {
   return false;
 }
 
-function kindOf(id: ts.Identifier): RefKind {
+function kindOf(id: ts.Identifier | ts.PrivateIdentifier): RefKind {
   for (let n: ts.Node = id; n.parent; n = n.parent) {
     const p = n.parent;
     if (IMPORT_NAMES(n) || ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isImportEqualsDeclaration(p)) return "import";
@@ -82,9 +82,42 @@ export class RefExtractor {
     const checker = this.project.checker(file);
     const table = this.symbols.forFile(file);
     const out = new Map<string, RefFact>();
+    const add = (at: ts.Node, toId: string, kind: RefKind, detail: string): void => {
+      const start = at.getStart(sf);
+      const range = rangeOf(sf, start, at.end);
+      const key = `${range.startLine}:${range.startCol}:${toId}`;
+      if (!out.has(key)) {
+        out.set(key, { fromId: table.ownerAt(start), toId, kind, range, provenance: { source: "type", file, startLine: range.startLine, endLine: range.endLine, confidence: 1, detail } });
+      }
+    };
+    const declOf = (symbol: ts.Symbol | undefined) => symbol?.valueDeclaration ?? symbol?.declarations?.[0];
     const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && !declaresName(node)) {
-        const located = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      // obj["name"] names a member like obj.name; obj[key] may read any member of a project class or enum
+      if (ts.isElementAccessExpression(node)) {
+        const arg = node.argumentExpression;
+        if (ts.isStringLiteralLike(arg) || ts.isNumericLiteral(arg)) {
+          const decl = declOf(resolveAlias(checker, checker.getSymbolAtLocation(arg)));
+          const toId = decl ? this.target(decl) : undefined;
+          if (toId) add(arg, toId, isAssignmentTarget(node) ? "write" : "read", "checker");
+        } else {
+          let receiver: ts.Expression = node.expression;
+          while (ts.isParenthesizedExpression(receiver) || ts.isAsExpression(receiver) || ts.isTypeAssertionExpression(receiver) || ts.isNonNullExpression(receiver) || ts.isSatisfiesExpression(receiver)) receiver = receiver.expression;
+          const decl = declOf(checker.getApparentType(checker.getTypeAtLocation(receiver)).getSymbol());
+          const toId = decl && (ts.isClassLike(decl) || ts.isEnumDeclaration(decl)) ? this.target(decl) : undefined;
+          if (toId) add(arg, toId, "read", DYNAMIC_MEMBER_ACCESS);
+        }
+      }
+      // const { name } = obj names the member name of obj's type
+      if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+        const prop = node.propertyName ?? node.name;
+        if (ts.isIdentifier(prop) || ts.isStringLiteralLike(prop)) {
+          const decl = declOf(checker.getTypeAtLocation(node.parent).getProperty(prop.text));
+          const toId = decl ? this.target(decl) : undefined;
+          if (toId) add(prop, toId, "read", "checker");
+        }
+      }
+      if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && !declaresName(node)) {
+        const located = ts.isShorthandPropertyAssignment(node.parent) && ts.isIdentifier(node) && node.parent.name === node
           ? checker.getShorthandAssignmentValueSymbol(node.parent)
           : checker.getSymbolAtLocation(node);
         const symbol = resolveAlias(checker, located);
@@ -96,12 +129,15 @@ export class RefExtractor {
           const key = `${range.startLine}:${range.startCol}:${toId}`;
           if (!out.has(key)) {
             const kind = kindOf(node);
+            // an enum used as a value other than E.member (Object.values(E), z.nativeEnum(E)) may read every member
+            const p = node.parent;
+            const whole = ts.isEnumDeclaration(decl!) && kind === "read" && !((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node);
             out.set(key, {
               fromId: table.ownerAt(start),
               toId,
               kind,
               range,
-              provenance: { source: "type", file, startLine: range.startLine, endLine: range.endLine, confidence: 1, detail: "checker" },
+              provenance: { source: "type", file, startLine: range.startLine, endLine: range.endLine, confidence: 1, detail: whole ? DYNAMIC_MEMBER_ACCESS : "checker" },
             });
           }
         }

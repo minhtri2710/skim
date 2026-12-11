@@ -17,9 +17,9 @@ function writeFacts(store: Store): void {
     store.upsertFile({ path: "src/db.ts", project: "", language: "typescript", contentHash: "c1", merkleHash: "m1" });
     store.upsertFile({ path: "src/routes/orders.ts", project: "", language: "typescript", contentHash: "c2", merkleHash: "m2" });
     const range = { startLine: 1, startCol: 1, endLine: 5, endCol: 2 };
-    store.upsertSymbol({ id: moduleId("src/db.ts"), kind: "module", name: "<module>", file: "src/db.ts", range, exported: false, signature: "", bodyHash: "h0" });
-    store.upsertSymbol({ id: save, kind: "function", name: "saveOrder", file: "src/db.ts", range, exported: true, signature: "(o: Order) => Promise<void>", bodyHash: "h1" });
-    store.upsertSymbol({ id: route, kind: "route-handler", name: "createOrder", file: "src/routes/orders.ts", range, exported: false, signature: "", bodyHash: "h2" });
+    store.upsertSymbol({ id: moduleId("src/db.ts"), kind: "module", name: "<module>", file: "src/db.ts", range, exported: false, signature: "", bodyHash: "h0", decorators: [] });
+    store.upsertSymbol({ id: save, kind: "function", name: "saveOrder", file: "src/db.ts", range, exported: true, signature: "(o: Order) => Promise<void>", bodyHash: "h1", decorators: [] });
+    store.upsertSymbol({ id: route, kind: "route-handler", name: "createOrder", file: "src/routes/orders.ts", range, exported: false, signature: "", bodyHash: "h2", decorators: [] });
     store.upsertEdge({ fromId: route, toId: save, kind: "calls", provenance: { ...prov, file: "src/routes/orders.ts" } });
     store.upsertEdge({ fromId: save, toId: "ext:prisma-lite#create", kind: "calls", provenance: prov });
     store.upsertEffect({ symbolId: save, kind: "db-write", target: "order", operation: "insert", idempotent: false, callSite: { startLine: 3, startCol: 3, endLine: 3, endCol: 30 }, provenance: prov });

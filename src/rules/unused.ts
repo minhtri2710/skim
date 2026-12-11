@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ts from "typescript";
-import { isTypeScriptFamily } from "../lang/registry.ts";
-import { findingId, MODULE_NAME, type FindingFact, type SymbolFact } from "../model.ts";
+import { LIFECYCLE_MEMBERS } from "../lang/catalog.ts";
+import { isTypeScriptFamily, type Language } from "../lang/registry.ts";
+import { DYNAMIC_MEMBER_ACCESS, findingId, MODULE_NAME, type FindingFact, type SymbolFact } from "../model.ts";
 import { readText, workspaceFiles } from "../nav/files.ts";
 import { displayTarget } from "../slice/target.ts";
 import type { Store } from "../store/db.ts";
@@ -142,9 +143,164 @@ function lineOfKey(text: string, key: string): number {
   return at < 0 ? 1 : text.slice(0, at).split("\n").length;
 }
 
+/** Languages whose class members the unused-member rule checks: TS/JS through the checker, the rest through scope-resolved refs. */
+const MEMBER_LANGUAGES = new Set<Language>(["typescript", "javascript", "python", "java", "csharp", "kotlin"]);
+/** Languages that see each other's members (Kotlin calls Java and back), for the textual guard. */
+const JVM = new Set<Language>(["java", "kotlin"]);
+const MEMBER_KINDS = new Set<SymbolFact["kind"]>(["method", "arrow", "field"]);
+const DUNDER = /^__\w+__$/;
+const WORD = /[A-Za-z_$][\w$]*/g;
+const MEMBER_CAVEAT = "references the checker or the scope resolver binds: members reached by reflection, templates or serialization are not seen";
+
+/** "a/b.ts#Foo.bar" -> "a/b.ts#Foo"; null for a top-level symbol. */
+function parentId(s: SymbolFact): string | null {
+  const qualified = s.id.slice(s.file.length + 1);
+  const dot = qualified.lastIndexOf(".");
+  return dot < 0 ? null : `${s.file}#${qualified.slice(0, dot)}`;
+}
+
+/** Classes and enums whose members some code reads by a computed name (this[key], getattr(self, name), Object.values(E)), sorted. */
+export function dynamicMemberTargets(store: Store): string[] {
+  return [...new Set(store.listRefs().filter((r) => r.provenance.detail === DYNAMIC_MEMBER_ACCESS).map((r) => r.toId))].sort();
+}
+
+/** Files a package.json exposes to other packages: main, module, types, exports and browser (not bin or scripts). */
+function publicEntries(m: Manifest, known: ReadonlySet<string>): string[] {
+  const named = [...strings(m.json.main), ...strings(m.json.module), ...strings(m.json.types), ...strings(m.json.exports), ...strings(m.json.browser)];
+  return named.map((p) => sourceOf(m.dir, p, known)).filter((p): p is string => p !== null);
+}
+
+interface MemberContext {
+  ws: Workspace;
+  store: Store;
+  config: RulesConfig;
+  languages: ReadonlyMap<string, Language>;
+  pkgs: readonly Manifest[];
+  known: ReadonlySet<string>;
+  /** Files unused:file reports; their members are not reported again. */
+  unreachable: ReadonlySet<string>;
+}
+
+interface Candidate {
+  member: SymbolFact;
+  container: SymbolFact;
+  language: Language;
+}
+
+/**
+ * unused:class-member and unused:enum-member: a member is unused when no reference fact or edge points to it from
+ * outside its own body. Exempt: overrides and implementations (either side of an overrides edge), decorated members and
+ * the public members of decorated classes (framework-managed), lifecycle and protocol names, Python dunders, constructors,
+ * public members of exported classes a package.json exposes, and every member of a class or enum read by a computed
+ * name. Java, C#, Kotlin and Python: only non-public members, and only when the name occurs nowhere else in a file of
+ * the language, since a use the scope resolver cannot bind leaves no fact.
+ */
+function memberFindings(ctx: MemberContext): FindingFact[] {
+  const { store, config } = ctx;
+  const classRule = config.unusedClassMember;
+  const enumRule = config.unusedEnumMember;
+  if (!classRule && !enumRule) return [];
+  const symbols = store.listSymbols();
+  const byId = new Map(symbols.map((s) => [s.id, s]));
+  const dynamic = new Set(dynamicMemberTargets(store));
+  const inside = (fromId: string, id: string) => fromId === id || fromId.startsWith(`${id}.`);
+  const used = new Set<string>();
+  for (const r of store.listRefs()) if (!inside(r.fromId, r.toId)) used.add(r.toId);
+  const overriding = new Set<string>();
+  for (const e of store.listEdges()) {
+    if (e.kind === "overrides") {
+      overriding.add(e.fromId);
+      overriding.add(e.toId);
+    } else if (e.kind !== "imports" && !inside(e.fromId, e.toId)) used.add(e.toId);
+  }
+  for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
+  const publicFiles = new Set(ctx.pkgs.flatMap((m) => publicEntries(m, ctx.known)));
+  // an exported class is public API when a public entry declares or re-exports it
+  const publicApi = new Set<string>();
+  for (const s of symbols) if (s.exported && publicFiles.has(s.file)) publicApi.add(s.id);
+  for (const r of store.listRefs()) if (r.kind === "import" && publicFiles.has(r.provenance.file)) publicApi.add(r.toId);
+
+  const candidates: Candidate[] = [];
+  for (const s of symbols) {
+    if (!MEMBER_KINDS.has(s.kind) || DECLARATION.test(s.file) || ctx.unreachable.has(s.file)) continue;
+    const language = ctx.languages.get(s.file);
+    if (language === undefined || !MEMBER_LANGUAGES.has(language)) continue;
+    const pid = parentId(s);
+    const container = pid === null ? undefined : byId.get(pid);
+    if (!container || (container.kind !== "class" && container.kind !== "enum")) continue;
+    if (container.kind === "enum" ? !enumRule : !classRule) continue;
+    if (dynamic.has(container.id) || overriding.has(s.id) || s.decorators.length > 0) continue;
+    if (LIFECYCLE_MEMBERS.has(s.name) || DUNDER.test(s.name) || s.name === container.name) continue;
+    if (!isTypeScriptFamily(language) && s.exported) continue;
+    if (s.exported && (container.decorators.length > 0 || publicApi.has(container.id))) continue;
+    candidates.push({ member: s, container, language });
+  }
+
+  // members sharing a name in one class (a getter and its setter, Java overloads) are used together
+  const usedNames = new Set<string>();
+  for (const s of symbols) {
+    const pid = parentId(s);
+    if (pid !== null && used.has(s.id)) usedNames.add(`${pid}\0${s.name}`);
+  }
+  const unused = candidates.filter((c) => !used.has(c.member.id) && !usedNames.has(`${c.container.id}\0${c.member.name}`));
+
+  const out: FindingFact[] = [];
+  const mentioned = mentionIndex(ctx, unused.filter((c) => !isTypeScriptFamily(c.language)));
+  for (const c of unused) {
+    if (!isTypeScriptFamily(c.language) && mentioned(c)) continue;
+    const isEnum = c.container.kind === "enum";
+    const ruleId = isEnum ? "unused:enum-member" : "unused:class-member";
+    const severity = isEnum ? enumRule!.severity : classRule!.severity;
+    const what = isEnum ? "enum member" : c.member.kind === "field" ? "property" : "method";
+    const loc = { file: c.member.file, startLine: c.member.range.startLine, endLine: c.member.range.startLine };
+    const typed = isTypeScriptFamily(c.language);
+    out.push({
+      id: findingId(ruleId, loc, [c.member.id]),
+      ruleId,
+      severity,
+      message: `${what} ${c.member.name} of ${c.container.kind} ${c.container.name} is never used: remove it`,
+      location: loc,
+      evidence: {
+        symbol: displayTarget(c.member.id),
+        container: displayTarget(c.container.id),
+        kind: c.member.kind,
+        provenance: { source: typed ? "type" : "scope", confidence: typed ? 0.9 : 0.75, detail: typed ? MEMBER_CAVEAT : `${MEMBER_CAVEAT}; the name occurs nowhere else in ${c.language} files` },
+      },
+    });
+  }
+  return out;
+}
+
+/** For the tree-sitter languages: whether a candidate's name occurs in a file of its language (Java and Kotlin together) outside its own lines. */
+function mentionIndex(ctx: MemberContext, guarded: readonly Candidate[]): (c: Candidate) => boolean {
+  const family = (l: Language | undefined) => (l !== undefined && JVM.has(l) ? "jvm" : l);
+  const names = new Set(guarded.map((c) => c.member.name));
+  const families = new Set(guarded.map((c) => family(c.language)));
+  const seen = new Map<string, { file: string; line: number }[]>();
+  if (names.size > 0) {
+    for (const [file, language] of ctx.languages) {
+      if (!families.has(family(language))) continue;
+      (readText(ctx.ws, file) ?? "").split("\n").forEach((text, i) => {
+        for (const m of text.matchAll(WORD)) {
+          if (!names.has(m[0])) continue;
+          const list = seen.get(m[0]) ?? [];
+          list.push({ file, line: i + 1 });
+          seen.set(m[0], list);
+        }
+      });
+    }
+  }
+  return (c) =>
+    (seen.get(c.member.name) ?? []).some(
+      (o) =>
+        family(ctx.languages.get(o.file)) === family(c.language) &&
+        !(o.file === c.member.file && o.line >= c.member.range.startLine && o.line <= c.member.range.endLine),
+    );
+}
+
 export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig): FindingFact[] {
-  const { unusedExport, unusedFile, unusedDependency } = config;
-  if (!unusedExport && !unusedFile && !unusedDependency) return [];
+  const { unusedExport, unusedFile, unusedDependency, unusedClassMember, unusedEnumMember } = config;
+  if (!unusedExport && !unusedFile && !unusedDependency && !unusedClassMember && !unusedEnumMember) return [];
   const all = workspaceFiles(ws);
   const known = new Set(all);
   const tests = new RegExp(config.testFiles);
@@ -261,5 +417,6 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
       }
     }
   }
+  out.push(...memberFindings({ ws, store, config, languages: new Map(store.listFiles().map((f) => [f.path, f.language])), pkgs, known, unreachable: new Set(unreachable) }));
   return out;
 }

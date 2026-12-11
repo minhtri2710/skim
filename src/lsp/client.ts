@@ -189,10 +189,6 @@ export class LspClient {
     this.fail(error);
     this.proc.kill("SIGKILL");
   }
-
-  get pid(): number {
-    return this.proc.pid;
-  }
 }
 
 /** Location | Location[] | LocationLink[] | null as plain locations. */

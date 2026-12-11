@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Node } from "@vscode/tree-sitter-wasm";
 import {
+  DYNAMIC_MEMBER_ACCESS,
   MODULE_NAME,
   moduleId,
   sha256,
@@ -45,6 +46,8 @@ const MAX_INFER_DEPTH = 8;
 const IMPORT_CONFIDENCE = 0.9;
 /** Confidence of an effect or entry point matched by name in a file that imports the matched module. */
 const IMPORTED_MATCH_CONFIDENCE = 0.8;
+/** Python builtins that access an attribute by a computed name. */
+const DYNAMIC_ATTR = new Set(["getattr", "setattr", "hasattr", "delattr"]);
 
 interface Def extends DefScope {
   qualified: string;
@@ -58,7 +61,7 @@ interface Def extends DefScope {
   bodyHash: string;
   /** Qualified name of the class whose member this is, for calls through self/this. */
   owner: string | null;
-  /** Python decorators and Java annotations, in source order. */
+  /** Python decorators, Java and Kotlin annotations and C# attributes, in source order. */
   decorators: { name: string; args: Arg[] }[];
 }
 
@@ -109,6 +112,8 @@ interface FieldDef {
   exported: boolean;
   signature: string;
   bodyHash: string;
+  /** Java field annotations. */
+  decorators: string[];
 }
 
 /** Everything one parse of a file yields; the tree itself is freed right after. */
@@ -300,9 +305,10 @@ export class SyntaxProject {
         exported: false,
         signature: "",
         bodyHash: "",
+        decorators: [],
       },
-      ...p.defs.map((d) => ({ id: symbolId(file, d.qualified), kind: d.kind, name: d.name, file, range: d.range, exported: d.exported, signature: d.signature, bodyHash: d.bodyHash })),
-      ...p.fields.map((f) => ({ id: symbolId(file, f.qualified), kind: "field" as const, name: f.name, file, range: f.range, exported: f.exported, signature: f.signature, bodyHash: f.bodyHash })),
+      ...p.defs.map((d) => ({ id: symbolId(file, d.qualified), kind: d.kind, name: d.name, file, range: d.range, exported: d.exported, signature: d.signature, bodyHash: d.bodyHash, decorators: d.decorators.map((x) => x.name) })),
+      ...p.fields.map((f) => ({ id: symbolId(file, f.qualified), kind: "field" as const, name: f.name, file, range: f.range, exported: f.exported, signature: f.signature, bodyHash: f.bodyHash, decorators: f.decorators })),
     ];
     const edges = new Map<string, EdgeFact>();
     const add = (fromId: string, toId: string, kind: EdgeKind, line: number, confidence: number, detail: string, source: "syntax" | "scope" = "syntax") => {
@@ -597,14 +603,15 @@ export class SyntaxProject {
         exported: spec.exported(decl, name.text),
         signature: text.replace(/;$/, "").slice(0, 200),
         bodyHash: sha256(text),
+        decorators: this.decorators(decl).map((d) => d.name),
       });
     }
     return out;
   }
 
-  /** Python decorators (on the enclosing decorated_definition) and Java annotations (in the modifiers). */
+  /** Python decorators (on the enclosing decorated_definition), Java and Kotlin annotations (in the modifiers), C# attributes. */
   private decorators(node: Node): { name: string; args: Arg[] }[] {
-    const holders = node.parent?.type === "decorated_definition" ? [node.parent] : node.namedChildren.filter((c): c is Node => c !== null && c.type === "modifiers");
+    const holders = node.parent?.type === "decorated_definition" ? [node.parent] : node.namedChildren.filter((c): c is Node => c !== null && (c.type === "modifiers" || c.type === "attribute_list"));
     return holders.flatMap((h) => h.namedChildren.map((c) => (c ? decoratorOf(c) : null)).filter((d): d is { name: string; args: Arg[] } => d !== null));
   }
 
@@ -1190,6 +1197,11 @@ export class SyntaxProject {
       const r = resolutions[i]!;
       const range = { startLine: call.nameLine + 1, startCol: call.nameCol + 1, endLine: call.nameLine + 1, endCol: call.nameCol + 1 + call.callee.length };
       for (const t of r.targets) if (!t.id.startsWith("ext:")) add(call.pos, t.id, "call", range, r.confidence, r.detail);
+      // getattr(self, name) with a computed name may reach any member of the class
+      if (p.lang === "python" && call.receiver === null && DYNAMIC_ATTR.has(call.callee) && SPECS.python.selfNames.includes(call.args[0]?.text ?? "") && call.args[1]?.str === null) {
+        const owner = this.ownerAt(p, call.pos);
+        if (owner?.file === file) add(call.pos, symbolId(file, owner.def.qualified), "read", range, TYPED_CONFIDENCE, DYNAMIC_MEMBER_ACCESS);
+      }
     });
     for (const o of p.occurrences) {
       let hit: { id: string; confidence: number } | null = null;

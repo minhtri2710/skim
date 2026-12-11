@@ -237,7 +237,7 @@ export class CallExtractor {
     };
   }
 
-  /** "overrides" edges from each method of a class to the member it implements or overrides in its direct base types. */
+  /** "overrides" edges from each method or property of a class to the member it implements or overrides in its direct base types. */
   private addOverrides(
     node: ts.ClassLikeDeclaration,
     sf: ts.SourceFile,
@@ -249,7 +249,7 @@ export class CallExtractor {
     if (bases.length === 0) return;
     for (const member of node.members) {
       const name = memberName(member);
-      if (!name || !(ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member) || isFunctionLikeValue(member))) continue;
+      if (!name || !(ts.isMethodDeclaration(member) || ts.isGetAccessor(member) || ts.isSetAccessor(member) || ts.isPropertyDeclaration(member) || isFunctionLikeValue(member))) continue;
       const fromId = table.atDeclaration(member.getStart(sf));
       if (!fromId) continue;
       for (const base of bases) {

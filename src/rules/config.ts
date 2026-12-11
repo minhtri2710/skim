@@ -284,6 +284,10 @@ const RulesConfigSchema = z
     unusedFile: toggle("warning"),
     /** package.json dependencies no file imports and no script runs. */
     unusedDependency: toggle("warning"),
+    /** Class members (methods, properties, fields) nothing references: TS/JS, and Java, C#, Kotlin and Python where every use is resolved. */
+    unusedClassMember: toggle("warning"),
+    /** TS enum members nothing references. */
+    unusedEnumMember: toggle("warning"),
     allowed: z.array(allowed).default([]),
     allowedSeverity: severity.default("warning"),
     reachable: z.array(reachable).default([]),

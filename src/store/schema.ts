@@ -9,11 +9,6 @@ const PROVENANCE = `
   prov_detail TEXT NOT NULL`;
 
 export const DDL = `
-CREATE TABLE meta (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-) STRICT;
-
 -- Workspace projects; name "" is the implicit single project at the workspace root.
 CREATE TABLE projects (
   name TEXT PRIMARY KEY,
@@ -41,7 +36,9 @@ CREATE TABLE symbols (
   end_col INTEGER NOT NULL,
   exported INTEGER NOT NULL CHECK (exported IN (0,1)),
   signature TEXT NOT NULL,
-  body_hash TEXT NOT NULL
+  body_hash TEXT NOT NULL,
+  -- comma-separated decorator, annotation or attribute names
+  decorators TEXT NOT NULL
 ) STRICT;
 CREATE INDEX symbols_file ON symbols(file);
 CREATE INDEX symbols_name ON symbols(name);
@@ -146,5 +143,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 /** Table names in dump order. */
-export const TABLES = ["meta", "projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
+export const TABLES = ["projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];
