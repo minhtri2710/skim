@@ -325,13 +325,22 @@ export class SyntaxProject {
   dependencies(file: string): readonly string[] {
     let deps = this.deps.get(file);
     if (!deps) {
-      const p = this.file(file);
-      const out = new Set<string>([...p.imports.flatMap((i) => i.files), ...this.packageSiblings(p)]);
-      out.delete(file);
-      deps = [...out].sort();
+      deps = [...new Set([...this.importedFiles(file), ...this.siblings(file)])].sort();
       this.deps.set(file, deps);
     }
     return deps;
+  }
+
+  /** Sorted project files a file's imports resolve to (parses the file). */
+  importedFiles(file: string): string[] {
+    const out = new Set(this.file(file).imports.flatMap((i) => i.files));
+    out.delete(file);
+    return [...out].sort();
+  }
+
+  /** Sorted files of the file's package it sees without imports (Go, Java, ...); needs no parse. */
+  siblings(file: string): readonly string[] {
+    return this.packageSiblings({ file, lang: languageOf(file) as SyntaxLanguage });
   }
 
   facts(file: string): SyntaxFacts {

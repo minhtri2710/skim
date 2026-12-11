@@ -167,14 +167,15 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
       read.push(file);
     }
     contentHashes.set(file, hash);
+    // the cache holds resolved imports only; same-package files follow from the listing
+    const lang = languages.get(file)!;
     let deps: readonly string[];
     if (prev !== undefined && hash === prevHash && prev.depsKey === depsKey) deps = prev.deps;
     else {
-      const lang = languages.get(file)!;
       text ??= readFileSync(project.absPath(file), "utf8");
-      deps = isTypeScriptFamily(lang) ? resolver.importedFiles(file, text) : isSyntaxLanguage(lang) ? syntax.dependencies(file) : [];
+      deps = isTypeScriptFamily(lang) ? resolver.importedFiles(file, text) : isSyntaxLanguage(lang) ? syntax.importedFiles(file) : [];
     }
-    imports.set(file, deps);
+    imports.set(file, isSyntaxLanguage(lang) ? mergeSorted(deps, syntax.siblings(file)) : deps);
     stats.set(file, { path: file, size: st.size, mtimeMs: st.mtimeMs, checkedMs: trusted ? prev.checkedMs : checkedMs, depsKey, deps: [...deps] });
   }
   const merkle = merkleHashes({ contentHashes, imports, salt });
@@ -211,6 +212,13 @@ async function plan(ws: Workspace, store: Store): Promise<Plan> {
     removed: [...stored.merkle.keys()].filter((f) => !current.has(f)).sort(),
     stored: stored.stats,
   };
+}
+
+/** Union of two sorted lists, sorted, without duplicates. */
+function mergeSorted(a: readonly string[], b: readonly string[]): readonly string[] {
+  if (a.length === 0) return b;
+  if (b.length === 0) return a;
+  return [...new Set([...a, ...b])].sort();
 }
 
 function sameStat(a: FileStat, b: FileStat): boolean {

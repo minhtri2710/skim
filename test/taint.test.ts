@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
@@ -8,6 +8,10 @@ import { loadRulesConfig } from "../src/rules/config.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
 import { indexAt } from "./helpers.ts";
+import { loadGrammars } from "../src/lang/treesitter.ts";
+import { compileTaint } from "../src/rules/taint-catalog.ts";
+import type { TaintHit } from "../src/slice/taint-model.ts";
+import { SyntaxTaintAnalyzer, TREE_CACHE } from "../src/slice/taint-syntax.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "app");
 const root = mkdtempSync(join(tmpdir(), "skim-taint-"));
@@ -253,5 +257,40 @@ export function record() {
     await indexAt(root, s);
     const custom = (await runChecks(loadWorkspace(root), s)).filter((f) => f.ruleId === "taint:audit-log");
     expect(custom.map((f) => [f.location.startLine, f.severity])).toEqual([[6, "warning"]]);
+  });
+});
+
+describe("tree cache of the syntax taint analyzer", () => {
+  test("holds at most TREE_CACHE trees and still follows a flow into a helper parsed before the evictions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "skim-taint-lru-"));
+    try {
+      const n = TREE_CACHE + 8;
+      const lines = ["from flask import Flask, request", "from .repo import find_user", ...Array.from({ length: n }, (_, i) => `from .m${i} import f${i}`), "app = Flask(__name__)", ""];
+      // the handler calls every module first, so the helper's tree is evicted before the sink call is followed
+      lines.push('@app.route("/u")', "def users():", ...Array.from({ length: n }, (_, i) => `    f${i}(1)`), '    return find_user(request.args.get("name"))', "");
+      mkdirSync(join(dir, "py"), { recursive: true });
+      writeFileSync(join(dir, "py/__init__.py"), "");
+      writeFileSync(join(dir, "py/app.py"), lines.join("\n"));
+      writeFileSync(join(dir, "py/repo.py"), 'def find_user(name):\n    cursor.execute(f"SELECT * FROM u WHERE n = \'{name}\'")\n');
+      for (let i = 0; i < n; i++) writeFileSync(join(dir, `py/m${i}.py`), `def f${i}(x):\n    return x + ${i}\n`);
+      const store = openDatabase(":memory:");
+      await indexAt(dir, store);
+      const ws = loadWorkspace(dir);
+      const files = store.listFiles().filter((f) => f.language === "python");
+      const sites = { at: (file: string, line: number) => store.listEdges("calls").filter((e) => e.provenance.file === file && e.provenance.startLine === line), symbol: (id: string) => store.getSymbol(id) ?? undefined };
+      const hits: TaintHit[] = [];
+      const analyzer = new SyntaxTaintAnalyzer(compileTaint(ws.config), await loadGrammars(["python"]), sites, (f) => readFileSync(join(dir, f), "utf8"), hits);
+      for (const f of files) {
+        analyzer.analyzeFile(f.path, "python");
+        expect(analyzer.cached).toBeLessThanOrEqual(TREE_CACHE);
+      }
+      // repo.py was parsed again after its eviction
+      expect(analyzer.parses).toBeGreaterThan(files.length);
+      analyzer.dispose();
+      expect(analyzer.cached).toBe(0);
+      expect(hits.map((h) => `${h.rule} ${h.sink.file}:${h.sink.startLine} from ${h.trace.source.at}`)).toEqual([`sql-injection py/repo.py:2 from py/app.py:${lines.length - 1}`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

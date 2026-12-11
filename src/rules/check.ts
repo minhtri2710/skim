@@ -22,6 +22,10 @@ export async function runChecks(ws: Workspace, store: Store, cacheRoot: string =
   const graph = new CallGraph(store);
   const source = new SourceView(ws, await loadStatementGrammars());
   const taint = await taintFindings(ws, store, source, config);
+  const idempotency = idempotencyFindings(graph, source, config);
+  const patterns = await patternFindings(ws, store, source, config);
+  // the rules that read statements through the compiler are done: free its programs before the rest run
+  source.release();
   const findings = [
     ...forbiddenFindings(store, config),
     ...layerFindings(store, config),
@@ -30,9 +34,9 @@ export async function runChecks(ws: Workspace, store: Store, cacheRoot: string =
     ...reachableFindings(store, config),
     ...packageFindings(store, ws, config),
     ...unusedFindings(ws, store, config),
-    ...idempotencyFindings(graph, source, config),
+    ...idempotency,
     ...taint,
-    ...(await patternFindings(ws, store, source, config)),
+    ...patterns,
     ...scanFindings(ws),
     ...vulnFindings(ws, store, graph, cacheRoot),
     ...serviceFindings(ws, store, config),

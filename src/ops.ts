@@ -61,6 +61,12 @@ export class Session {
     if (report.reextracted.length > 0 || report.removed.length > 0) {
       this.graphCache = undefined;
       this.sourceCache = undefined;
+      // extraction left its compiler programs as garbage: collect them, off the indexing stack (the collector scans
+      // stacks conservatively), before a read builds its own, so two programs never peak together
+      if (report.reextracted.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        Bun.gc(true);
+      }
     }
     return report;
   }

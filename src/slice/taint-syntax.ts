@@ -25,6 +25,8 @@ const SCOPE_TAINT_CONFIDENCE = 0.85;
 /** Call edges taint follows: scope or lsp provenance at least this confident (typed or inherited, not name guesses or dispatch). */
 const FOLLOW_CONFIDENCE = 0.75;
 const MAX_DEPTH = 6;
+/** Parsed trees kept between uses; trees of functions still running are kept regardless (at most MAX_DEPTH + 1 files). */
+export const TREE_CACHE = 32;
 const SELF = /^(self|cls)$/;
 
 /** Resolved call edges of the project, by call site. */
@@ -58,7 +60,12 @@ interface Ctx {
  * yields the taint of its returns; other calls propagate the taint of their arguments and receiver.
  */
 export class SyntaxTaintAnalyzer {
+  /** Least recently used first. */
   private readonly parsed = new Map<string, Parsed>();
+  /** Files with a function on the analysis stack: their nodes are in use, so their trees are not evicted. */
+  private readonly pinned = new Map<string, number>();
+  /** Trees parsed so far (a file evicted and needed again counts twice). */
+  parses = 0;
   private readonly memo = new Map<string, Taint>();
   private readonly active = new Set<string>();
 
@@ -76,13 +83,36 @@ export class SyntaxTaintAnalyzer {
     this.parsed.clear();
   }
 
+  /** Trees currently held. */
+  get cached(): number {
+    return this.parsed.size;
+  }
+
   private tree(file: string, lang: StatementLanguage): Node {
     let p = this.parsed.get(file);
-    if (!p) {
+    if (p) this.parsed.delete(file);
+    else {
       p = { lang, tree: this.grammars.parse(lang, this.read(file)) };
-      this.parsed.set(file, p);
+      this.parses++;
+      for (const [f, old] of this.parsed) {
+        if (this.parsed.size < TREE_CACHE) break;
+        if (this.pinned.has(f)) continue;
+        old.tree.delete();
+        this.parsed.delete(f);
+      }
     }
+    this.parsed.set(file, p);
     return p.tree.rootNode;
+  }
+
+  private pin(file: string): void {
+    this.pinned.set(file, (this.pinned.get(file) ?? 0) + 1);
+  }
+
+  private unpin(file: string): void {
+    const n = this.pinned.get(file)! - 1;
+    if (n === 0) this.pinned.delete(file);
+    else this.pinned.set(file, n);
   }
 
   /** Analyzes every outermost function of a file with untainted parameters (sources inside, and parameter sources). */
@@ -95,7 +125,13 @@ export class SyntaxTaintAnalyzer {
       }
       for (const c of named(n)) visit(c);
     };
-    visit(this.tree(file, lang));
+    const root = this.tree(file, lang);
+    this.pin(file);
+    try {
+      visit(root);
+    } finally {
+      this.unpin(file);
+    }
   }
 
   /** Runs a project function with the taint of its parameters (by position) and returns the taint of its returns. */
@@ -112,6 +148,16 @@ export class SyntaxTaintAnalyzer {
     if (done) return done;
     if (this.active.has(key) || frames.length >= MAX_DEPTH) return EMPTY;
     this.active.add(key);
+    this.pin(file);
+    try {
+      return this.runPinned(fn, file, lang, params, keywords, frames, confidence, key);
+    } finally {
+      this.unpin(file);
+      this.active.delete(key);
+    }
+  }
+
+  private runPinned(fn: Node, file: string, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number, key: string): Taint {
     const ctx: Ctx = { file, lang, fnStart: fn.startPosition.row + 1, scopes: new Bindings(lang, fn), env: new Map(), frames: [...frames], ret: new Map(), confidence };
     const sources = this.parameterSources(fn, file, lang);
     parameterNodes(lang, fn).forEach((p, i) => {
@@ -124,7 +170,6 @@ export class SyntaxTaintAnalyzer {
       // an expression body (lambda) is its return value
       if (VOCAB[lang].lambdas.has(fn.type) && body.type !== "block") ctx.ret = union(ctx.ret, this.eval(body, ctx));
     }
-    this.active.delete(key);
     this.memo.set(key, ctx.ret);
     return ctx.ret;
   }

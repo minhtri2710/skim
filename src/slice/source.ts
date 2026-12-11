@@ -69,6 +69,12 @@ export class SourceView {
     return project;
   }
 
+  /** Drops the compiler projects and statement units (the largest memory skim holds); later reads load them again. */
+  release(): void {
+    this.projects.clear();
+    this.units.clear();
+  }
+
   /** True when the file has statement-level analyses (TS/JS, Python, Go, Java). */
   hasStatements(file: string): boolean {
     const lang = languageOf(file);

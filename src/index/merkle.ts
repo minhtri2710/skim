@@ -17,11 +17,15 @@ export function stronglyConnectedComponents(nodes: readonly string[], edges: Rea
   const stack: string[] = [];
   const out: string[][] = [];
   let next = 0;
-  const succ = (n: string) => [...(edges.get(n) ?? [])].sort();
+  const succ = (n: string): readonly string[] => {
+    const list = edges.get(n) ?? [];
+    for (let i = 1; i < list.length; i++) if (list[i - 1]! > list[i]!) return [...list].sort();
+    return list;
+  };
 
   for (const root of [...nodes].sort()) {
     if (index.has(root)) continue;
-    const work: { node: string; children: string[]; i: number }[] = [];
+    const work: { node: string; children: readonly string[]; i: number }[] = [];
     const enter = (n: string) => {
       index.set(n, next);
       low.set(n, next);
@@ -63,8 +67,11 @@ export function stronglyConnectedComponents(nodes: readonly string[], edges: Rea
  */
 export function merkleHashes(input: MerkleInput): Map<string, string> {
   const files = [...input.contentHashes.keys()].sort();
-  const edges = new Map<string, string[]>();
-  for (const f of files) edges.set(f, (input.imports.get(f) ?? []).filter((d) => input.contentHashes.has(d)));
+  const edges = new Map<string, readonly string[]>();
+  for (const f of files) {
+    const deps = input.imports.get(f) ?? [];
+    edges.set(f, deps.every((d) => input.contentHashes.has(d)) ? deps : deps.filter((d) => input.contentHashes.has(d)));
+  }
   const sccOf = new Map<string, number>();
   const hashes: string[] = [];
   for (const scc of stronglyConnectedComponents(files, edges)) {

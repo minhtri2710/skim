@@ -307,6 +307,10 @@ export class Store {
     this.db = db;
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA journal_mode = WAL");
+    // the index is a cache rebuilt from the sources: in WAL mode, NORMAL keeps it consistent after a crash and may
+    // only lose the last commits on power loss, without an fsync per transaction
+    db.run("PRAGMA synchronous = NORMAL");
+    db.run("PRAGMA temp_store = MEMORY");
     initSchema(db);
   }
 

@@ -535,7 +535,13 @@ export async function patternFindings(ws: Workspace, store: Store, source: Sourc
     const isTs = isTypeScriptFamily(f.language);
     let tree: Tree;
     let typeOf: TypeOf;
-    if (isTs) {
+    if (isTs && !own.some((c) => c.where.some((w) => w.type !== null))) {
+      // without a type constraint the checker is not needed: a standalone parse, garbage after this file, keeps
+      // the child arrays getChildren caches per node out of the long-lived program
+      const path = ws.absPath(f.path);
+      tree = fromTs(ts.createSourceFile(path, await Bun.file(path).text(), ts.ScriptTarget.Latest, true));
+      typeOf = () => null;
+    } else if (isTs) {
       const project = source.loaded(f.path);
       tree = fromTs(project.sourceFile(f.path));
       typeOf = (nodes) => {
