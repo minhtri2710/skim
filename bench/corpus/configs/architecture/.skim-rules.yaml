@@ -1,0 +1,5 @@
+# Layers top to bottom: a file in a lower layer must not import a file in a higher one.
+layers:
+  - { name: ui, path: "^src/ui/" }
+  - { name: domain, path: "^src/domain/" }
+  - { name: infra, path: "^src/infra/" }

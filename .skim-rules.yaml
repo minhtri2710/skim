@@ -1,3 +1,4 @@
-# skim's own rules. Fixtures are sample code with intentional findings, so they are not analyzed.
+# skim's own rules. Fixtures and the benchmark corpus are sample code with intentional findings, so they are not analyzed.
 exclude:
   - "^test/fixtures/"
+  - "^bench/corpus/"

@@ -1,0 +1,13 @@
+{
+  "name": "corpus-architecture-ts",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.ts",
+  "dependencies": {
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "chalk": "^5.4.1",
+    "typescript": "^5.7.2"
+  }
+}

@@ -10,7 +10,9 @@
   "scripts": {
     "build": "bun build --compile --asset-naming=[name].[ext] --outfile dist/skim src/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "bench": "bun bench/run.ts",
+    "bench:sample": "bun bench/sample.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

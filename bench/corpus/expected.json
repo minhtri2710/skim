@@ -1,0 +1,1442 @@
+{
+  "description": "Seeded benchmark corpus with known answers. Authored by the skim project: treat results on it as biased toward skim and read them next to the real-repo and OWASP Benchmark results.",
+  "lineTolerance": 2,
+  "findings": [
+    {
+      "id": "taint-typescript-01",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/server.ts",
+      "line": 12,
+      "shouldFlag": true,
+      "note": "same-function: query string concatenates req.query.name"
+    },
+    {
+      "id": "taint-typescript-02",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/server.ts",
+      "line": 18,
+      "shouldFlag": false,
+      "note": "parameterized query"
+    },
+    {
+      "id": "taint-typescript-03",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/users.ts",
+      "line": 12,
+      "shouldFlag": true,
+      "note": "cross-function, 3 hops: route -> findUserByName -> buildUserQuery/runUserQuery; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/ts/src/server.ts",
+          "line": 23
+        },
+        {
+          "file": "taint/ts/src/users.ts",
+          "line": 8
+        },
+        {
+          "file": "taint/ts/src/users.ts",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "id": "taint-typescript-04",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/users.ts",
+      "line": 21,
+      "shouldFlag": false,
+      "note": "cross-function, constant SQL with bound parameters"
+    },
+    {
+      "id": "taint-typescript-05",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/server.ts",
+      "line": 31,
+      "shouldFlag": true,
+      "note": "same-function: shell string with req.query.host"
+    },
+    {
+      "id": "taint-typescript-06",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/server.ts",
+      "line": 35,
+      "shouldFlag": false,
+      "note": "execFile with argument array, no shell"
+    },
+    {
+      "id": "taint-typescript-07",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/reports.ts",
+      "line": 8,
+      "shouldFlag": true,
+      "note": "cross-function, 2 hops: route -> archiveReport -> compress; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/ts/src/server.ts",
+          "line": 39
+        },
+        {
+          "file": "taint/ts/src/reports.ts",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "id": "taint-typescript-08",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "typescript",
+      "file": "taint/ts/src/reports.ts",
+      "line": 16,
+      "shouldFlag": false,
+      "note": "input passes parseInt before reaching the shell"
+    },
+    {
+      "id": "taint-python-09",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "python",
+      "file": "taint/py/app.py",
+      "line": 21,
+      "shouldFlag": true,
+      "note": "same-function: % formatting of request.args"
+    },
+    {
+      "id": "taint-python-10",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "python",
+      "file": "taint/py/app.py",
+      "line": 29,
+      "shouldFlag": false,
+      "note": "parameterized query"
+    },
+    {
+      "id": "taint-python-11",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "python",
+      "file": "taint/py/repo.py",
+      "line": 10,
+      "shouldFlag": true,
+      "note": "cross-function, 3 hops: route -> find_user -> _user_query/_run; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/py/app.py",
+          "line": 35
+        },
+        {
+          "file": "taint/py/repo.py",
+          "line": 6
+        },
+        {
+          "file": "taint/py/repo.py",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "id": "taint-python-12",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "python",
+      "file": "taint/py/repo.py",
+      "line": 18,
+      "shouldFlag": false,
+      "note": "constant SQL with bound parameters"
+    },
+    {
+      "id": "taint-python-13",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "python",
+      "file": "taint/py/app.py",
+      "line": 46,
+      "shouldFlag": true,
+      "note": "same-function: os.system with request.args"
+    },
+    {
+      "id": "taint-python-14",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "python",
+      "file": "taint/py/app.py",
+      "line": 53,
+      "shouldFlag": false,
+      "note": "argument list, no shell"
+    },
+    {
+      "id": "taint-python-15",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "python",
+      "file": "taint/py/jobs.py",
+      "line": 10,
+      "shouldFlag": true,
+      "note": "cross-function, 2 hops: route -> archive_report -> _compress (shell=True); the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/py/app.py",
+          "line": 59
+        },
+        {
+          "file": "taint/py/jobs.py",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "id": "taint-python-16",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "python",
+      "file": "taint/py/jobs.py",
+      "line": 19,
+      "shouldFlag": false,
+      "note": "shlex.quote before shell=True"
+    },
+    {
+      "id": "taint-go-17",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "go",
+      "file": "taint/go/main.go",
+      "line": 15,
+      "shouldFlag": true,
+      "note": "same-function: concatenated query"
+    },
+    {
+      "id": "taint-go-18",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "go",
+      "file": "taint/go/main.go",
+      "line": 21,
+      "shouldFlag": false,
+      "note": "parameterized query"
+    },
+    {
+      "id": "taint-go-19",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "go",
+      "file": "taint/go/store.go",
+      "line": 14,
+      "shouldFlag": true,
+      "note": "cross-function, 3 hops: handler -> findUser -> userQuery/runQuery; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/go/main.go",
+          "line": 26
+        },
+        {
+          "file": "taint/go/store.go",
+          "line": 10
+        },
+        {
+          "file": "taint/go/store.go",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "id": "taint-go-20",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "go",
+      "file": "taint/go/store.go",
+      "line": 22,
+      "shouldFlag": false,
+      "note": "constant SQL with bound parameters"
+    },
+    {
+      "id": "taint-go-21",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "go",
+      "file": "taint/go/main.go",
+      "line": 37,
+      "shouldFlag": true,
+      "note": "same-function: sh -c with query parameter"
+    },
+    {
+      "id": "taint-go-22",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "go",
+      "file": "taint/go/main.go",
+      "line": 43,
+      "shouldFlag": false,
+      "note": "argument vector, no shell"
+    },
+    {
+      "id": "taint-go-23",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "go",
+      "file": "taint/go/jobs.go",
+      "line": 13,
+      "shouldFlag": true,
+      "note": "cross-function, 2 hops: handler -> archiveReport -> compress; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/go/main.go",
+          "line": 48
+        },
+        {
+          "file": "taint/go/jobs.go",
+          "line": 9
+        }
+      ]
+    },
+    {
+      "id": "taint-go-24",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "go",
+      "file": "taint/go/jobs.go",
+      "line": 21,
+      "shouldFlag": false,
+      "note": "input passes strconv.Atoi before reaching the shell"
+    },
+    {
+      "id": "taint-java-25",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+      "line": 28,
+      "shouldFlag": true,
+      "note": "same-function: concatenated JdbcTemplate query"
+    },
+    {
+      "id": "taint-java-26",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+      "line": 33,
+      "shouldFlag": false,
+      "note": "parameterized JdbcTemplate query"
+    },
+    {
+      "id": "taint-java-27",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserRepository.java",
+      "line": 31,
+      "shouldFlag": true,
+      "note": "cross-function, 3 hops: controller -> findByName -> userQuery/run; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+          "line": 38
+        },
+        {
+          "file": "taint/java/src/main/java/com/example/corpus/UserRepository.java",
+          "line": 26
+        },
+        {
+          "file": "taint/java/src/main/java/com/example/corpus/UserRepository.java",
+          "line": 22
+        }
+      ]
+    },
+    {
+      "id": "taint-java-28",
+      "category": "taint",
+      "rule": "sql-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserRepository.java",
+      "line": 41,
+      "shouldFlag": false,
+      "note": "PreparedStatement with constant SQL and setString"
+    },
+    {
+      "id": "taint-java-29",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+      "line": 48,
+      "shouldFlag": true,
+      "note": "same-function: sh -c with request parameter"
+    },
+    {
+      "id": "taint-java-30",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+      "line": 54,
+      "shouldFlag": false,
+      "note": "argument vector, no shell"
+    },
+    {
+      "id": "taint-java-31",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/ReportService.java",
+      "line": 13,
+      "shouldFlag": true,
+      "note": "cross-function, 2 hops: controller -> archive -> compress; the flow's string-building and intermediate call lines also count",
+      "alsoAccept": [
+        {
+          "file": "taint/java/src/main/java/com/example/corpus/UserController.java",
+          "line": 60
+        },
+        {
+          "file": "taint/java/src/main/java/com/example/corpus/ReportService.java",
+          "line": 9
+        }
+      ]
+    },
+    {
+      "id": "taint-java-32",
+      "category": "taint",
+      "rule": "command-injection",
+      "language": "java",
+      "file": "taint/java/src/main/java/com/example/corpus/ReportService.java",
+      "line": 21,
+      "shouldFlag": false,
+      "note": "input passes Integer.parseInt before reaching the shell"
+    },
+    {
+      "id": "architecture-typescript-33",
+      "category": "architecture",
+      "rule": "forbidden-layer",
+      "language": "typescript",
+      "file": "architecture/ts/src/domain/receipt.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "domain imports ui (lower layer imports higher)"
+    },
+    {
+      "id": "architecture-typescript-34",
+      "category": "architecture",
+      "rule": "forbidden-layer",
+      "language": "typescript",
+      "file": "architecture/ts/src/infra/audit.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "infra imports domain (lower layer imports higher)"
+    },
+    {
+      "id": "architecture-typescript-35",
+      "category": "architecture",
+      "rule": "forbidden-layer",
+      "language": "typescript",
+      "file": "architecture/ts/src/ui/order-page.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "ui imports domain: allowed direction"
+    },
+    {
+      "id": "architecture-typescript-36",
+      "category": "architecture",
+      "rule": "forbidden-layer",
+      "language": "typescript",
+      "file": "architecture/ts/src/domain/order.ts",
+      "line": 3,
+      "shouldFlag": false,
+      "note": "domain imports infra: allowed direction"
+    },
+    {
+      "id": "architecture-typescript-37",
+      "category": "architecture",
+      "rule": "circular",
+      "language": "typescript",
+      "file": "architecture/ts/src/domain/cart.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "cycle cart <-> discount: one finding per cycle, reported on either import",
+      "alsoAccept": [
+        {
+          "file": "architecture/ts/src/domain/discount.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "architecture-typescript-39",
+      "category": "architecture",
+      "rule": "circular",
+      "language": "typescript",
+      "file": "architecture/ts/src/domain/order.ts",
+      "line": 2,
+      "shouldFlag": false,
+      "note": "order -> cart is not on the cycle"
+    },
+    {
+      "id": "architecture-typescript-40",
+      "category": "architecture",
+      "rule": "dev-dependency",
+      "language": "typescript",
+      "file": "architecture/ts/src/ui/banner.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "chalk is a devDependency imported from src"
+    },
+    {
+      "id": "architecture-typescript-41",
+      "category": "architecture",
+      "rule": "dev-dependency",
+      "language": "typescript",
+      "file": "architecture/ts/test/order.test.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "devDependency imported from a test file"
+    },
+    {
+      "id": "architecture-typescript-42",
+      "category": "architecture",
+      "rule": "dev-dependency",
+      "language": "typescript",
+      "file": "architecture/ts/src/domain/order.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "production dependency"
+    },
+    {
+      "id": "unused-typescript-43",
+      "category": "unused",
+      "rule": "unused-export",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/math.ts",
+      "line": 5,
+      "shouldFlag": true,
+      "note": "exported, never imported"
+    },
+    {
+      "id": "unused-typescript-44",
+      "category": "unused",
+      "rule": "unused-export",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/math.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "imported by index.ts"
+    },
+    {
+      "id": "unused-typescript-45",
+      "category": "unused",
+      "rule": "unused-export",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/types.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "used only as a type"
+    },
+    {
+      "id": "unused-typescript-46",
+      "category": "unused",
+      "rule": "unused-export",
+      "language": "typescript",
+      "file": "unused/ts/src/plugins/report.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "used through a dynamic import"
+    },
+    {
+      "id": "unused-typescript-47",
+      "category": "unused",
+      "rule": "unused-export",
+      "language": "typescript",
+      "file": "unused/ts/src/orphan.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "export of an unused file; tools may report only the file",
+      "optional": true
+    },
+    {
+      "id": "unused-typescript-48",
+      "category": "unused",
+      "rule": "unused-file",
+      "language": "typescript",
+      "file": "unused/ts/src/orphan.ts",
+      "line": 1,
+      "shouldFlag": true,
+      "note": "no file imports it"
+    },
+    {
+      "id": "unused-typescript-49",
+      "category": "unused",
+      "rule": "unused-file",
+      "language": "typescript",
+      "file": "unused/ts/src/plugins/report.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "reached through a dynamic import"
+    },
+    {
+      "id": "unused-typescript-50",
+      "category": "unused",
+      "rule": "unused-file",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/types.ts",
+      "line": 1,
+      "shouldFlag": false,
+      "note": "imported as a type only"
+    },
+    {
+      "id": "unused-typescript-51",
+      "category": "unused",
+      "rule": "unused-dependency",
+      "language": "typescript",
+      "file": "unused/ts/package.json",
+      "line": 8,
+      "shouldFlag": true,
+      "note": "declared, never imported"
+    },
+    {
+      "id": "unused-typescript-52",
+      "category": "unused",
+      "rule": "unused-dependency",
+      "language": "typescript",
+      "file": "unused/ts/package.json",
+      "line": 7,
+      "shouldFlag": false,
+      "note": "imported by src/lib/input.ts"
+    },
+    {
+      "id": "unused-typescript-62",
+      "category": "unused",
+      "rule": "unused-dependency",
+      "language": "typescript",
+      "file": "unused/ts/package.json",
+      "line": 11,
+      "shouldFlag": false,
+      "note": "devDependency with no script that runs tsc; tools differ on whether a tsconfig counts as a use",
+      "optional": true
+    },
+    {
+      "id": "unused-typescript-53",
+      "category": "unused",
+      "rule": "unused-class-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/calculator.ts",
+      "line": 12,
+      "shouldFlag": true,
+      "note": "method never called"
+    },
+    {
+      "id": "unused-typescript-54",
+      "category": "unused",
+      "rule": "unused-class-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/calculator.ts",
+      "line": 4,
+      "shouldFlag": false,
+      "note": "called by index.ts"
+    },
+    {
+      "id": "unused-typescript-55",
+      "category": "unused",
+      "rule": "unused-class-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/calculator.ts",
+      "line": 8,
+      "shouldFlag": false,
+      "note": "called by index.ts and loadPlugin"
+    },
+    {
+      "id": "unused-typescript-56",
+      "category": "unused",
+      "rule": "unused-enum-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/color.ts",
+      "line": 4,
+      "shouldFlag": true,
+      "note": "enum member never referenced"
+    },
+    {
+      "id": "unused-typescript-57",
+      "category": "unused",
+      "rule": "unused-enum-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/color.ts",
+      "line": 2,
+      "shouldFlag": false,
+      "note": "referenced by index.ts"
+    },
+    {
+      "id": "unused-typescript-58",
+      "category": "unused",
+      "rule": "unused-enum-member",
+      "language": "typescript",
+      "file": "unused/ts/src/lib/color.ts",
+      "line": 3,
+      "shouldFlag": false,
+      "note": "referenced by index.ts"
+    },
+    {
+      "id": "idempotency-typescript-59",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/server.ts",
+      "line": 10,
+      "shouldFlag": true,
+      "note": "retryable webhook inserts without a guard"
+    },
+    {
+      "id": "idempotency-typescript-60",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/server.ts",
+      "line": 16,
+      "shouldFlag": false,
+      "note": "ON CONFLICT DO NOTHING upsert"
+    },
+    {
+      "id": "idempotency-typescript-61",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/server.ts",
+      "line": 24,
+      "shouldFlag": false,
+      "note": "guarded by a dedupe read check on event_id"
+    }
+  ],
+  "callEdges": [
+    {
+      "id": "callgraph-typescript-01",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "archive",
+        "line": 4
+      },
+      "callee": {
+        "file": "callgraph/ts/src/storage.ts",
+        "name": "FileStore.save",
+        "line": 2
+      },
+      "callLine": 6,
+      "note": "save on a variable typed FileStore"
+    },
+    {
+      "id": "callgraph-typescript-02",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "archive",
+        "line": 4
+      },
+      "callee": {
+        "file": "callgraph/ts/src/storage.ts",
+        "name": "CacheStore.save",
+        "line": 8
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-typescript-03",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "remember",
+        "line": 9
+      },
+      "callee": {
+        "file": "callgraph/ts/src/storage.ts",
+        "name": "CacheStore.save",
+        "line": 8
+      },
+      "callLine": 11,
+      "note": "save on a variable typed CacheStore"
+    },
+    {
+      "id": "callgraph-typescript-04",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "remember",
+        "line": 9
+      },
+      "callee": {
+        "file": "callgraph/ts/src/storage.ts",
+        "name": "FileStore.save",
+        "line": 2
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-typescript-05",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "alertByEmail",
+        "line": 18
+      },
+      "callee": {
+        "file": "callgraph/ts/src/notifier.ts",
+        "name": "EmailNotifier.send",
+        "line": 6
+      },
+      "callLine": 20,
+      "note": "send on a concrete EmailNotifier"
+    },
+    {
+      "id": "callgraph-typescript-06",
+      "language": "typescript",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "alertByEmail",
+        "line": 18
+      },
+      "callee": {
+        "file": "callgraph/ts/src/notifier.ts",
+        "name": "SmsNotifier.send",
+        "line": 12
+      },
+      "callLine": null,
+      "note": "sibling implementation, not called"
+    },
+    {
+      "id": "callgraph-typescript-07",
+      "language": "typescript",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "broadcast",
+        "line": 14
+      },
+      "callee": {
+        "file": "callgraph/ts/src/notifier.ts",
+        "name": "Notifier.send",
+        "line": 2
+      },
+      "callLine": 15,
+      "note": "call through the interface method"
+    },
+    {
+      "id": "callgraph-typescript-08",
+      "language": "typescript",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "broadcast",
+        "line": 14
+      },
+      "callee": {
+        "file": "callgraph/ts/src/notifier.ts",
+        "name": "EmailNotifier.send",
+        "line": 6
+      },
+      "callLine": 15,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-typescript-09",
+      "language": "typescript",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "broadcast",
+        "line": 14
+      },
+      "callee": {
+        "file": "callgraph/ts/src/notifier.ts",
+        "name": "SmsNotifier.send",
+        "line": 12
+      },
+      "callLine": 15,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-typescript-10",
+      "language": "typescript",
+      "kind": "aliased-import",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/ts/src/main.ts",
+        "name": "sign",
+        "line": 23
+      },
+      "callee": {
+        "file": "callgraph/ts/src/storage.ts",
+        "name": "checksum",
+        "line": 13
+      },
+      "callLine": 24,
+      "note": "imported as digest"
+    },
+    {
+      "id": "callgraph-python-11",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "archive",
+        "line": 6
+      },
+      "callee": {
+        "file": "callgraph/py/storage.py",
+        "name": "FileStore.save",
+        "line": 2
+      },
+      "callLine": 8,
+      "note": "save on a variable typed FileStore"
+    },
+    {
+      "id": "callgraph-python-12",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "archive",
+        "line": 6
+      },
+      "callee": {
+        "file": "callgraph/py/storage.py",
+        "name": "CacheStore.save",
+        "line": 7
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-python-13",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "remember",
+        "line": 11
+      },
+      "callee": {
+        "file": "callgraph/py/storage.py",
+        "name": "CacheStore.save",
+        "line": 7
+      },
+      "callLine": 13,
+      "note": "save on a variable typed CacheStore"
+    },
+    {
+      "id": "callgraph-python-14",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "remember",
+        "line": 11
+      },
+      "callee": {
+        "file": "callgraph/py/storage.py",
+        "name": "FileStore.save",
+        "line": 2
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-python-15",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "alert_by_email",
+        "line": 20
+      },
+      "callee": {
+        "file": "callgraph/py/notifier.py",
+        "name": "EmailNotifier.send",
+        "line": 10
+      },
+      "callLine": 22,
+      "note": "send on a concrete EmailNotifier"
+    },
+    {
+      "id": "callgraph-python-16",
+      "language": "python",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "alert_by_email",
+        "line": 20
+      },
+      "callee": {
+        "file": "callgraph/py/notifier.py",
+        "name": "SmsNotifier.send",
+        "line": 15
+      },
+      "callLine": null,
+      "note": "sibling implementation, not called"
+    },
+    {
+      "id": "callgraph-python-17",
+      "language": "python",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/py/notifier.py",
+        "name": "Notifier.send",
+        "line": 6
+      },
+      "callLine": 17,
+      "note": "call through the interface method"
+    },
+    {
+      "id": "callgraph-python-18",
+      "language": "python",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/py/notifier.py",
+        "name": "EmailNotifier.send",
+        "line": 10
+      },
+      "callLine": 17,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-python-19",
+      "language": "python",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/py/notifier.py",
+        "name": "SmsNotifier.send",
+        "line": 15
+      },
+      "callLine": 17,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-python-20",
+      "language": "python",
+      "kind": "aliased-import",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/py/main.py",
+        "name": "sign",
+        "line": 25
+      },
+      "callee": {
+        "file": "callgraph/py/storage.py",
+        "name": "checksum",
+        "line": 11
+      },
+      "callLine": 26,
+      "note": "imported as digest"
+    },
+    {
+      "id": "callgraph-go-21",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "archive",
+        "line": 9
+      },
+      "callee": {
+        "file": "callgraph/go/storage/storage.go",
+        "name": "FileStore.Save",
+        "line": 5
+      },
+      "callLine": 11,
+      "note": "save on a variable typed FileStore"
+    },
+    {
+      "id": "callgraph-go-22",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "archive",
+        "line": 9
+      },
+      "callee": {
+        "file": "callgraph/go/storage/storage.go",
+        "name": "CacheStore.Save",
+        "line": 11
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-go-23",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "remember",
+        "line": 14
+      },
+      "callee": {
+        "file": "callgraph/go/storage/storage.go",
+        "name": "CacheStore.Save",
+        "line": 11
+      },
+      "callLine": 16,
+      "note": "save on a variable typed CacheStore"
+    },
+    {
+      "id": "callgraph-go-24",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "remember",
+        "line": 14
+      },
+      "callee": {
+        "file": "callgraph/go/storage/storage.go",
+        "name": "FileStore.Save",
+        "line": 5
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-go-25",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "alertByEmail",
+        "line": 23
+      },
+      "callee": {
+        "file": "callgraph/go/notifier.go",
+        "name": "EmailNotifier.Send",
+        "line": 11
+      },
+      "callLine": 25,
+      "note": "send on a concrete EmailNotifier"
+    },
+    {
+      "id": "callgraph-go-26",
+      "language": "go",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "alertByEmail",
+        "line": 23
+      },
+      "callee": {
+        "file": "callgraph/go/notifier.go",
+        "name": "SmsNotifier.Send",
+        "line": 17
+      },
+      "callLine": null,
+      "note": "sibling implementation, not called"
+    },
+    {
+      "id": "callgraph-go-27",
+      "language": "go",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "broadcast",
+        "line": 19
+      },
+      "callee": {
+        "file": "callgraph/go/notifier.go",
+        "name": "Notifier.Send",
+        "line": 6
+      },
+      "callLine": 20,
+      "note": "call through the interface method"
+    },
+    {
+      "id": "callgraph-go-28",
+      "language": "go",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "broadcast",
+        "line": 19
+      },
+      "callee": {
+        "file": "callgraph/go/notifier.go",
+        "name": "EmailNotifier.Send",
+        "line": 11
+      },
+      "callLine": 20,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-go-29",
+      "language": "go",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "broadcast",
+        "line": 19
+      },
+      "callee": {
+        "file": "callgraph/go/notifier.go",
+        "name": "SmsNotifier.Send",
+        "line": 17
+      },
+      "callLine": 20,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-go-30",
+      "language": "go",
+      "kind": "aliased-import",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/go/main.go",
+        "name": "sign",
+        "line": 28
+      },
+      "callee": {
+        "file": "callgraph/go/storage/storage.go",
+        "name": "Checksum",
+        "line": 15
+      },
+      "callLine": 29,
+      "note": "package imported under alias st"
+    },
+    {
+      "id": "callgraph-java-31",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.archive",
+        "line": 6
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/FileStore.java",
+        "name": "FileStore.save",
+        "line": 4
+      },
+      "callLine": 8,
+      "note": "save on a variable typed FileStore"
+    },
+    {
+      "id": "callgraph-java-32",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.archive",
+        "line": 6
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/CacheStore.java",
+        "name": "CacheStore.save",
+        "line": 4
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-java-33",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.remember",
+        "line": 11
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/CacheStore.java",
+        "name": "CacheStore.save",
+        "line": 4
+      },
+      "callLine": 13,
+      "note": "save on a variable typed CacheStore"
+    },
+    {
+      "id": "callgraph-java-34",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.remember",
+        "line": 11
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/FileStore.java",
+        "name": "FileStore.save",
+        "line": 4
+      },
+      "callLine": null,
+      "note": "same-name method on another class"
+    },
+    {
+      "id": "callgraph-java-35",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.alertByEmail",
+        "line": 20
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/EmailNotifier.java",
+        "name": "EmailNotifier.send",
+        "line": 5
+      },
+      "callLine": 22,
+      "note": "send on a concrete EmailNotifier"
+    },
+    {
+      "id": "callgraph-java-36",
+      "language": "java",
+      "kind": "typed-receiver",
+      "expected": false,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.alertByEmail",
+        "line": 20
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/SmsNotifier.java",
+        "name": "SmsNotifier.send",
+        "line": 5
+      },
+      "callLine": null,
+      "note": "sibling implementation, not called"
+    },
+    {
+      "id": "callgraph-java-37",
+      "language": "java",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Notifier.java",
+        "name": "Notifier.send",
+        "line": 4
+      },
+      "callLine": 17,
+      "note": "call through the interface method"
+    },
+    {
+      "id": "callgraph-java-38",
+      "language": "java",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/EmailNotifier.java",
+        "name": "EmailNotifier.send",
+        "line": 5
+      },
+      "callLine": 17,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-java-39",
+      "language": "java",
+      "kind": "interface-dispatch",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.broadcast",
+        "line": 16
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/SmsNotifier.java",
+        "name": "SmsNotifier.send",
+        "line": 5
+      },
+      "callLine": 17,
+      "note": "implementation reachable through the interface"
+    },
+    {
+      "id": "callgraph-java-40",
+      "language": "java",
+      "kind": "aliased-import",
+      "expected": true,
+      "caller": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Main.java",
+        "name": "Main.sign",
+        "line": 25
+      },
+      "callee": {
+        "file": "callgraph/java/src/main/java/com/example/callgraph/Checksums.java",
+        "name": "Checksums.checksum",
+        "line": 6
+      },
+      "callLine": 26,
+      "note": "static import"
+    }
+  ]
+}
