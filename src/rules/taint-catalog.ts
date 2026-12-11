@@ -106,6 +106,8 @@ const SINKS: SinkMatcher[] = [
   sink("sql-injection", JAVA, { module: /^org\.springframework\.jdbc\b/, member: /^(update|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|batchUpdate)$/ }),
   // Runtime.exec(command or argv, env, dir): a tainted environment is injectable too
   sink("command-injection", JAVA, { module: /^java\.lang$/, member: /^exec$/, args: [1], argv: { from: 0, spread: false } }),
+  // getRuntime() returns an untyped external value: the call chain names it
+  sink("command-injection", JAVA, { pattern: /^Runtime\.getRuntime\.exec$/, args: [1], argv: { from: 0, spread: false } }),
   sink("command-injection", JAVA, { pattern: /^ProcessBuilder$/, args: [], argv: { from: 0, spread: true } }),
   sink("command-injection", JAVA, { module: /^java\.lang$/, member: /^command$/, args: [], argv: { from: 0, spread: true } }),
   sink("path-traversal", JAVA, { pattern: /^(File|FileInputStream|FileReader|FileOutputStream|Paths\.get|Path\.of)$/, args: null }),

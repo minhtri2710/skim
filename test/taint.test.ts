@@ -347,6 +347,7 @@ describe("syntax taint: paths, constants, collections and argument vectors", () 
     "        r.exec(\"ls \" + p); // FLAG command",
     "        r.exec(new String[] {\"sh\", \"-c\", \"ls \" + p}); // FLAG shell",
     "        r.exec(new String[] {\"ls\", p}); // SAFE argv",
+    "        Runtime.getRuntime().exec(new String[] {\"/bin/sh\", \"-c\", p}); // FLAG inline",
     "        java.util.List<String> argv = new java.util.ArrayList<String>();",
     "        argv.add(\"bash\");",
     "        argv.add(\"-c\");",
