@@ -42,7 +42,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
 | Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
-| knip | `unusedFile`, `unusedExport`, `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS) | knip's framework plugins | |
+| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, middleware, config and rc files, Storybook and migrations | knip's other framework plugins (skim reads no tool config to find entries) | |
 | ast-grep | structural `patterns` (as for semgrep) | | rewrites |
 | aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
 
@@ -61,10 +61,10 @@ skim install        # register the MCP server with your coding agents (see below
 
 | Language | Depth | What you get |
 | --- | --- | --- |
-| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint, unused files and exports |
-| Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more; Python also unused files |
-| C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls |
-| Kotlin, Ruby, PHP | syntax (tree-sitter) with scopes | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls |
+| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint per object property, unused files and exports |
+| Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more and per object field; Python also unused files, Go and Python unused exports |
+| C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls and per object field |
+| Kotlin, Ruby, PHP | syntax (tree-sitter) with scopes | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls and per object field |
 | C/C++, Bash, Swift, Scala, Dart, Elixir, Lua | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares (Lua: a module-level table is a class, `require("a.b")` resolves to `a/b.lua` or `a/b/init.lua`, calls through a required module resolve to the table its file returns) |
 | Other recognized languages (Perl, SQL, CSS) | file only | language and hash |
 
@@ -185,10 +185,13 @@ layerSeverity: error
 noCircular: { severity: warning }       # every import cycle, type-only imports included; null turns it off
 entries: ["^scripts/"]                  # extra entry files for the unused rules, on top of package.json
                                         # main/exports/bin/scripts, pyproject scripts, entry points, tests,
-                                        # index/main/cli/server/app, *.config.*, Python __main__ guards,
-                                        # alembic and Django migrations
+                                        # index/main/cli/server/app, *.config.* and *.setup.*, rc files,
+                                        # Next.js app/ and pages/, middleware, instrumentation, stories,
+                                        # .storybook/, Prisma seeds, migrations/seeders/seeds directories,
+                                        # Python __main__ guards, alembic and Django migrations
 unusedFile: { severity: warning }       # TS/JS and Python files no entry file reaches through imports
-unusedExport: { severity: warning }     # exports no other file uses; null turns a rule off
+unusedExport: { severity: warning }     # TS/JS exports no other file uses, Go exports no other package
+                                        # uses, public Python names no other file uses; null turns a rule off
 unusedDependency: { severity: warning } # dependencies no file imports, no script runs, no config names
 unusedClassMember: { severity: warning } # methods and properties nothing references (see below)
 unusedEnumMember: { severity: warning }  # TS enum members nothing references
@@ -414,11 +417,17 @@ jobs:
   through scopes and declared types: a call on a value whose type the code never states (an untyped
   Python parameter, a chained call on an unknown return type) resolves only when exactly one project
   symbol has that name, else it stays unresolved. Taint follows only edges of confidence 0.75 or more,
-  and a call it cannot follow passes its arguments' taint through. Rust, Ruby, PHP, C#, C/C++ and Bash
-  get no references, statement slices, flow maps or taint.
+  and a call it cannot follow passes its arguments' taint through. Taint tracks object fields up to 4
+  levels deep (`a.b.c.d`); a deeper path folds into its 4-level prefix, and a write through a
+  computed key taints every property of the object. C/C++,
+  Bash, Swift, Scala, Dart, Elixir and Lua get no references, statement slices, flow maps or taint.
 - The unused rules see static imports and references only. Files loaded by computed paths, framework
   conventions skim does not know (file-based routes, plugin directories) or tools that read files by
-  glob show up as unused until `entries` names them. unused:export covers TS/JS only.
+  glob show up as unused until `entries` names them. unused:export covers TS/JS, Go and Python. A Go
+  export counts as used when another package of the module mentions its name; only modules with a main
+  package and `internal/` packages are checked, since a library's exports are its API. A Python name
+  counts as used when another Python, config or Procfile file mentions it; decorated definitions and
+  names in `__all__` are never flagged.
 - unused:class-member and unused:enum-member never flag constructors, overrides and implementations
   (either side), decorated or annotated members, public members of decorated classes, lifecycle and
   protocol names (Angular, React, NestJS, Web Components, Lit, Android, toString/equals/Dispose and

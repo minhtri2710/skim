@@ -224,8 +224,9 @@ At 488b450 (the items marked fixed were re-measured at c319a90):
 - Call-graph recall against codegraph on Java tests, JSX through HOC wrappers, inherited members and overloads.
   Fixed for the cases in skim-defects.md #8 and #9; java-petclinic agreement with codegraph rose from 0.570 to 0.787.
 - Speed and memory on large repos: cold check is 9 minutes on the OWASP Benchmark, and peak RSS is the highest of
-  all tools on every repo. Still true for memory (ts-outline 2.6 GB against 0.5 GB for semgrep); the Benchmark cold
-  check is now 50 s.
+  all tools on every repo. Still true for memory (ts-outline 2.6 GB at c319a90 and 2.1 GB at ac605ca, against
+  0.5 GB for semgrep); the Benchmark cold check is now 46 to 50 s.
+- Idempotency without installed type declarations (defect #5). Fixed in 2d324b3, measured at ac605ca.
 
 ## Re-run after the fixes (skim at c319a90)
 

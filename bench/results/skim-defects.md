@@ -12,7 +12,7 @@ compiled binary and every command runs from the repro directory.
 | 2 | interface members are not symbols | fixed in 683eff0: interface method and property signatures and abstract methods are symbols |
 | 3 | argument-vector spawns flagged | fixed in c88bfcd and c319a90: flagged only when the program is tainted, or a shell runs a tainted `-c`/`/c` command |
 | 4 | members hidden by `main` | fixed in 683eff0: a `"private": true` package has no public entries |
-| 5 | idempotency without `@types/express` | not fixed: the untyped route alone still gives no receiver type for `pool.query`; kept as a documented limitation |
+| 5 | idempotency without `@types/express` | fixed in 2d324b3: calls on values from untyped package imports (`express()`, `new Pool()`) are attributed to the package by syntax; the corpus case is found without `node_modules` (re-run at ac605ca) |
 | 6 | OWASP Benchmark misses and FPs | fixed in c88bfcd: cases A, B, D, H are reported and G is not; Java XSS sinks added (see docs/benchmark.md for the re-run) |
 | 7 | type-only cycles not reported | documented in 683eff0: `no-circular` includes type-only imports (README); the ts-realworld miss came from #1 |
 | 8 | same-package types across source roots | fixed in 683eff0: a test source set also sees `src/main/<lang>/<pkg>` |
