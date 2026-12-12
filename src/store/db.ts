@@ -99,6 +99,16 @@ interface FileStatRow {
   deps: string;
 }
 
+/** Check phases whose per-file results are cached (see check_cache in schema.ts). */
+export type CheckPhase = "taint" | "pattern" | "scan";
+
+export interface CheckCacheRow {
+  file: string;
+  inputHash: string;
+  /** JSON array of the file's results. */
+  results: string;
+}
+
 interface SymbolRow {
   id: string;
   kind: string;
@@ -603,6 +613,25 @@ export class Store {
            deps_key = excluded.deps_key, deps = excluded.deps`,
       )
       .run({ path: s.path, size: s.size, mtime_ms: s.mtimeMs, checked_ms: s.checkedMs, deps_key: s.depsKey, deps: JSON.stringify(s.deps) });
+  }
+
+  listCheckCache(phase: CheckPhase): CheckCacheRow[] {
+    return this.db
+      .query<CheckCacheRow, { phase: string }>("SELECT file, input_hash AS inputHash, results FROM check_cache WHERE phase = $phase ORDER BY file")
+      .all({ phase });
+  }
+
+  upsertCheckCache(phase: CheckPhase, r: CheckCacheRow): void {
+    this.db
+      .query(
+        `INSERT INTO check_cache (phase, file, input_hash, results) VALUES ($phase, $file, $input_hash, $results)
+         ON CONFLICT (phase, file) DO UPDATE SET input_hash = excluded.input_hash, results = excluded.results`,
+      )
+      .run({ phase, file: r.file, input_hash: r.inputHash, results: r.results });
+  }
+
+  deleteCheckCache(phase: CheckPhase, file: string): void {
+    this.db.query("DELETE FROM check_cache WHERE phase = $phase AND file = $file").run({ phase, file });
   }
 
   getSymbol(id: string): SymbolFact | null {

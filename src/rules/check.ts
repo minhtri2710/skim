@@ -35,9 +35,9 @@ export async function runChecks(ws: Workspace, store: Store, cacheRoot: string =
     ...packageFindings(store, ws, config),
     ...unusedFindings(ws, store, config),
     ...idempotency,
-    ...taint,
-    ...patterns,
-    ...scanFindings(ws),
+    ...taint.findings,
+    ...patterns.findings,
+    ...scanFindings(ws, store).findings,
     ...vulnFindings(ws, store, graph, cacheRoot),
     ...serviceFindings(ws, store, config),
   ];

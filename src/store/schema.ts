@@ -37,6 +37,17 @@ CREATE TABLE file_stats (
   deps TEXT NOT NULL
 ) STRICT;
 
+-- Per-file results of the check phases that analyze one file at a time: machine-local, not facts, so left out of
+-- dumps. A row is reused while input_hash (the phase's settings and the file's content or Merkle hash) is unchanged;
+-- results is a JSON array. No foreign key: the scan phase covers files the index does not record.
+CREATE TABLE check_cache (
+  phase TEXT NOT NULL CHECK (phase IN ('taint','pattern','scan')),
+  file TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  results TEXT NOT NULL,
+  PRIMARY KEY (phase, file)
+) STRICT;
+
 CREATE TABLE symbols (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -158,5 +169,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 export const TABLES = ["projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];
 
-/** Every table of the schema: the fact tables and the stat cache. */
-export const SCHEMA_TABLES = [...TABLES, "file_stats"] as const;
+/** Every table of the schema: the fact tables, the stat cache and the check cache. */
+export const SCHEMA_TABLES = [...TABLES, "file_stats", "check_cache"] as const;

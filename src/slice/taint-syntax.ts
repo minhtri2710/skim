@@ -130,13 +130,13 @@ export class SyntaxTaintAnalyzer {
   parses = 0;
   private readonly memo = new Map<string, Run>();
   private readonly active = new Set<string>();
+  private hits: TaintHit[] = [];
 
   constructor(
     private readonly cfg: CompiledTaint,
     private readonly grammars: Grammars,
     private readonly sites: CallSites,
     private readonly read: (file: string) => string,
-    private readonly hits: TaintHit[],
   ) {}
 
   /** Frees the parsed trees. */
@@ -177,8 +177,12 @@ export class SyntaxTaintAnalyzer {
     else this.pinned.set(file, n);
   }
 
-  /** Analyzes every outermost function of a file with untainted parameters (sources inside, and parameter sources). */
-  analyzeFile(file: string, lang: StatementLanguage): void {
+  /**
+   * Analyzes every outermost function of a file with untainted parameters (sources inside, and parameter sources) and
+   * returns the hits in the order found. Callee runs are memoized within the file only, so a file's hits never depend
+   * on which files were analyzed before it.
+   */
+  analyzeFile(file: string, lang: StatementLanguage): TaintHit[] {
     const v = VOCAB[lang];
     // outermost functions, and blocks outside any function (Sinatra routes, Ktor modules at top level)
     const visit = (n: Node): void => {
@@ -189,12 +193,15 @@ export class SyntaxTaintAnalyzer {
       for (const c of named(n)) visit(c);
     };
     const root = this.tree(file, lang);
+    this.memo.clear();
+    const hits: TaintHit[] = (this.hits = []);
     this.pin(file);
     try {
       visit(root);
     } finally {
       this.unpin(file);
     }
+    return hits;
   }
 
   /** Runs a project function with its parameters' values (by position) and its receiver (ignored where it is the first parameter). */

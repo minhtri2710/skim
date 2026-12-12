@@ -28,7 +28,7 @@ async function run(files: Record<string, string>, rules: object = {}): Promise<F
   const store = openDatabase(":memory:");
   await indexAt(root, store);
   const ws = loadWorkspace(root);
-  return patternFindings(ws, store, new SourceView(ws, await loadStatementGrammars()), ws.config);
+  return (await patternFindings(ws, store, new SourceView(ws, await loadStatementGrammars()), ws.config)).findings;
 }
 
 const lines = (fs: readonly FindingFact[]) => fs.map((f) => `${f.ruleId} ${f.location.file}:${f.location.startLine}`).sort();

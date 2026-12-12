@@ -279,9 +279,9 @@ describe("tree cache of the syntax taint analyzer", () => {
       const files = store.listFiles().filter((f) => f.language === "python");
       const sites = { at: (file: string, line: number) => store.listEdges("calls").filter((e) => e.provenance.file === file && e.provenance.startLine === line), symbol: (id: string) => store.getSymbol(id) ?? undefined };
       const hits: TaintHit[] = [];
-      const analyzer = new SyntaxTaintAnalyzer(compileTaint(ws.config), await loadGrammars(["python"]), sites, (f) => readFileSync(join(dir, f), "utf8"), hits);
+      const analyzer = new SyntaxTaintAnalyzer(compileTaint(ws.config), await loadGrammars(["python"]), sites, (f) => readFileSync(join(dir, f), "utf8"));
       for (const f of files) {
-        analyzer.analyzeFile(f.path, "python");
+        hits.push(...analyzer.analyzeFile(f.path, "python"));
         expect(analyzer.cached).toBeLessThanOrEqual(TREE_CACHE);
       }
       // repo.py was parsed again after its eviction

@@ -3,7 +3,7 @@ import ts from "typescript";
 import { compileCatalog } from "../lang/catalog.ts";
 import { isSyntaxLanguage, isTypeScriptFamily, type Language, type SyntaxLanguage } from "../lang/registry.ts";
 import { SyntaxProject } from "../lang/syntax.ts";
-import { loadGrammars, type Grammars } from "../lang/treesitter.ts";
+import { GRAMMAR_VERSION, loadGrammars, type Grammars } from "../lang/treesitter.ts";
 import { findingId, type FindingFact } from "../model.ts";
 import { redact } from "../scan/scan.ts";
 import type { SourceView } from "../slice/source.ts";
@@ -11,6 +11,7 @@ import type { Store } from "../store/db.ts";
 import { discoverFiles, type Workspace } from "../workspace/workspace.ts";
 import { whereRegex, type PatternFormula, type PatternRule, type RulesConfig } from "./config.ts";
 import { BUILTIN_PATTERNS } from "./pattern-pack.ts";
+import { CheckCache, type PhaseFindings } from "./cache.ts";
 
 /**
  * Structural pattern rules (semgrep/ast-grep style). A pattern is a snippet in the rule's language with
@@ -508,15 +509,18 @@ const PATTERN_CAVEAT = "structural match on the parse tree: no data flow; type c
 /**
  * Findings of the built-in pattern pack and the patterns of .skim-rules.yaml (rule ids pattern:<id>) over the
  * indexed files. Every rule is compiled first, so a pattern that does not parse fails the run whatever the files.
+ * A file's findings are cached under its content hash, or its Merkle hash when a rule for its language constrains a
+ * type (types come from the files it imports); a cached file is neither read nor parsed.
  */
-export async function patternFindings(ws: Workspace, store: Store, source: SourceView, config: RulesConfig): Promise<FindingFact[]> {
+export async function patternFindings(ws: Workspace, store: Store, source: SourceView, config: RulesConfig): Promise<PhaseFindings> {
   const rules = [...(config.builtinPatterns ? BUILTIN_PATTERNS : []), ...config.patterns];
-  if (rules.length === 0) return [];
+  if (rules.length === 0) return { findings: [], analyzed: [] };
   const files = store.listFiles().filter((f) => rules.some((r) => applies(r.language, f.language)));
   const langs = new Set<SyntaxLanguage>();
   for (const l of [...rules.map((r) => r.language), ...files.map((f) => f.language)]) if (isSyntaxLanguage(l)) langs.add(l);
   const grammars = await loadGrammars(langs);
   const compiled = rules.map((r) => compilePatternRule(r, grammars));
+  const cache = new CheckCache<FindingFact>(store, "pattern", [rules, ts.version, GRAMMAR_VERSION]);
   const syntaxProjects = new Map<string, SyntaxProject>();
   const syntaxProject = (file: string): SyntaxProject | null => {
     const wp = ws.projectOf(file);
@@ -532,10 +536,17 @@ export async function patternFindings(ws: Workspace, store: Store, source: Sourc
   for (const f of files) {
     const own = compiled.filter((c) => applies(c.rule.language, f.language));
     if (own.length === 0) continue;
+    const typed = own.some((c) => c.where.some((w) => w.type !== null));
+    const hash = typed ? f.merkleHash : f.contentHash;
+    const cached = cache.get(f.path, hash);
+    if (cached) {
+      out.push(...cached);
+      continue;
+    }
     const isTs = isTypeScriptFamily(f.language);
     let tree: Tree;
     let typeOf: TypeOf;
-    if (isTs && !own.some((c) => c.where.some((w) => w.type !== null))) {
+    if (isTs && !typed) {
       // without a type constraint the checker is not needed: a standalone parse, garbage after this file, keeps
       // the child arrays getChildren caches per node out of the long-lived program
       const path = ws.absPath(f.path);
@@ -555,9 +566,13 @@ export async function patternFindings(ws: Workspace, store: Store, source: Sourc
       tree = parseSyntax(grammars, lang, await Bun.file(ws.absPath(f.path)).text()).tree;
       typeOf = (nodes) => (nodes.length === 0 ? null : (syntaxProject(f.path)?.typeAt(f.path, nodes[0]!.start, nodes[nodes.length - 1]!.end) ?? null));
     } else continue;
-    for (const c of own) for (const m of matches(c, tree, typeOf)) out.push(finding(c, f.path, isTs, m));
+    const found: FindingFact[] = [];
+    for (const c of own) for (const m of matches(c, tree, typeOf)) found.push(finding(c, f.path, isTs, m));
+    cache.set(f.path, hash, found);
+    out.push(...found);
   }
-  return out;
+  cache.save();
+  return { findings: out, analyzed: cache.analyzed };
 }
 
 function finding(c: CompiledRule, file: string, isTs: boolean, m: PatternMatch): FindingFact {

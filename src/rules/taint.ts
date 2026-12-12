@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import type { Project } from "../extract/program.ts";
 import { languageOf } from "../lang/registry.ts";
-import { loadGrammars } from "../lang/treesitter.ts";
+import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
 import { findingId, type EdgeFact, type FindingFact, type SymbolFact } from "../model.ts";
 import { isStatementLanguage } from "../slice/syntax-lang.ts";
-import type { TaintHit } from "../slice/taint-model.ts";
+import type { CompiledTaint, TaintHit } from "../slice/taint-model.ts";
 import { SyntaxTaintAnalyzer, type CallSites } from "../slice/taint-syntax.ts";
 import { hasBody, TsTaintAnalyzer } from "../slice/taint-ts.ts";
 import type { SourceView } from "../slice/source.ts";
@@ -13,6 +14,7 @@ import type { Store } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import type { RulesConfig } from "./config.ts";
 import { compileTaint } from "./taint-catalog.ts";
+import { CheckCache, type PhaseFindings } from "./cache.ts";
 
 const SCOPE_TAINT_CAVEAT = "tree-sitter flow: variables by lexical scope, calls followed along resolved edges (scope or lsp, confidence >= 0.75); other calls pass their arguments' taint through";
 
@@ -52,47 +54,78 @@ export function symbolAt(symbols: readonly SymbolFact[], line: number): SymbolFa
   }
   return best;
 }
-
 /**
  * Source-to-sink taint findings: TS/JS through the compiler, Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP through
  * tree-sitter scopes, both
  * inter-procedural over resolved project calls. One finding per rule, sink call and source; the evidence holds the source, the
  * assignments it went through, and the call path from the analyzed function to the sink.
+ *
+ * Each file's functions are analyzed apart (a fresh analyzer, so no file's results depend on another's), and the
+ * findings of a file are cached under its Merkle hash: they depend on the callees it imports. A file whose results
+ * are cached loads neither its compiler program nor a grammar.
  */
-export async function taintFindings(ws: Workspace, store: Store, source: SourceView, config: RulesConfig): Promise<FindingFact[]> {
-  if (!config.taintEnabled) return [];
+export async function taintFindings(ws: Workspace, store: Store, source: SourceView, config: RulesConfig): Promise<PhaseFindings> {
+  if (!config.taintEnabled) return { findings: [], analyzed: [] };
   const cfg = compileTaint(config);
-  const hits: TaintHit[] = [];
+  const cache = new CheckCache<FindingFact>(store, "taint", [config.taint, ts.version, GRAMMAR_VERSION]);
+  const perFile: FindingFact[][] = [];
   const files = store.listFiles();
   let sites: CallSites | undefined;
-  for (const wp of ws.projects) {
-    const own = files.filter((f) => ws.projectOf(f.path)?.name === wp.name);
-    const tsFiles = own.filter((f) => f.language === "typescript" || f.language === "javascript").map((f) => f.path);
-    if (tsFiles.length > 0) {
-      const project = source.loaded(tsFiles[0]!);
-      for (const file of tsFiles) {
-        const analyzer = new TsTaintAnalyzer(cfg, project, project.checker(file), hits);
-        for (const fn of roots(project.sourceFile(file))) analyzer.analyze(fn, file, [], []);
-      }
-    }
-    const syntax = own.filter((f) => isStatementLanguage(f.language));
-    if (syntax.length > 0) {
-      const langs = syntax.map((f) => f.language).filter(isStatementLanguage);
-      sites ??= callSites(store);
-      const analyzer = new SyntaxTaintAnalyzer(cfg, await loadGrammars(langs), sites, (file) => readFileSync(ws.absPath(file), "utf8"), hits);
-      try {
-        for (const f of syntax) if (isStatementLanguage(f.language)) analyzer.analyzeFile(f.path, f.language);
-      } finally {
-        analyzer.dispose();
-      }
-    }
-  }
   const symbolsOf = new Map<string, SymbolFact[]>();
   const symbols = (file: string) => {
     let list = symbolsOf.get(file);
     if (!list) symbolsOf.set(file, (list = store.listSymbols(file)));
     return list;
   };
+  for (const wp of ws.projects) {
+    const own = files.filter((f) => ws.projectOf(f.path)?.name === wp.name);
+    let project: Project | undefined;
+    for (const f of own) {
+      if (f.language !== "typescript" && f.language !== "javascript") continue;
+      const cached = cache.get(f.path, f.merkleHash);
+      if (cached) {
+        perFile.push(cached);
+        continue;
+      }
+      project ??= source.loaded(f.path);
+      const hits: TaintHit[] = [];
+      const analyzer = new TsTaintAnalyzer(cfg, project, project.checker(f.path), hits);
+      for (const fn of roots(project.sourceFile(f.path))) analyzer.analyze(fn, f.path, [], []);
+      const found = toFindings(hits, cfg, symbols);
+      cache.set(f.path, f.merkleHash, found);
+      perFile.push(found);
+    }
+    let analyzer: SyntaxTaintAnalyzer | undefined;
+    try {
+      for (const f of own) {
+        if (!isStatementLanguage(f.language)) continue;
+        const cached = cache.get(f.path, f.merkleHash);
+        if (cached) {
+          perFile.push(cached);
+          continue;
+        }
+        if (!analyzer) {
+          const langs = own.map((o) => o.language).filter(isStatementLanguage);
+          sites ??= callSites(store);
+          analyzer = new SyntaxTaintAnalyzer(cfg, await loadGrammars(langs), sites, (file) => readFileSync(ws.absPath(file), "utf8"));
+        }
+        const found = toFindings(analyzer.analyzeFile(f.path, f.language), cfg, symbols);
+        cache.set(f.path, f.merkleHash, found);
+        perFile.push(found);
+      }
+    } finally {
+      analyzer?.dispose();
+    }
+  }
+  cache.save();
+  // a sink reached from several files is reported once, with the first file's trace
+  const byId = new Map<string, FindingFact>();
+  for (const list of perFile) for (const f of list) if (!byId.has(f.id)) byId.set(f.id, f);
+  return { findings: [...byId.values()], analyzed: cache.analyzed };
+}
+
+/** Findings of hits in order; a finding id seen before keeps its first trace. */
+function toFindings(hits: readonly TaintHit[], cfg: CompiledTaint, symbols: (file: string) => SymbolFact[]): FindingFact[] {
   const byId = new Map<string, FindingFact>();
   for (const h of hits) {
     const rule = cfg.rules.get(h.rule)!;
