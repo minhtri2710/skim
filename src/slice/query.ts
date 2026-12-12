@@ -36,6 +36,11 @@ export interface SymbolHit {
 
 const MATCH_RANK = { exact: 0, prefix: 1, substring: 2 } as const;
 
+/** q as a literal inside a GLOB pattern. */
+function globLiteral(q: string): string {
+  return q.replace(/[*?[]/g, (c) => `[${c}]`);
+}
+
 /** Symbols whose name, qualified name or path matches the query (case-insensitive), best matches first. */
 export function searchSymbols(store: Store, query: string, limit: number): SymbolHit[] {
   const q = query.toLowerCase();
@@ -45,9 +50,9 @@ export function searchSymbols(store: Store, query: string, limit: number): Symbo
     if (name.startsWith(q)) return MATCH_RANK.prefix;
     return s.id.toLowerCase().includes(q) ? MATCH_RANK.substring : null;
   };
+  // the index narrows to candidates (a name prefix or an id substring); rank decides, as for any symbol
   return store
-    .listSymbols()
-    .filter((s) => s.kind !== "module")
+    .searchSymbols(`${globLiteral(q)}*`, `*${globLiteral(q)}*`)
     .map((s) => ({ s, r: rank(s) }))
     .filter((x): x is { s: SymbolFact; r: number } => x.r !== null)
     .sort((a, b) => a.r - b.r || (a.s.id < b.s.id ? -1 : a.s.id > b.s.id ? 1 : 0))

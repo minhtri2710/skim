@@ -69,7 +69,8 @@ interface FileFacts {
 interface ProjectPlan {
   workspaceProject: WorkspaceProject;
   project: Project;
-  syntax: SyntaxProject;
+  /** Null when no syntax file needed parsing: a warm refresh loads no grammar. */
+  syntax: SyntaxProject | null;
   resolver: ModuleResolver;
   catalog: Catalog;
   /** Every recorded file (any known language) as sorted logical paths. */
@@ -144,7 +145,9 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
   const syntaxLangs = new Set<SyntaxLanguage>();
   for (const lang of languages.values()) if (isSyntaxLanguage(lang)) syntaxLangs.add(lang);
   const catalog = compileCatalog(ws.config);
-  const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog);
+  // built, with its grammars, only once a syntax file needs import resolution or extraction
+  let syntax: SyntaxProject | null = null;
+  const syntaxProject = async () => (syntax ??= new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog));
   const manifests = new ManifestIndex(ws);
   const resolver = new ModuleResolver(project, manifests, ws.config.exoticRequireStrings);
   const salt = globalSalt(project, all, ws, manifests);
@@ -169,18 +172,21 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
       read.push(file);
     }
     contentHashes.set(file, hash);
-    // the cache holds resolved imports only; same-package files follow from the listing
+    // resolved imports, and for a syntax file also the same-package files, which follow from the listing (in depsKey)
     const lang = languages.get(file)!;
     let deps: readonly string[];
     if (prev !== undefined && hash === prevHash && prev.depsKey === depsKey) deps = prev.deps;
-    else {
-      text ??= readFileSync(project.absPath(file), "utf8");
-      deps = isTypeScriptFamily(lang) ? resolver.importedFiles(file, text) : isSyntaxLanguage(lang) ? syntax.importedFiles(file) : [];
-    }
-    imports.set(file, isSyntaxLanguage(lang) ? mergeSorted(deps, syntax.siblings(file)) : deps);
+    else if (isTypeScriptFamily(lang)) deps = resolver.importedFiles(file, (text ??= readFileSync(project.absPath(file), "utf8")));
+    else if (isSyntaxLanguage(lang)) {
+      const sp = await syntaxProject();
+      deps = mergeSorted(sp.importedFiles(file), sp.siblings(file));
+    } else deps = [];
+    imports.set(file, deps);
     stats.set(file, { path: file, size: st.size, mtimeMs: st.mtimeMs, checkedMs: trusted ? prev.checkedMs : checkedMs, depsKey, deps: [...deps] });
   }
   const merkle = merkleHashes({ contentHashes, imports, salt });
+  const changed = files.filter((f) => stored.merkle.get(f) !== merkle.get(f));
+  if (changed.some((f) => isSyntaxLanguage(languages.get(f)!))) await syntaxProject();
   return {
     workspaceProject: wp,
     project,
@@ -192,7 +198,7 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
     languages,
     merkle,
     contentHashes,
-    changed: files.filter((f) => stored.merkle.get(f) !== merkle.get(f)),
+    changed,
     stats,
     read,
   };
@@ -249,7 +255,7 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
   for (const [i, file] of order.entries()) {
     const lang = p.languages.get(file)!;
     if (isSyntaxLanguage(lang)) {
-      out.set(file, p.syntax.facts(file));
+      out.set(file, p.syntax!.facts(file));
       continue;
     }
     if (!isTypeScriptFamily(lang)) {

@@ -27,7 +27,8 @@ CREATE INDEX files_project ON files(project);
 
 -- Stat cache of the indexed files: machine-local, not facts, so left out of dumps. A file whose size and mtime
 -- match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
--- deps (a JSON array) are its resolved project imports, valid while deps_key (salt and file listing) is unchanged.
+-- deps (a JSON array) are the project files it depends on (resolved imports, and same-package files for the
+-- tree-sitter languages), valid while deps_key (salt and file listing) is unchanged.
 CREATE TABLE file_stats (
   path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
   size INTEGER NOT NULL,
@@ -66,6 +67,14 @@ CREATE TABLE symbols (
 CREATE INDEX symbols_file ON symbols(file);
 CREATE INDEX symbols_name ON symbols(name);
 
+-- Symbol search: the lowercased (String.prototype.toLowerCase) name and id of every symbol, rowid = symbols.rowid,
+-- written with the symbol (Store.upsertSymbol) and deleted with it. Trigrams answer prefix and substring GLOBs
+-- without reading every symbol.
+CREATE VIRTUAL TABLE symbol_search USING fts5(name, id, tokenize = 'trigram case_sensitive 1');
+CREATE TRIGGER symbols_search_delete AFTER DELETE ON symbols BEGIN
+  DELETE FROM symbol_search WHERE rowid = old.rowid;
+END;
+
 -- to_id is deliberately not a foreign key: targets may be ext: ids or symbols of other files.
 CREATE TABLE edges (
   from_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,
@@ -75,8 +84,9 @@ CREATE TABLE edges (
   dependency_types TEXT NOT NULL,${PROVENANCE},
   PRIMARY KEY (from_id, to_id, kind, prov_start_line)
 ) STRICT;
-CREATE INDEX edges_from ON edges(from_id);
-CREATE INDEX edges_to ON edges(to_id);
+CREATE INDEX edges_from ON edges(from_id, kind);
+CREATE INDEX edges_to ON edges(to_id, kind);
+CREATE INDEX edges_kind ON edges(kind);
 CREATE INDEX edges_prov_file ON edges(prov_file);
 
 -- Occurrences of project symbols; from_id is the enclosing symbol, in the occurrence's file.
@@ -169,5 +179,5 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 export const TABLES = ["projects", "files", "symbols", "edges", "refs", "effects", "entry_points", "services", "components", "routes", "findings", "verdicts"] as const;
 export type TableName = (typeof TABLES)[number];
 
-/** Every table of the schema: the fact tables, the stat cache and the check cache. */
-export const SCHEMA_TABLES = [...TABLES, "file_stats", "check_cache"] as const;
+/** Every table of the schema: the fact tables, the stat cache, the check cache and the symbol search index. */
+export const SCHEMA_TABLES = [...TABLES, "file_stats", "check_cache", "symbol_search"] as const;

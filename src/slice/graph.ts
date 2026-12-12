@@ -2,7 +2,7 @@ import type { EdgeFact, EdgeKind, EffectFact, EntryPointFact, SymbolFact } from 
 import type { Store } from "../store/db.ts";
 
 /** Edge kinds along which control flows from one symbol into another. */
-const CALL_KINDS: ReadonlySet<EdgeKind> = new Set(["calls", "instantiates", "references", "handles-route", "consumes-queue"]);
+const CALL_KINDS: readonly EdgeKind[] = ["calls", "instantiates", "references", "handles-route", "consumes-queue"];
 
 /** "dependents": callers plus readers of variables, i.e. everything whose behavior depends on a symbol. */
 export type Direction = "callees" | "callers" | "dependents";
@@ -29,15 +29,23 @@ interface EffectPath {
   path: string[];
 }
 
-function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
+/** Memoized lookup: computes a key's value once. */
+function memo<V>(map: Map<string, V>, key: string, load: () => V): V {
+  let v = map.get(key);
+  if (v === undefined) {
+    v = load();
+    map.set(key, v);
+  }
+  return v;
 }
 
-/** In-memory call graph over the stored facts, with interface dispatch through "overrides" edges. */
+/**
+ * Call graph over the stored facts, with interface dispatch through "overrides" edges. Facts are read from the
+ * store on first use, per symbol, through its indexes, so a query reads only the neighborhood it visits; the store
+ * must not change while the graph is in use.
+ */
 export class CallGraph {
-  private readonly symbols = new Map<string, SymbolFact>();
+  private readonly symbols = new Map<string, SymbolFact | null>();
   private readonly out = new Map<string, EdgeFact[]>();
   private readonly in = new Map<string, EdgeFact[]>();
   private readonly readers = new Map<string, EdgeFact[]>();
@@ -45,80 +53,95 @@ export class CallGraph {
   private readonly overridesOf = new Map<string, string[]>();
   private readonly effects = new Map<string, EffectFact[]>();
   private readonly entries = new Map<string, EntryPointFact[]>();
+  private allEntries: EntryPointFact[] | undefined;
 
-  constructor(store: Store) {
-    for (const s of store.listSymbols()) this.symbols.set(s.id, s);
-    for (const e of store.listEdges()) {
-      if (e.kind === "overrides") {
-        push(this.overriddenBy, e.toId, e.fromId);
-        push(this.overridesOf, e.fromId, e.toId);
-      } else if (e.kind === "reads") {
-        push(this.readers, e.toId, e);
-      } else if (CALL_KINDS.has(e.kind)) {
-        push(this.out, e.fromId, e);
-        push(this.in, e.toId, e);
-      }
-    }
-    for (const e of store.listEffects()) push(this.effects, e.symbolId, e);
-    for (const e of store.listEntryPoints()) push(this.entries, e.symbolId, e);
-  }
+  constructor(private readonly store: Store) {}
 
   symbol(id: string): SymbolFact | undefined {
-    return this.symbols.get(id);
+    return memo(this.symbols, id, () => this.store.getSymbol(id)) ?? undefined;
+  }
+
+  /** Loads the symbols among ids that are not loaded yet, in one query. */
+  private loadSymbols(ids: Iterable<string>): void {
+    const missing = [...new Set(ids)].filter((id) => !this.symbols.has(id));
+    if (missing.length === 0) return;
+    for (const id of missing) this.symbols.set(id, null);
+    for (const s of this.store.symbolsWithIds(missing)) this.symbols.set(s.id, s);
   }
 
   effectsOf(id: string): readonly EffectFact[] {
-    return this.effects.get(id) ?? [];
+    return memo(this.effects, id, () => this.store.effectsOf(id));
   }
 
   /** Every entry point, sorted by symbol id, kind and detail. */
   allEntryPoints(): EntryPointFact[] {
-    return [...this.entries.values()].flat().sort((a, b) => {
+    this.allEntries ??= this.store.listEntryPoints().sort((a, b) => {
       const ka = `${a.symbolId}\u0000${a.kind}\u0000${a.detail}`;
       const kb = `${b.symbolId}\u0000${b.kind}\u0000${b.detail}`;
       return ka < kb ? -1 : ka > kb ? 1 : 0;
     });
+    return [...this.allEntries];
   }
 
   entryPointsOf(id: string): readonly EntryPointFact[] {
-    return this.entries.get(id) ?? [];
+    return memo(this.entries, id, () => this.store.entryPointsOf(id));
   }
 
-  private closure(start: string, step: Map<string, string[]>): string[] {
+  private callsFrom(id: string): EdgeFact[] {
+    return memo(this.out, id, () => this.store.edgesFrom(id, CALL_KINDS));
+  }
+
+  private callsTo(id: string): EdgeFact[] {
+    return memo(this.in, id, () => this.store.edgesTo(id, CALL_KINDS));
+  }
+
+  private readsOf(id: string): EdgeFact[] {
+    return memo(this.readers, id, () => this.store.edgesTo(id, ["reads"]));
+  }
+
+  private implementations(id: string): string[] {
+    return memo(this.overriddenBy, id, () => this.store.edgesTo(id, ["overrides"]).map((e) => e.fromId));
+  }
+
+  private overridden(id: string): string[] {
+    return memo(this.overridesOf, id, () => this.store.edgesFrom(id, ["overrides"]).map((e) => e.toId));
+  }
+
+  private closure(start: string, step: (id: string) => string[]): string[] {
     const seen = new Set<string>();
-    const queue = [...(step.get(start) ?? [])];
+    const queue = [...step(start)];
     while (queue.length > 0) {
       const id = queue.shift()!;
       if (seen.has(id)) continue;
       seen.add(id);
-      queue.push(...(step.get(id) ?? []));
+      queue.push(...step(id));
     }
     return [...seen].sort();
   }
 
   /** Members a symbol implements or overrides, transitively, sorted. */
   basesOf(id: string): string[] {
-    return this.closure(id, this.overridesOf);
+    return this.closure(id, (x) => this.overridden(x));
   }
 
   /** Project symbols one step away, sorted by id; dispatch targets follow overrides edges transitively. */
   neighbors(id: string, direction: Direction): Neighbor[] {
-    const found = new Map<string, Neighbor>();
-    const add = (n: Neighbor) => {
-      if (n.id !== id && this.symbols.has(n.id) && !found.has(n.id)) found.set(n.id, n);
-    };
+    const candidates: Neighbor[] = [];
     if (direction === "callees") {
-      for (const edge of this.out.get(id) ?? []) {
-        add({ id: edge.toId, edge, dispatch: false });
-        for (const impl of this.closure(edge.toId, this.overriddenBy)) add({ id: impl, edge, dispatch: true });
+      for (const edge of this.callsFrom(id)) {
+        candidates.push({ id: edge.toId, edge, dispatch: false });
+        for (const impl of this.closure(edge.toId, (x) => this.implementations(x))) candidates.push({ id: impl, edge, dispatch: true });
       }
     } else {
-      for (const edge of this.in.get(id) ?? []) add({ id: edge.fromId, edge, dispatch: false });
-      if (direction === "dependents") for (const edge of this.readers.get(id) ?? []) add({ id: edge.fromId, edge, dispatch: false });
-      for (const base of this.closure(id, this.overridesOf)) {
-        for (const edge of this.in.get(base) ?? []) add({ id: edge.fromId, edge, dispatch: true });
+      for (const edge of this.callsTo(id)) candidates.push({ id: edge.fromId, edge, dispatch: false });
+      if (direction === "dependents") for (const edge of this.readsOf(id)) candidates.push({ id: edge.fromId, edge, dispatch: false });
+      for (const base of this.basesOf(id)) {
+        for (const edge of this.callsTo(base)) candidates.push({ id: edge.fromId, edge, dispatch: true });
       }
     }
+    this.loadSymbols(candidates.map((n) => n.id));
+    const found = new Map<string, Neighbor>();
+    for (const n of candidates) if (n.id !== id && this.symbols.get(n.id) && !found.has(n.id)) found.set(n.id, n);
     return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 

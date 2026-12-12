@@ -378,16 +378,17 @@ export class Store {
   }
 
   upsertSymbol(s: SymbolFact): void {
-    this.db
-      .query(
+    const row = this.db
+      .query<{ rowid: number }, Record<string, string | number>>(
         `INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators)
          VALUES ($id, $kind, $name, $file, $start_line, $start_col, $end_line, $end_col, $exported, $signature, $body_hash, $decorators)
          ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, file = excluded.file,
            start_line = excluded.start_line, start_col = excluded.start_col, end_line = excluded.end_line,
            end_col = excluded.end_col, exported = excluded.exported, signature = excluded.signature,
-           body_hash = excluded.body_hash, decorators = excluded.decorators`,
+           body_hash = excluded.body_hash, decorators = excluded.decorators
+         RETURNING rowid`,
       )
-      .run({
+      .get({
         id: s.id,
         kind: s.kind,
         name: s.name,
@@ -400,7 +401,25 @@ export class Store {
         signature: s.signature,
         body_hash: s.bodyHash,
         decorators: s.decorators.join(","),
-      });
+      })!;
+    this.db
+      .query("INSERT OR REPLACE INTO symbol_search (rowid, name, id) VALUES ($rowid, $name, $id)")
+      .run({ rowid: row.rowid, name: s.name.toLowerCase(), id: s.id.toLowerCase() });
+  }
+
+  /**
+   * Symbols other than modules whose lowercased name matches the GLOB pattern name or whose lowercased id matches
+   * the pattern id, unordered.
+   */
+  searchSymbols(name: string, id: string): SymbolFact[] {
+    return this.db
+      .query<SymbolRow, { name: string; id: string }>(
+        `SELECT s.* FROM symbols s WHERE s.rowid IN (
+           SELECT rowid FROM symbol_search WHERE name GLOB $name UNION SELECT rowid FROM symbol_search WHERE id GLOB $id
+         ) AND s.kind <> 'module'`,
+      )
+      .all({ name, id })
+      .map(toSymbol);
   }
 
   upsertEdge(e: EdgeFact): void {
@@ -668,6 +687,15 @@ export class Store {
     return r ? toSymbol(r) : null;
   }
 
+  /** The symbols among ids that exist, unordered. */
+  symbolsWithIds(ids: readonly string[]): SymbolFact[] {
+    if (ids.length === 0) return [];
+    return this.db
+      .query<SymbolRow, { ids: string }>("SELECT * FROM symbols WHERE id IN (SELECT value FROM json_each($ids))")
+      .all({ ids: JSON.stringify(ids) })
+      .map(toSymbol);
+  }
+
   listSymbols(file?: string): SymbolFact[] {
     const rows =
       file === undefined
@@ -676,17 +704,23 @@ export class Store {
     return rows.map(toSymbol);
   }
 
-  edgesFrom(fromId: string): EdgeFact[] {
+  /** Edges from a symbol, of the given kinds (every kind when omitted). */
+  edgesFrom(fromId: string, kinds?: readonly EdgeKind[]): EdgeFact[] {
     return this.db
-      .query<EdgeRow, { id: string }>(`SELECT * FROM edges WHERE from_id = $id ${EDGE_ORDER}`)
-      .all({ id: fromId })
+      .query<EdgeRow, { id: string; kinds: string | null }>(
+        `SELECT * FROM edges WHERE from_id = $id AND ($kinds IS NULL OR kind IN (SELECT value FROM json_each($kinds))) ${EDGE_ORDER}`,
+      )
+      .all({ id: fromId, kinds: kinds === undefined ? null : JSON.stringify(kinds) })
       .map(toEdge);
   }
 
-  edgesTo(toId: string): EdgeFact[] {
+  /** Edges to a target, of the given kinds (every kind when omitted). */
+  edgesTo(toId: string, kinds?: readonly EdgeKind[]): EdgeFact[] {
     return this.db
-      .query<EdgeRow, { id: string }>(`SELECT * FROM edges WHERE to_id = $id ${EDGE_ORDER}`)
-      .all({ id: toId })
+      .query<EdgeRow, { id: string; kinds: string | null }>(
+        `SELECT * FROM edges WHERE to_id = $id AND ($kinds IS NULL OR kind IN (SELECT value FROM json_each($kinds))) ${EDGE_ORDER}`,
+      )
+      .all({ id: toId, kinds: kinds === undefined ? null : JSON.stringify(kinds) })
       .map(toEdge);
   }
 
@@ -707,6 +741,13 @@ export class Store {
 
   listEffects(): EffectFact[] {
     return this.db.query<EffectRow, []>(`SELECT * FROM effects ${EFFECT_ORDER}`).all().map(toEffect);
+  }
+
+  entryPointsOf(symbolId: string): EntryPointFact[] {
+    return this.db
+      .query<EntryPointRow, { id: string }>(`SELECT * FROM entry_points WHERE symbol_id = $id ${ENTRY_ORDER}`)
+      .all({ id: symbolId })
+      .map(toEntryPoint);
   }
 
   listEntryPoints(): EntryPointFact[] {

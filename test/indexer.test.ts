@@ -1,8 +1,9 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { isStale, RACY_MS } from "../src/index/indexer.ts";
+import * as treesitter from "../src/lang/treesitter.ts";
 import { stronglyConnectedComponents } from "../src/index/merkle.ts";
 import { open, openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
@@ -181,6 +182,33 @@ describe("stat-first refresh", () => {
     expect(touched.read).toEqual(["src/db.ts"]);
     expect(touched.reextracted).toEqual([]);
     expect((await indexAt(root, store)).read).toEqual([]);
+  });
+
+  test("a warm refresh of tree-sitter files loads no grammar; an edited one loads them and matches a rebuild", async () => {
+    const root = mkdtempSync(join(tmpdir(), "skim-index-poly-"));
+    tmps.push(root);
+    cpSync(join(import.meta.dir, "fixtures", "poly"), root, { recursive: true, filter: (src) => !/\/\.skim(\/|$)/.test(src) });
+    const store = openDatabase(":memory:");
+    const first = await indexAt(root, store);
+    age(root, first.read, 60);
+    await indexAt(root, store);
+    const before = JSON.stringify(store.dump());
+    const loads = spyOn(treesitter, "loadGrammars");
+    try {
+      const warm = await indexAt(root, store);
+      expect(warm.reextracted).toEqual([]);
+      expect(loads).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.dump())).toBe(before);
+      const service = join(root, "py/app/service.py");
+      writeFileSync(service, `${readFileSync(service, "utf8")}\n\ndef added():\n    return 1\n`);
+      const edited = await indexAt(root, store);
+      expect(edited.reextracted).toContain("py/app/service.py");
+      expect(loads).toHaveBeenCalled();
+    } finally {
+      loads.mockRestore();
+    }
+    expect(store.getSymbol("py/app/service.py#added")?.kind).toBe("function");
+    expect(JSON.stringify(store.dump())).toBe(await dumpJson(root));
   });
 
   test("cached imports are re-resolved when the file listing changes", async () => {
