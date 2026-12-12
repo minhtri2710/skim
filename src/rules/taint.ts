@@ -16,10 +16,10 @@ import { compileTaint } from "./taint-catalog.ts";
 
 const SCOPE_TAINT_CAVEAT = "tree-sitter flow: variables by lexical scope, calls followed along resolved edges (scope or lsp, confidence >= 0.75); other calls pass their arguments' taint through";
 
-/** Resolved call edges by provenance file and line. */
+/** Resolved call and constructor edges by provenance file and line. */
 function callSites(store: Store): CallSites {
   const byLine = new Map<string, EdgeFact[]>();
-  for (const e of store.listEdges("calls")) {
+  for (const e of [...store.listEdges("calls"), ...store.listEdges("instantiates")]) {
     const key = `${e.provenance.file}:${e.provenance.startLine}`;
     const list = byLine.get(key);
     if (list) list.push(e);

@@ -278,7 +278,7 @@ const RulesConfigSchema = z
     testFiles: regex.default("(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$"),
     /** Extra entry files for the unused rules, on top of package.json entries, entry points, tests and the default names. */
     entries: z.array(regex).default([]),
-    /** TS/JS exports no other file references (types and re-exports count as uses). */
+    /** TS/JS exports no other file references (types and re-exports count as uses); Go exports no other package uses; public Python functions and classes no other file uses. */
     unusedExport: toggle("warning"),
     /** TS/JS and Python files no entry file reaches through imports. */
     unusedFile: toggle("warning"),

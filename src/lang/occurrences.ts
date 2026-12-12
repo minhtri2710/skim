@@ -44,7 +44,7 @@ const IDS: Record<string, ReadonlySet<string>> = {
 };
 
 /** The object and the member name of a member access, or null for other nodes. */
-function memberOf(lang: SyntaxLanguage, n: Node): { of: Node | null; name: Node; text: string } | null {
+export function memberOf(lang: SyntaxLanguage, n: Node): { of: Node | null; name: Node; text: string } | null {
   let of: Node | null = null;
   let name: Node | null = null;
   switch (`${lang}:${n.type}`) {

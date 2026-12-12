@@ -122,8 +122,95 @@ export function through(t: Taint, step: string): Taint {
   return out;
 }
 
-export function taintKey(t: Taint | undefined): string {
+function taintKey(t: Taint | undefined): string {
   return t ? [...t.entries()].map(([r, tr]) => `${r}@${tr.source.at}`).sort().join(",") : "-";
+}
+
+/** Taint of the properties written apart from their object, by access path ("name", "user.email"). */
+type Fields = ReadonlyMap<string, Taint>;
+
+/**
+ * A value: the taint of the object as a whole, and of the properties written apart from it. Reading a property
+ * takes its own entry, else the nearest written prefix, else the object's taint, so tainting one property leaves
+ * its siblings clean and writing a property replaces what it held.
+ */
+export interface Val {
+  taint: Taint;
+  fields: Fields;
+}
+
+const NO_FIELDS: Fields = new Map();
+export const CLEAN: Val = { taint: new Map(), fields: NO_FIELDS };
+/** Deepest property path kept apart; deeper writes fold into their prefix at this depth. */
+const MAX_PATH = 4;
+
+export function val(taint: Taint): Val {
+  return { taint, fields: NO_FIELDS };
+}
+
+/** Everything a value may hold: the object and all of its properties (what a sink or an external call receives). */
+export function whole(v: Val): Taint {
+  return v.fields.size === 0 ? v.taint : union(v.taint, ...v.fields.values());
+}
+
+/** Own taint of a path: its written entry, else the nearest written prefix, else the object's taint. */
+function own(v: Val, path: string): Taint {
+  for (let p = path; ; ) {
+    const t = v.fields.get(p);
+    if (t) return t;
+    const dot = p.lastIndexOf(".");
+    if (dot < 0) return v.taint;
+    p = p.slice(0, dot);
+  }
+}
+
+/** The value of the property at path. */
+export function at(v: Val, path: string): Val {
+  const prefix = `${path}.`;
+  const fields = new Map<string, Taint>();
+  for (const [k, t] of v.fields) if (k.startsWith(prefix)) fields.set(k.slice(prefix.length), t);
+  return { taint: own(v, path), fields };
+}
+
+function capped(path: string): string {
+  const parts = path.split(".");
+  return parts.length > MAX_PATH ? parts.slice(0, MAX_PATH).join(".") : path;
+}
+
+/** v with the property at path replaced by w. */
+export function put(v: Val, path: string, w: Val): Val {
+  const key = capped(path);
+  const prefix = `${key}.`;
+  const fields = new Map<string, Taint>();
+  for (const [k, t] of v.fields) if (k !== key && !k.startsWith(prefix)) fields.set(k, t);
+  fields.set(key, w.taint);
+  for (const [k, t] of w.fields) {
+    const sub = capped(`${prefix}${k}`);
+    fields.set(sub, sub === `${prefix}${k}` ? t : union(fields.get(sub), t));
+  }
+  return { taint: v.taint, fields };
+}
+
+/** A value that may be any of vs: each path is tainted when it is in any of them. */
+export function joinVals(...vs: readonly (Val | undefined)[]): Val {
+  const live = vs.filter((v): v is Val => v !== undefined);
+  if (live.length === 0) return CLEAN;
+  if (live.length === 1) return live[0]!;
+  const keys = new Set(live.flatMap((v) => [...v.fields.keys()]));
+  const fields = new Map<string, Taint>();
+  for (const k of keys) fields.set(k, union(...live.map((v) => own(v, k))));
+  return { taint: union(...live.map((v) => v.taint)), fields };
+}
+
+/** f applied to the object's taint and to each property's. */
+export function mapVal(v: Val, f: (t: Taint) => Taint): Val {
+  return { taint: f(v.taint), fields: new Map([...v.fields].map(([k, t]) => [k, f(t)])) };
+}
+
+export function valKey(v: Val | undefined): string {
+  if (!v) return "-";
+  if (v.fields.size === 0) return taintKey(v.taint);
+  return `${taintKey(v.taint)}{${[...v.fields].map(([k, t]) => `${k}=${taintKey(t)}`).sort().join(";")}}`;
 }
 
 /** A URL or path argument whose text fixes the origin: "https://host/...", or a local "/path" (not "//host"). */

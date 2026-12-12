@@ -94,12 +94,15 @@ Which tool for which question (CLI command / MCP tool):
       webhooks and queue consumers that write without an upsert, dedupe check or idempotency key;
       package rules (undeclared, dev-in-prod, deprecated, types:missing) are on by default;
       allowed and reachable (transitive) rules apply when configured;
-      unused:file (no entry file reaches it), unused:export (no other file uses it; types and
-      re-exports count) and unused:dependency (nothing imports, runs or configures it); entry files
-      are package.json main/exports/bin/scripts, entry points, tests and entries: in .skim-rules.yaml;
+      unused:file (no entry file reaches it), unused:export (TS/JS: no other file uses it, types and
+      re-exports count; Go: no other package; Python: no other file) and unused:dependency (nothing
+      imports, runs or configures it); entry files are package.json main/exports/bin/scripts, entry
+      points, tests, framework conventions (Next.js app/ and pages/, tool configs, stories,
+      migrations) and entries: in .skim-rules.yaml;
       taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
-      HTML or deserializers, across calls (TS/JS through the compiler, confidence 0.9; Python, Go,
-      Java along scope or lsp call edges of confidence >= 0.75, confidence the weakest edge used);
+      HTML or deserializers, across calls and per object field (TS/JS through the compiler,
+      confidence 0.9; Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP along scope or lsp call edges of
+      confidence >= 0.75, confidence the weakest edge used);
       add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false;
       pattern:builtin/<rule>: hard-coded JWT keys, disabled TLS verification, md5/sha1 password
       hashes, Math.random/random tokens, SQL built from strings, shell=True (builtinPatterns: false

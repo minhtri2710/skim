@@ -1,4 +1,5 @@
 import type { Node, Tree } from "@vscode/tree-sitter-wasm";
+import { memberOf } from "../lang/occurrences.ts";
 import type { Grammars } from "../lang/treesitter.ts";
 import type { EdgeFact, SymbolFact } from "../model.ts";
 import { decided, fold, joinValues, type Prim, type Values } from "./fold-syntax.ts";
@@ -22,12 +23,19 @@ import {
 } from "./syntax-lang.ts";
 import {
   applies,
+  at,
+  CLEAN,
   FIXED_ORIGIN,
   flat,
+  joinVals,
+  mapVal,
   matchesCall,
-  taintKey,
+  put,
   through,
   union,
+  val,
+  valKey,
+  whole,
   without,
   type CallInfo,
   type CompiledTaint,
@@ -35,6 +43,7 @@ import {
   type SinkMatcher,
   type Taint,
   type TaintHit,
+  type Val,
 } from "./taint-model.ts";
 
 const EMPTY: Taint = new Map();
@@ -46,6 +55,28 @@ const MAX_DEPTH = 6;
 /** Parsed trees kept between uses; trees of functions still running are kept regardless (at most MAX_DEPTH + 1 files). */
 export const TREE_CACHE = 32;
 const SELF = /^(self|cls)$/;
+/** The receiver as an access root (variable keys hold @ or ^, so it never collides with one). */
+const THIS = "this";
+/** this and Kotlin's this_expression; PHP's $this and Ruby's @x are names (see access). */
+const THIS_NODES = /^(this|this_expression)$/;
+/** Languages that pass the receiver as the first parameter (self, a Go or Rust receiver) instead of as this. */
+const EXPLICIT_RECEIVER: ReadonlySet<StatementLanguage> = new Set(["python", "go", "rust"]);
+/** Languages that read and write fields by bare name inside methods (implicit this). */
+const IMPLICIT_THIS: ReadonlySet<StatementLanguage> = new Set(["java", "csharp", "kotlin"]);
+/** A constructor that hands its arguments to a base class or another constructor may store them anywhere in the object. */
+const DELEGATES = /\bsuper\b|\bthis\s*\(|:\s*base\s*\(|parent::__construct/;
+
+/** A variable (by binding key) or the receiver, and a property path below it: self.repo.name, @name, this.x. */
+interface Access {
+  root: string;
+  path: string[];
+}
+
+/** What a run of a function yields: its return value, and its receiver where it leaves (a constructor's new object). */
+interface Run {
+  ret: Val;
+  self: Val;
+}
 
 /** Resolved call edges of the project, by call site. */
 export interface CallSites {
@@ -64,7 +95,13 @@ interface Ctx {
   lang: StatementLanguage;
   fnStart: number;
   scopes: Bindings;
-  env: Map<string, Taint>;
+  env: Map<string, Val>;
+  /** The receiver (this, $this, Ruby's self); null where it is the first parameter (EXPLICIT_RECEIVER). */
+  self: Val | null;
+  /** Join of the receiver at each return so far. */
+  selfOut: Val | null;
+  /** Key of the first parameter, for a receiver passed as one. */
+  selfKey: string | null;
   /** Constant values of variables (see fold-syntax.ts). */
   consts: Map<string, Values>;
   /** Known elements of list, array and map variables. */
@@ -72,7 +109,7 @@ interface Ctx {
   /** Access chains variables stand for (see aliased). */
   origins: Map<string, string>;
   frames: Frame[];
-  ret: Taint;
+  ret: Val;
   /** Lowest confidence of the edges followed to reach this function. */
   confidence: number;
 }
@@ -91,7 +128,7 @@ export class SyntaxTaintAnalyzer {
   private readonly pinned = new Map<string, number>();
   /** Trees parsed so far (a file evicted and needed again counts twice). */
   parses = 0;
-  private readonly memo = new Map<string, Taint>();
+  private readonly memo = new Map<string, Run>();
   private readonly active = new Set<string>();
 
   constructor(
@@ -146,7 +183,7 @@ export class SyntaxTaintAnalyzer {
     // outermost functions, and blocks outside any function (Sinatra routes, Ktor modules at top level)
     const visit = (n: Node): void => {
       if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
-        this.run(n, file, lang, [], new Map(), [], SCOPE_TAINT_CONFIDENCE);
+        this.run(n, file, lang, [], new Map(), [], SCOPE_TAINT_CONFIDENCE, CLEAN);
         return;
       }
       for (const c of named(n)) visit(c);
@@ -160,45 +197,77 @@ export class SyntaxTaintAnalyzer {
     }
   }
 
-  /** Runs a project function with the taint of its parameters (by position) and returns the taint of its returns. */
-  private analyze(symbol: SymbolFact, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number): Taint {
+  /** Runs a project function with its parameters' values (by position) and its receiver (ignored where it is the first parameter). */
+  private analyze(symbol: SymbolFact, lang: StatementLanguage, params: readonly Val[], keywords: ReadonlyMap<string, Val>, frames: readonly Frame[], confidence: number, self: Val): Run {
     const fn = definitionNode(lang, this.tree(symbol.file, lang), symbol);
-    if (!VOCAB[lang].functions.has(fn.type) && !VOCAB[lang].lambdas.has(fn.type)) return EMPTY;
-    return this.run(fn, symbol.file, lang, params, keywords, frames, confidence);
+    if (!VOCAB[lang].functions.has(fn.type) && !VOCAB[lang].lambdas.has(fn.type)) return { ret: CLEAN, self };
+    return this.run(fn, symbol.file, lang, params, keywords, frames, confidence, self);
   }
 
-  private run(fn: Node, file: string, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number): Taint {
-    const kw = [...keywords].map(([k, t]) => `${k}=${taintKey(t)}`).sort();
-    const key = `${file}:${fn.startIndex}:${params.map(taintKey).join("|")}:${kw.join("|")}:${confidence}`;
+  private run(fn: Node, file: string, lang: StatementLanguage, params: readonly Val[], keywords: ReadonlyMap<string, Val>, frames: readonly Frame[], confidence: number, self: Val): Run {
+    const receiver = EXPLICIT_RECEIVER.has(lang) ? null : self;
+    const kw = [...keywords].map(([k, v]) => `${k}=${valKey(v)}`).sort();
+    const key = `${file}:${fn.startIndex}:${params.map(valKey).join("|")}:${kw.join("|")}:${receiver === null ? "^" : valKey(receiver)}:${confidence}`;
     const done = this.memo.get(key);
     if (done) return done;
-    if (this.active.has(key) || frames.length >= MAX_DEPTH) return EMPTY;
+    // a recursive or too deep call is not followed: it leaves its receiver as it was
+    if (this.active.has(key) || frames.length >= MAX_DEPTH) return { ret: CLEAN, self: receiver ?? params[0] ?? CLEAN };
     this.active.add(key);
     this.pin(file);
     try {
-      return this.runPinned(fn, file, lang, params, keywords, frames, confidence, key);
+      return this.runPinned(fn, file, lang, params, keywords, frames, confidence, key, receiver);
     } finally {
       this.unpin(file);
       this.active.delete(key);
     }
   }
 
-  private runPinned(fn: Node, file: string, lang: StatementLanguage, params: readonly Taint[], keywords: ReadonlyMap<string, Taint>, frames: readonly Frame[], confidence: number, key: string): Taint {
-    const ctx: Ctx = { file, lang, fnStart: fn.startPosition.row + 1, scopes: new Bindings(lang, fn), env: new Map(), consts: new Map(), shapes: new Map(), origins: new Map(), frames: [...frames], ret: new Map(), confidence };
+  private runPinned(fn: Node, file: string, lang: StatementLanguage, params: readonly Val[], keywords: ReadonlyMap<string, Val>, frames: readonly Frame[], confidence: number, key: string, self: Val | null): Run {
+    const ctx: Ctx = {
+      file,
+      lang,
+      fnStart: fn.startPosition.row + 1,
+      scopes: new Bindings(lang, fn),
+      env: new Map(),
+      self,
+      selfOut: null,
+      selfKey: null,
+      consts: new Map(),
+      shapes: new Map(),
+      origins: new Map(),
+      frames: [...frames],
+      ret: CLEAN,
+      confidence,
+    };
     const sources = this.parameterSources(fn, file, lang);
     parameterNodes(lang, fn).forEach((p, i) => {
-      const t = union(params[i], keywords.get(p.name.text), sources.get(p.name.text), p.value ? this.eval(p.value, ctx) : undefined);
-      if (t.size > 0) ctx.env.set(this.key(p.name, ctx), t);
+      const source = sources.get(p.name.text);
+      const v = joinVals(params[i], keywords.get(p.name.text), source ? val(source) : undefined, p.value ? this.value(p.value, ctx) : undefined);
+      const k = this.key(p.name, ctx);
+      if (i === 0) ctx.selfKey = k;
+      if (whole(v).size > 0) ctx.env.set(k, v);
+      // PHP constructor promotion: __construct(private Repo $repo) sets $this->repo
+      if (p.node.type === "property_promotion_parameter" && ctx.self) ctx.self = put(ctx.self, p.name.text.replace(/^\$/, ""), v);
     });
+    const entry = this.selfNow(ctx);
     const body = bodyOf(lang, fn);
+    let live = true;
     if (body) {
-      const live = this.walk(body, ctx);
+      live = this.walk(body, ctx);
       // an expression body, a Rust tail expression, a Ruby method's last statement: the return value
       const tail = tailValue(lang, fn, body);
-      if (tail && live) ctx.ret = union(ctx.ret, this.eval(tail, ctx));
+      if (tail && live) ctx.ret = joinVals(ctx.ret, this.value(tail, ctx));
     }
-    this.memo.set(key, ctx.ret);
-    return ctx.ret;
+    const out = live ? joinVals(ctx.selfOut ?? undefined, this.selfNow(ctx)) : (ctx.selfOut ?? entry);
+    const run = { ret: ctx.ret, self: out };
+    this.memo.set(key, run);
+    return run;
+  }
+
+  /** The receiver now: this, or the first parameter's value where the receiver is passed as one. */
+  private selfNow(ctx: Ctx): Val {
+    if (ctx.self) return ctx.self;
+    return (ctx.selfKey !== null ? ctx.env.get(ctx.selfKey) : undefined) ?? CLEAN;
   }
 
   private key(id: Node, ctx: Ctx): string {
@@ -242,7 +311,7 @@ export class SyntaxTaintAnalyzer {
     return this.cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.module === undefined && s.member === undefined && s.pattern.test(chain));
   }
 
-  /** The resolved edges of a call: its project target (followed when confident) and the package of an external target. */
+  /** The resolved edges of a call: its project target (a function, or a class it instantiates; followed when confident) and the package of an external target. */
   private resolved(call: Node, member: string, ctx: Ctx): { target: EdgeFact | undefined; module: string } {
     let target: EdgeFact | undefined;
     let module = "?";
@@ -254,9 +323,10 @@ export class SyntaxTaintAnalyzer {
         continue;
       }
       const s = this.sites.symbol(e.toId);
-      if (!s || s.name !== member) continue;
+      // Ruby instantiates with Repo.new
+      if (!s || (s.name !== member && !(s.kind === "class" && member === "new"))) continue;
       module = "";
-      if (e.kind === "calls" && e.provenance.confidence >= FOLLOW_CONFIDENCE && (e.provenance.source === "scope" || e.provenance.source === "lsp")) {
+      if ((e.kind === "calls" || e.kind === "instantiates") && e.provenance.confidence >= FOLLOW_CONFIDENCE && (e.provenance.source === "scope" || e.provenance.source === "lsp")) {
         if (!target || e.provenance.confidence > target.provenance.confidence || (e.provenance.confidence === target.provenance.confidence && e.toId < target.toId)) target = e;
       }
     }
@@ -281,25 +351,144 @@ export class SyntaxTaintAnalyzer {
     return fold(ctx.lang, n, (id) => ctx.consts.get(this.key(id, ctx)) ?? null);
   }
 
+  /** Everything an expression's value may hold. */
   eval(n: Node, ctx: Ctx): Taint {
-    const v = VOCAB[ctx.lang];
-    if (isId(ctx.lang, n)) {
+    return whole(this.value(n, ctx));
+  }
+
+  /**
+   * The variable or receiver an expression names and the property path below it: x, self.repo.name, this.x,
+   * $this->x, @x, and in Java, C# and Kotlin a name bound nowhere in the function (a field through implicit this).
+   * Null for element reads, call results and other expressions.
+   */
+  private access(n: Node | null, ctx: Ctx): Access | null {
+    if (!n) return null;
+    const lang = ctx.lang;
+    if (n.type === "parenthesized_expression") return named(n).length === 1 ? this.access(named(n)[0]!, ctx) : null;
+    if (THIS_NODES.test(n.type)) return { root: THIS, path: [] };
+    if (isId(lang, n)) {
+      if (n.type === "instance_variable") return { root: THIS, path: [n.text.slice(1)] };
+      if (lang === "php" && n.text === "$this") return { root: THIS, path: [] };
       const key = ctx.scopes.key(n);
-      const t = ctx.env.get(key ?? `^${n.text}`);
-      if (t) return t;
-      // a name bound nowhere in the function: a request global (params, $_GET)
-      const src = key === null ? this.matchSource(n.text, ctx.lang) : undefined;
-      return src ? this.source(src.rules, n, ctx.file) : EMPTY;
+      if (key === null && IMPLICIT_THIS.has(lang)) return { root: THIS, path: [n.text] };
+      return { root: key ?? `^${n.text}`, path: [] };
+    }
+    if (!VOCAB[lang].members[n.type] || elementParts(n)) return null;
+    const m = memberOf(lang, n);
+    const base = m?.of ? this.access(m.of, ctx) : null;
+    return base && m ? { root: base.root, path: [...base.path, m.text] } : null;
+  }
+
+  private rootValue(root: string, ctx: Ctx): Val {
+    return root === THIS ? this.selfNow(ctx) : (ctx.env.get(root) ?? CLEAN);
+  }
+
+  /** Writes v at an access, replacing what it held unless merge; a written variable's constants, elements and alias are forgotten. */
+  private write(a: Access, v: Val, merge: boolean, ctx: Ctx): void {
+    const cur = this.rootValue(a.root, ctx);
+    const path = a.path.join(".");
+    const next = a.path.length === 0 ? (merge ? joinVals(cur, v) : v) : put(cur, path, merge ? joinVals(at(cur, path), v) : v);
+    if (a.root === THIS && ctx.self) {
+      ctx.self = next;
+      return;
+    }
+    const key = a.root === THIS ? (ctx.selfKey ?? THIS) : a.root;
+    ctx.env.set(key, next);
+    ctx.consts.delete(key);
+    ctx.shapes.delete(key);
+    ctx.origins.delete(key);
+  }
+
+  /** Adds taint to the object an element or member write goes into: obj for obj[i] = x, this.items for this.items[0] = x. */
+  private taintContainer(n: Node | null, t: Taint, ctx: Ctx): void {
+    for (let cur = n; cur; cur = VOCAB[ctx.lang].members[cur.type]?.(cur) ?? null) {
+      const a = this.access(cur, ctx);
+      if (a) {
+        this.write(a, val(t), true, ctx);
+        return;
+      }
+      if (!VOCAB[ctx.lang].members[cur.type]) {
+        // a builder chain: sql.append(a).append(b)
+        const root = rootName(ctx.lang, cur);
+        const ra = root && root.id !== cur.id ? this.access(root, ctx) : null;
+        if (ra) this.write(ra, val(t), true, ctx);
+        return;
+      }
+    }
+  }
+
+  /** An expression's value with its properties kept apart: names, receivers, property reads, struct literals, calls. */
+  value(n: Node, ctx: Ctx): Val {
+    const v = VOCAB[ctx.lang];
+    if (n.type === "parenthesized_expression" && named(n).length === 1) return this.value(named(n)[0]!, ctx);
+    if (isId(ctx.lang, n) || THIS_NODES.test(n.type)) {
+      // a name bound nowhere in the function and never written: a request global (params, $_GET)
+      const a = this.access(n, ctx);
+      if (isId(ctx.lang, n) && ctx.scopes.key(n) === null && !(a && (ctx.env.has(a.root) || (a.root === THIS && a.path.length === 1 && this.selfNow(ctx).fields.has(a.path[0]!))))) {
+        const src = this.matchSource(n.text, ctx.lang);
+        if (src) return val(this.source(src.rules, n, ctx.file));
+      }
+      return a ? this.readAccess(a, ctx) : CLEAN;
     }
     if (v.calls.has(n.type)) return this.evalCall(n, ctx);
     if (v.members[n.type]) {
       const element = this.element(n, ctx);
-      if (element) return element;
+      if (element) return val(element);
       const src = this.matchSource(syntaxChain(n.text), ctx.lang);
-      if (src) return this.source(src.rules, n, ctx.file);
+      if (src) return val(this.source(src.rules, n, ctx.file));
+      const a = this.access(n, ctx);
+      if (a) return this.readAccess(a, ctx);
       const obj = v.members[n.type]!(n);
-      return obj ? this.eval(obj, ctx) : EMPTY;
+      return obj ? val(this.eval(obj, ctx)) : CLEAN;
     }
+    const literal = this.structLiteral(n, ctx);
+    if (literal) return literal;
+    return val(this.plain(n, ctx));
+  }
+
+  private readAccess(a: Access, ctx: Ctx): Val {
+    const v = this.rootValue(a.root, ctx);
+    return a.path.length === 0 ? v : at(v, a.path.join("."));
+  }
+
+  /** A Rust struct expression or a Go struct literal (&T{...} too): its fields by name; null for other nodes (Go maps, slices and arrays are collections). */
+  private structLiteral(n: Node, ctx: Ctx): Val | null {
+    if (ctx.lang === "rust" && n.type === "struct_expression") {
+      const inits = named(n.childForFieldName("body"));
+      const base = inits.find((c) => c.type === "base_field_initializer");
+      let out: Val = base && named(base)[0] ? this.value(named(base)[0]!, ctx) : CLEAN;
+      for (const c of inits) {
+        const short = c.type === "shorthand_field_initializer" ? named(c)[0] : undefined;
+        if (short) out = put(out, short.text, this.value(short, ctx));
+        else if (c.type === "field_initializer") {
+          const name = c.childForFieldName("field");
+          const value = c.childForFieldName("value");
+          if (name && value) out = put(out, name.text, this.value(value, ctx));
+        }
+      }
+      return out;
+    }
+    if (ctx.lang !== "go") return null;
+    if (n.type === "unary_expression" && n.childForFieldName("operand")?.type === "composite_literal") return this.structLiteral(n.childForFieldName("operand")!, ctx);
+    if (n.type !== "composite_literal" || /^(map_type|slice_type|array_type|implicit_length_array_type)$/.test(n.childForFieldName("type")?.type ?? "")) return null;
+    const inner = (e: Node | undefined) => (e?.type === "literal_element" ? named(e)[0] : e);
+    let out: Val = CLEAN;
+    for (const el of named(n.childForFieldName("body"))) {
+      const [k, value] = el.type === "keyed_element" ? named(el).map(inner) : [undefined, inner(el)];
+      if (!value) continue;
+      if (k && (k.type === "identifier" || k.type === "field_identifier")) out = put(out, k.text, this.value(value, ctx));
+      else {
+        // a positional field: any of them
+        const t = this.eval(value, ctx);
+        out = mapVal(out, (o) => union(o, t));
+      }
+    }
+    return out;
+  }
+
+  /** Taint of the expressions whose value has no fields of its own: operators, strings, collections. */
+  private plain(n: Node, ctx: Ctx): Taint {
+    const v = VOCAB[ctx.lang];
     if (v.lambdas.has(n.type) || v.functions.has(n.type)) return EMPTY;
     if (isNumericCast(n)) return EMPTY;
     const cond = v.conditionals[n.type];
@@ -317,11 +506,16 @@ export class SyntaxTaintAnalyzer {
   /** Rust format!("{name}") reads the variable name. */
   private formatNames(parts: CallParts, ctx: Ctx): Taint {
     const out: Taint[] = [];
-    for (const a of parts.positional) for (const name of formatNames(ctx.lang, a)) out.push(ctx.env.get(ctx.scopes.keyAt(name, a.startIndex, a) ?? `^${name}`) ?? EMPTY);
+    for (const a of parts.positional) for (const name of formatNames(ctx.lang, a)) out.push(whole(ctx.env.get(ctx.scopes.keyAt(name, a.startIndex, a) ?? `^${name}`) ?? CLEAN));
     return union(...out);
   }
 
-  private evalCall(call: Node, ctx: Ctx): Taint {
+  /**
+   * A call's value. A project function runs with its arguments' values, a method also with its receiver (this for a
+   * call without one), which then holds what the method left in it; a constructor call yields the object its
+   * constructor built. Other calls pass through the taint of their arguments and receiver.
+   */
+  private evalCall(call: Node, ctx: Ctx): Val {
     const info = this.callInfo(call, ctx);
     const lang = ctx.lang;
     const sanitizer = this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
@@ -329,28 +523,90 @@ export class SyntaxTaintAnalyzer {
     const callSource = sanitizer
       ? undefined
       : (this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang));
-    if (callSource) return this.source(callSource.rules, call, ctx.file);
+    if (callSource) return val(this.source(callSource.rules, call, ctx.file));
     const parts = callParts(lang, call);
     if (!info.target) {
       const read = this.lookup(parts, ctx);
-      if (read) return read;
+      if (read) return val(read);
     }
-    const args = parts.positional.map((a) => this.eval(a, ctx));
-    const keywords = new Map([...parts.keywords].map(([k, a]) => [k, this.eval(a, ctx)] as const));
-    const receiver = parts.receiver ? this.eval(parts.receiver, ctx) : EMPTY;
-    const all = union(...args, ...keywords.values(), receiver, this.formatNames(parts, ctx));
-    if (sanitizer) return without(all, sanitizer.rules);
+    const args = call.type === "macro_invocation" ? this.macroArgs(call, ctx) : parts.positional.map((a) => this.value(a, ctx));
+    const keywords = new Map([...parts.keywords].map(([k, a]) => [k, this.value(a, ctx)] as const));
+    const receiver = parts.receiver ? this.value(parts.receiver, ctx) : this.selfNow(ctx);
+    const all = union(...args.map(whole), ...[...keywords.values()].map(whole), parts.receiver ? whole(receiver) : EMPTY, this.formatNames(parts, ctx));
+    if (sanitizer) return val(without(all, sanitizer.rules));
     const target = info.target && this.sites.symbol(info.target.toId);
-    if (target) {
-      // self, cls, Rust self and Go receivers take the receiver; the arguments fill the remaining parameters
-      const params = parameterNodes(lang, definitionNode(lang, this.tree(target.file, lang), target));
-      const first = params[0]?.name.text ?? "";
-      const bound = target.kind === "method" && ((lang === "python" && SELF.test(first)) || lang === "go" || (lang === "rust" && first === "self"));
-      const frame = { file: ctx.file, fnStart: ctx.fnStart, at: call.startPosition.row + 1 };
-      const confidence = Math.min(ctx.confidence, info.target!.provenance.confidence);
-      return this.analyze(target, lang, bound ? [receiver, ...args] : args, keywords, [...ctx.frames, frame], confidence);
+    if (!target) return val(all);
+    const frames = [...ctx.frames, { file: ctx.file, fnStart: ctx.fnStart, at: call.startPosition.row + 1 }];
+    const confidence = Math.min(ctx.confidence, info.target!.provenance.confidence);
+    if (target.kind === "class") return this.construct(target, call, lang, args, keywords, frames, confidence, ctx) ?? val(all);
+    if (target.kind !== "method") return this.analyze(target, lang, args, keywords, frames, confidence, CLEAN).ret;
+    // self, cls, Rust self and Go receivers take the receiver; the arguments fill the remaining parameters
+    const params = parameterNodes(lang, definitionNode(lang, this.tree(target.file, lang), target));
+    const first = params[0]?.name.text ?? "";
+    const bound = (lang === "python" && SELF.test(first)) || lang === "go" || (lang === "rust" && first === "self");
+    if (EXPLICIT_RECEIVER.has(lang) && !bound) return this.analyze(target, lang, args, keywords, frames, confidence, CLEAN).ret;
+    const run = this.analyze(target, lang, bound ? [parts.receiver ? receiver : CLEAN, ...args] : args, keywords, frames, confidence, receiver);
+    const a = parts.receiver ? this.access(parts.receiver, ctx) : { root: THIS, path: [] };
+    if (a && valKey(run.self) !== valKey(receiver)) this.write(a, run.self, false, ctx);
+    return run.ret;
+  }
+
+  /** The values a Rust macro's tokens read: a token tree holds p.name as separate tokens, read here as one field path. */
+  private macroArgs(call: Node, ctx: Ctx): Val[] {
+    const tokens = named(call).find((c) => c.type === "token_tree")?.children.filter((c): c is Node => c !== null) ?? [];
+    const out: Val[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i]!;
+      if (!t.isNamed) continue;
+      if (!isId(ctx.lang, t)) {
+        out.push(this.value(t, ctx));
+        continue;
+      }
+      const path: string[] = [];
+      while (tokens[i + 1]?.type === "." && tokens[i + 2]?.type === "identifier") {
+        path.push(tokens[i + 2]!.text);
+        i += 2;
+      }
+      const a = this.access(t, ctx);
+      out.push(a ? this.readAccess({ root: a.root, path: [...a.path, ...path] }, ctx) : this.value(t, ctx));
     }
-    return all;
+    return out;
+  }
+
+  /**
+   * The object a constructor call builds: Python __init__, Java and C# constructors (by arity), PHP __construct with
+   * promoted parameters, Ruby initialize, Kotlin val and var constructor parameters, and C# object initializers. A
+   * constructor that passes its arguments to a base class or another constructor taints the whole object with them.
+   * Undefined when the class has no constructor skim can run for the arguments.
+   */
+  private construct(cls: SymbolFact, call: Node, lang: StatementLanguage, args: readonly Val[], keywords: ReadonlyMap<string, Val>, frames: readonly Frame[], confidence: number, ctx: Ctx): Val | undefined {
+    const node = definitionNode(lang, this.tree(cls.file, lang), cls);
+    let self: Val = CLEAN;
+    let delegates = false;
+    if (lang === "kotlin") {
+      const ps = named(named(node).find((c) => c.type === "primary_constructor")).filter((c) => c.type === "class_parameter");
+      if (ps.length === 0 && (args.length > 0 || keywords.size > 0)) return undefined;
+      ps.forEach((p, i) => {
+        const name = named(p).find((c) => c.type === "simple_identifier")?.text;
+        if (name && named(p).some((c) => c.type === "binding_pattern_kind")) self = put(self, name, keywords.get(name) ?? args[i] ?? CLEAN);
+      });
+      delegates = named(node).some((c) => c.type === "delegation_specifier" && named(c)[0]?.type === "constructor_invocation" && named(named(c)[0]).some((x) => x.type === "value_arguments" && named(x).length > 0));
+    } else {
+      const ctor = constructorOf(lang, node, args.length);
+      if (ctor) {
+        self = (lang === "python" ? this.run(ctor, cls.file, lang, [CLEAN, ...args], keywords, frames, confidence, CLEAN) : this.run(ctor, cls.file, lang, args, keywords, frames, confidence, CLEAN)).self;
+        delegates = DELEGATES.test(bodyOf(lang, ctor)?.text ?? "") || (lang === "csharp" && named(ctor).some((c) => c.type === "constructor_initializer"));
+      } else if (args.length > 0 || keywords.size > 0) return undefined;
+    }
+    if (delegates) self = { taint: union(self.taint, ...args.map(whole), ...[...keywords.values()].map(whole)), fields: self.fields };
+    // C#: new A(x) { Name = y }
+    const init = lang === "csharp" ? named(call).find((c) => c.type === "initializer_expression") : undefined;
+    for (const a of named(init)) {
+      const left = a.type === "assignment_expression" ? a.childForFieldName("left") : null;
+      const right = a.childForFieldName("right");
+      if (left && right && isId(lang, left)) self = put(self, left.text, this.value(right, ctx));
+    }
+    return self;
   }
 
   // ---------------------------------------------------------------- collections
@@ -538,7 +794,7 @@ export class SyntaxTaintAnalyzer {
       return false;
     }
     ctx.shapes.set(key, next);
-    ctx.env.set(key, shapeTaint(next));
+    ctx.env.set(key, val(shapeTaint(next)));
     return true;
   }
 
@@ -627,22 +883,44 @@ export class SyntaxTaintAnalyzer {
       .flatMap((c) => this.targets(c, ctx));
   }
 
-  /** Taint written into left (whole: replaces; otherwise added); the constants, elements and aliases of its variables are forgotten. */
-  private assign(left: Node | null, t: Taint, augmented: boolean, line: number, ctx: Ctx): void {
-    for (const id of this.targets(left, ctx)) {
-      const key = this.key(id, ctx);
-      const step = through(t, `${id.text} = ... (${ctx.file}:${line})`);
-      const whole = left !== null && isId(ctx.lang, left);
-      ctx.env.set(key, whole && !augmented ? step : union(ctx.env.get(key), step));
-      ctx.consts.delete(key);
-      ctx.shapes.delete(key);
-      ctx.origins.delete(key);
+  /**
+   * A value written into left: a variable or a property path takes it (replacing what it held unless augmented), an
+   * element write adds its taint to the container, a Rust struct pattern binds each field, other patterns bind every
+   * name to all of it.
+   */
+  private assign(left: Node | null, v: Val, augmented: boolean, line: number, ctx: Ctx): void {
+    if (!left) return;
+    const lang = ctx.lang;
+    if (lang === "rust" && isId(lang, left) && /^[A-Z]/.test(left.text)) return;
+    const step = mapVal(v, (t) => through(t, `${flat(left.text, 60)} = ... (${ctx.file}:${line})`));
+    const a = this.access(left, ctx);
+    if (a) {
+      this.write(a, step, augmented, ctx);
+      return;
     }
+    if (VOCAB[lang].members[left.type]) {
+      this.taintContainer(left, whole(step), ctx);
+      return;
+    }
+    if (lang === "rust" && left.type === "struct_pattern") {
+      for (const f of named(left).filter((c) => c.type === "field_pattern")) {
+        const name = f.childForFieldName("name");
+        const pattern = f.childForFieldName("pattern");
+        if (!name) continue;
+        if (pattern) this.assign(pattern, at(v, name.text), augmented, line, ctx);
+        else this.write({ root: this.key(name, ctx), path: [] }, mapVal(at(v, name.text), (t) => through(t, `${name.text} = ... (${ctx.file}:${line})`)), augmented, ctx);
+      }
+      return;
+    }
+    // the type of a Rust tuple struct pattern (Some(x)) or of a declaration is no target
+    const type = left.childForFieldName("type");
+    const all = val(whole(v));
+    for (const c of named(left)) if (c.id !== type?.id) this.assign(c, all, augmented, line, ctx);
   }
 
   /** One target of an assignment with its own value. */
   private bind(left: Node, right: Node | null, augmented: boolean, line: number, ctx: Ctx): void {
-    const t = right ? this.eval(right, ctx) : EMPTY;
+    const t = right ? this.value(right, ctx) : CLEAN;
     if (isId(ctx.lang, left) && !augmented) {
       const key = this.key(left, ctx);
       const values = right ? this.fold(right, ctx) : null;
@@ -669,7 +947,7 @@ export class SyntaxTaintAnalyzer {
         else if (typeof at === "number" && at >= 0 && at < shape.items.length) next = { k: "seq", items: shape.items.map((it, i) => (i === at ? item : it)) };
         if (next) {
           ctx.shapes.set(key, next);
-          ctx.env.set(key, shapeTaint(next));
+          ctx.env.set(key, val(shapeTaint(next)));
           return;
         }
       }
@@ -704,7 +982,7 @@ export class SyntaxTaintAnalyzer {
       const ls = LIST.test(left.type) ? named(left) : [left];
       const rs = right && LIST.test(right.type) ? named(right) : right ? [right] : [];
       if (ls.length === rs.length) ls.forEach((l, i) => this.bind(l, rs[i]!, augmented, line, ctx));
-      else this.assign(left, right ? this.eval(right, ctx) : EMPTY, augmented, line, ctx);
+      else this.assign(left, right ? this.value(right, ctx) : CLEAN, augmented, line, ctx);
     }
   }
 
@@ -715,6 +993,7 @@ export class SyntaxTaintAnalyzer {
     if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
       // closures run with the enclosing environment; their returns are not the enclosing function's
       const ret = ctx.ret;
+      const selfOut = ctx.selfOut;
       const body = bodyOf(ctx.lang, n);
       if (body) {
         const saved = snapshot(ctx);
@@ -722,6 +1001,12 @@ export class SyntaxTaintAnalyzer {
         restore(ctx, join([saved, snapshot(ctx)]));
       }
       ctx.ret = ret;
+      ctx.selfOut = selfOut;
+      return true;
+    }
+    // C# object initializer: its assignments name the new object's members (see construct), not this
+    if (n.type === "initializer_expression") {
+      for (const c of named(n)) this.walk(c.type === "assignment_expression" ? (c.childForFieldName("right") ?? c) : c, ctx);
       return true;
     }
     const flow = this.control(n, ctx);
@@ -740,14 +1025,15 @@ export class SyntaxTaintAnalyzer {
     if (exit === "return" || n.type === "yield_statement") {
       for (const c of named(n)) {
         this.walk(c, ctx);
-        ctx.ret = union(ctx.ret, this.eval(c, ctx));
+        ctx.ret = joinVals(ctx.ret, this.value(c, ctx));
       }
+      if (n.type !== "yield_statement") ctx.selfOut = joinVals(ctx.selfOut ?? undefined, this.selfNow(ctx));
       return n.type === "yield_statement";
     }
     if (n.type === "for_in_clause") {
       const iterated = n.childForFieldName("right");
       if (iterated) this.walk(iterated, ctx);
-      this.assign(n.childForFieldName("left"), iterated ? this.eval(iterated, ctx) : EMPTY, false, n.startPosition.row + 1, ctx);
+      this.assign(n.childForFieldName("left"), val(iterated ? this.eval(iterated, ctx) : EMPTY), false, n.startPosition.row + 1, ctx);
       return true;
     }
     const cond = v.conditionals[n.type];
@@ -764,8 +1050,8 @@ export class SyntaxTaintAnalyzer {
     if (v.calls.has(n.type)) {
       const parts = callParts(ctx.lang, n);
       const t = this.evalCall(n, ctx);
-      // a builder or collection method taints its receiver variable
-      if (!this.mutate(parts, ctx) && parts.receiver && v.mutating.test(parts.member)) this.assign(rootName(ctx.lang, parts.receiver), t, true, n.startPosition.row + 1, ctx);
+      // a builder or collection method taints its receiver
+      if (!this.mutate(parts, ctx) && parts.receiver && v.mutating.test(parts.member)) this.taintContainer(parts.receiver, through(whole(t), `${flat(parts.receiver.text, 60)} = ... (${ctx.file}:${n.startPosition.row + 1})`), ctx);
       this.callSinks(n, ctx);
       // a project function may change a collection it is passed
       if (this.callInfo(n, ctx).target) for (const a of parts.positional) if (isId(ctx.lang, a)) ctx.shapes.delete(this.key(a, ctx));
@@ -774,7 +1060,7 @@ export class SyntaxTaintAnalyzer {
     if (ctx.lang === "ruby" && n.type === "binary" && n.childForFieldName("operator")?.text === "<<") {
       const left = n.childForFieldName("left");
       const right = n.childForFieldName("right");
-      if (left && isId(ctx.lang, left)) this.assign(left, right ? this.eval(right, ctx) : EMPTY, true, n.startPosition.row + 1, ctx);
+      if (left && isId(ctx.lang, left)) this.assign(left, val(right ? this.eval(right, ctx) : EMPTY), true, n.startPosition.row + 1, ctx);
     }
     if (exit === "throw") return false;
     return !this.exitsHere(n, ctx);
@@ -950,7 +1236,7 @@ export class SyntaxTaintAnalyzer {
         // Rust: an arm's pattern binds parts of the matched value
         const value = f("value");
         if (value) this.walk(value, ctx);
-        const t = value ? this.eval(value, ctx) : EMPTY;
+        const t = value ? this.value(value, ctx) : CLEAN;
         const cases = named(f("body"))
           .filter((c) => c.type === "match_arm")
           .map((arm): Case => {
@@ -1130,7 +1416,7 @@ export class SyntaxTaintAnalyzer {
     if (l.each) {
       const iterated = l.each.iterated;
       if (iterated) this.walk(iterated, ctx);
-      const t = iterated ? this.eval(iterated, ctx) : EMPTY;
+      const t = val(iterated ? this.eval(iterated, ctx) : EMPTY);
       for (const target of l.each.targets) this.assign(target, t, false, l.line ?? 0, ctx);
     }
     const cond = l.cond;
@@ -1315,9 +1601,10 @@ interface Item {
 /** Known elements of a list, array or map variable. */
 type Shape = { k: "seq"; items: readonly Item[] } | { k: "map"; entries: ReadonlyMap<Prim, Item> };
 
-/** What a function knows at a point: taint, constant values, known elements and aliases of its variables. */
+/** What a function knows at a point: values, constant values, known elements and aliases of its variables, and the receiver. */
 interface State {
-  env: Map<string, Taint>;
+  self: Val | null;
+  env: Map<string, Val>;
   consts: Map<string, Values>;
   shapes: Map<string, Shape>;
   origins: Map<string, string>;
@@ -1330,8 +1617,8 @@ interface Case {
   labels: readonly (Values | null)[];
   /** Control continues into the next case (Java without break, Go fallthrough). */
   falls: boolean;
-  /** A Rust match arm's pattern, bound to the taint of the matched value. */
-  bind?: { pattern: Node; taint: Taint };
+  /** A Rust match arm's pattern, bound to the matched value. */
+  bind?: { pattern: Node; taint: Val };
 }
 
 /** Java collections whose elements skim tracks when created empty. */
@@ -1476,15 +1763,16 @@ function endsIn(lang: StatementLanguage, stmts: readonly Node[], types: Readonly
 }
 
 function snapshot(ctx: Ctx): State {
-  return { env: ctx.env, consts: ctx.consts, shapes: ctx.shapes, origins: ctx.origins };
+  return { self: ctx.self, env: ctx.env, consts: ctx.consts, shapes: ctx.shapes, origins: ctx.origins };
 }
 
 function copy(s: State): State {
-  return { env: new Map(s.env), consts: new Map(s.consts), shapes: new Map(s.shapes), origins: new Map(s.origins) };
+  return { self: s.self, env: new Map(s.env), consts: new Map(s.consts), shapes: new Map(s.shapes), origins: new Map(s.origins) };
 }
 
 function restore(ctx: Ctx, s: State): void {
   const c = copy(s);
+  ctx.self = c.self;
   ctx.env = c.env;
   ctx.consts = c.consts;
   ctx.shapes = c.shapes;
@@ -1514,8 +1802,8 @@ function joinShape(a: Shape | undefined, b: Shape | undefined): Shape | undefine
 function join(states: readonly State[]): State {
   if (states.length === 1) return states[0]!;
   const [first, ...rest] = states as [State, ...State[]];
-  const env = new Map<string, Taint>();
-  for (const s of states) for (const [k, t] of s.env) env.set(k, union(env.get(k), t));
+  const env = new Map<string, Val>();
+  for (const s of states) for (const [k, v] of s.env) env.set(k, joinVals(env.get(k), v));
   const consts = new Map<string, Values>();
   for (const [k, v] of first.consts) {
     let acc: Values | null = v;
@@ -1530,7 +1818,33 @@ function join(states: readonly State[]): State {
   }
   const origins = new Map<string, string>();
   for (const [k, v] of first.origins) if (rest.every((s) => s.origins.get(k) === v)) origins.set(k, v);
-  return { env, consts, shapes, origins };
+  return { self: first.self === null ? null : joinVals(...states.map((s) => s.self ?? undefined)), env, consts, shapes, origins };
+}
+
+/** The constructor a class runs for a number of arguments: Java and C# by arity, Python __init__, PHP __construct, Ruby initialize. */
+function constructorOf(lang: StatementLanguage, cls: Node, arity: number): Node | null {
+  const members = named(cls.childForFieldName("body")).map((m) => (m.type === "decorated_definition" ? (m.childForFieldName("definition") ?? m) : m));
+  const name = (m: Node) => m.childForFieldName("name")?.text;
+  let ctors: Node[];
+  switch (lang) {
+    case "java":
+    case "csharp":
+      ctors = members.filter((m) => m.type === "constructor_declaration");
+      break;
+    case "python":
+      ctors = members.filter((m) => m.type === "function_definition" && name(m) === "__init__");
+      break;
+    case "php":
+      ctors = members.filter((m) => m.type === "method_declaration" && name(m) === "__construct");
+      break;
+    case "ruby":
+      ctors = members.filter((m) => m.type === "method" && name(m) === "initialize");
+      break;
+    default:
+      return null;
+  }
+  if (ctors.length <= 1) return ctors[0] ?? null;
+  return ctors.find((c) => parameterNodes(lang, c).length === arity) ?? null;
 }
 
 /** Leading static text of a string argument (quotes and f/r prefixes removed), "" when it starts dynamically. */

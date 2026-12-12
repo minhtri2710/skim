@@ -419,3 +419,198 @@ describe("syntax taint: paths, constants, collections and argument vectors", () 
     expect(got).toEqual(expected);
   });
 });
+
+describe("taint per field and property", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-taint-fields-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  // each sink line is marked FLAG (the tainted field reaches it) or SAFE (a sibling field, or a clean constructor argument)
+  const files: Record<string, string> = {
+    "package.json": '{"name":"f","private":true,"dependencies":{"express":"4","pg":"8"}}',
+    "src/app.ts": [
+      'import express from "express";',
+      'import { Pool } from "pg";',
+      "const pool = new Pool();",
+      "const app = express();",
+      "class Repo {",
+      "  constructor(private name: string, private limit: string) {}",
+      '  find() { return pool.query("SELECT * FROM u WHERE n = " + this.name); } // FLAG',
+      '  page() { return pool.query("SELECT * FROM u LIMIT " + this.limit); } // SAFE',
+      "}",
+      'app.get("/a", (req, res) => {',
+      '  const q = { name: req.query.name as string, sort: "asc" };',
+      '  pool.query("SELECT * FROM u ORDER BY " + q.sort); // SAFE',
+      '  pool.query("SELECT * FROM u WHERE n = " + q.name); // FLAG',
+      "  const { name, sort } = q;",
+      '  pool.query("SELECT * FROM u ORDER BY " + sort); // SAFE',
+      '  pool.query("SELECT * FROM u WHERE n = " + name); // FLAG',
+      '  const o = { ...q, sort: "desc" };',
+      '  pool.query("SELECT * FROM u ORDER BY " + o.sort); // SAFE',
+      '  pool.query("SELECT * FROM u WHERE n = " + o.name); // FLAG',
+      '  const r = new Repo(req.query.name as string, "10");',
+      "  r.find();",
+      "  r.page();",
+      '  res.send("ok");',
+      "});",
+    ].join("\n"),
+    "py/app.py": [
+      "from flask import Flask, request",
+      "import sqlite3",
+      "app = Flask(__name__)",
+      'cur = sqlite3.connect("a").cursor()',
+      "class Repo:",
+      "    def __init__(self, name, limit):",
+      "        self.name = name",
+      "        self.limit = limit",
+      "    def find(self):",
+      '        cur.execute("SELECT * FROM u WHERE n = " + self.name)  # FLAG',
+      "    def page(self):",
+      '        cur.execute("SELECT * FROM u LIMIT " + self.limit)  # SAFE',
+      "class Holder:",
+      "    pass",
+      '@app.route("/a")',
+      "def a():",
+      '    r = Repo(request.args.get("name"), "10")',
+      "    r.find()",
+      "    r.page()",
+      "    h = Holder()",
+      '    h.name = request.args.get("name")',
+      '    h.sort = "asc"',
+      '    cur.execute("SELECT * FROM u ORDER BY " + h.sort)  # SAFE',
+      '    cur.execute("SELECT * FROM u WHERE n = " + h.name)  # FLAG',
+      '    return "ok"',
+    ].join("\n"),
+    "java/src/main/java/a/Repo.java": [
+      "package a;",
+      "import org.springframework.jdbc.core.JdbcTemplate;",
+      "class Repo {",
+      "  private final JdbcTemplate jdbc;",
+      "  private final String name;",
+      "  private final String limit;",
+      "  Repo(JdbcTemplate jdbc, String name, String limit) { this.jdbc = jdbc; this.name = name; this.limit = limit; }",
+      '  void find() { jdbc.update("DELETE FROM u WHERE n = " + name); } // FLAG',
+      '  void page() { jdbc.update("DELETE FROM u LIMIT " + this.limit); } // SAFE',
+      "}",
+    ].join("\n"),
+    "java/src/main/java/a/Ctl.java": [
+      "package a;",
+      "import org.springframework.jdbc.core.JdbcTemplate;",
+      "import org.springframework.web.bind.annotation.RequestParam;",
+      "class Ctl {",
+      "  JdbcTemplate jdbc;",
+      "  void h(@RequestParam String name) {",
+      '    Repo r = new Repo(jdbc, name, "10");',
+      "    r.find();",
+      "    r.page();",
+      "  }",
+      "}",
+    ].join("\n"),
+    "go/go.mod": "module shop\n\ngo 1.21\n",
+    "go/h.go": [
+      "package shop",
+      'import ("database/sql"; "net/http")',
+      "type Q struct { Name string; Sort string }",
+      "type Repo struct { db *sql.DB; name string }",
+      "func (r *Repo) SetName(n string) { r.name = n }",
+      'func (r *Repo) Find() { r.db.Exec("SELECT * FROM u WHERE n = " + r.name) } // FLAG',
+      "func H(w http.ResponseWriter, r *http.Request, db *sql.DB) {",
+      '\tq := Q{Name: r.URL.Query().Get("name"), Sort: "asc"}',
+      '\tdb.Exec("SELECT * FROM u ORDER BY " + q.Sort) // SAFE',
+      '\tdb.Exec("SELECT * FROM u WHERE n = " + q.Name) // FLAG',
+      "\trp := &Repo{db: db}",
+      "\trp.Find()",
+      '\trp.SetName(r.URL.Query().Get("name"))',
+      "\trp.Find()",
+      "}",
+    ].join("\n"),
+    "rs/Cargo.toml": '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2021"\n',
+    "rs/src/main.rs": [
+      "use axum::extract::Query;",
+      "struct P { name: String, sort: String }",
+      "fn users(Query(params): Query<Params>) {",
+      '    let p = P { name: params.name, sort: String::from("asc") };',
+      '    sqlx::query(&format!("SELECT * FROM u ORDER BY {}", p.sort)); // SAFE',
+      '    sqlx::query(&format!("SELECT * FROM u WHERE n = {}", p.name)); // FLAG',
+      "    let P { name, sort } = p;",
+      '    sqlx::query(&format!("SELECT * FROM u ORDER BY {}", sort)); // SAFE',
+      '    sqlx::query(&format!("SELECT * FROM u WHERE n = {}", name)); // FLAG',
+      "}",
+    ].join("\n"),
+    "kt/src/main/kotlin/shop/Repo.kt": [
+      "package shop",
+      "import java.sql.Connection",
+      "class Repo(private val conn: Connection, private val name: String, private val limit: String) {",
+      '    fun find() { conn.createStatement().executeQuery("SELECT * FROM u WHERE n = $name") } // FLAG',
+      '    fun page() { conn.createStatement().executeQuery("SELECT * FROM u LIMIT " + this.limit) } // SAFE',
+      "}",
+    ].join("\n"),
+    "kt/src/main/kotlin/shop/Ctl.kt": [
+      "package shop",
+      "import java.sql.Connection",
+      "import org.springframework.web.bind.annotation.RequestParam",
+      "class Ctl(private val conn: Connection) {",
+      '    fun h(@RequestParam name: String) { val r = Repo(conn, name, "10"); r.find(); r.page() }',
+      "}",
+    ].join("\n"),
+    "rb/app/models/repo.rb": [
+      "class Repo",
+      "  def initialize(name, limit)",
+      "    @name = name",
+      "    @limit = limit",
+      "  end",
+      "  def find",
+      '    User.find_by_sql("SELECT * FROM u WHERE n = #{@name}") # FLAG',
+      "  end",
+      "  def page",
+      '    User.find_by_sql("SELECT * FROM u LIMIT #{@limit}") # SAFE',
+      "  end",
+      "end",
+    ].join("\n"),
+    "rb/app/controllers/c_controller.rb": ['require_relative "../models/repo"', "class CController", "  def show", '    r = Repo.new(params[:name], "10")', "    r.find", "    r.page", "  end", "end"].join("\n"),
+    "php/src/Repo.php": [
+      "<?php",
+      "namespace App;",
+      "class Repo {",
+      "    public function __construct(private $name, private $limit) {}",
+      '    public function find() { return mysqli_query($this->db, "SELECT * FROM u WHERE n = " . $this->name); } // FLAG',
+      '    public function page() { return mysqli_query($this->db, "SELECT * FROM u LIMIT " . $this->limit); } // SAFE',
+      "}",
+    ].join("\n"),
+    "php/src/C.php": ["<?php", "namespace App;", "require_once __DIR__ . '/Repo.php';", "class C {", '    public function show() { $r = new Repo($_GET["name"], "10"); $r->find(); $r->page(); }', "}"].join("\n"),
+    "cs/Shop/Repo.cs": [
+      "using Microsoft.Data.SqlClient;",
+      "namespace Shop;",
+      "public class Repo {",
+      "    public string Name { get; set; }",
+      "    public string Limit { get; set; }",
+      '    public void Find() { var c = new SqlCommand("SELECT * FROM u WHERE n = " + Name); } // FLAG',
+      '    public void Page() { var c = new SqlCommand("SELECT * FROM u LIMIT " + this.Limit); } // SAFE',
+      "}",
+    ].join("\n"),
+    "cs/Shop/C.cs": [
+      "using Microsoft.AspNetCore.Mvc;",
+      "namespace Shop;",
+      "public class C {",
+      '    public void Show([FromQuery] string name) { var r = new Repo { Name = name, Limit = "10" }; r.Find(); r.Page(); }',
+      "}",
+    ].join("\n"),
+  };
+
+  test("a tainted field reaches its sinks; sibling fields and clean constructor arguments stay clean", async () => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    const store = openDatabase(":memory:");
+    await indexAt(dir, store);
+    const got = (await runChecks(loadWorkspace(dir), store))
+      .filter((f) => f.ruleId.startsWith("taint:"))
+      .map((f) => `${f.location.file}:${f.location.startLine}`)
+      .sort();
+    const marked = (marker: RegExp) =>
+      Object.entries(files)
+        .flatMap(([file, text]) => text.split("\n").flatMap((l, i) => (marker.test(l) ? [`${file}:${i + 1}`] : [])))
+        .sort();
+    expect(got).toEqual(marked(/(\/\/|#) FLAG$/));
+    expect(marked(/(\/\/|#) SAFE$/).filter((s) => got.includes(s))).toEqual([]);
+  });
+});

@@ -14,22 +14,34 @@ import { importEdges } from "./imports.ts";
 /**
  * knip-style dead code rules. unused:file: a TS/JS or Python file that no entry file reaches through imports.
  * unused:export: a top-level TS/JS export that no other file references (calls, reads, types, imports and
- * re-exports all count, from the checker's reference facts). unused:dependency: a package.json dependency that no
- * file imports (code, CSS @import, the tsconfig JSX runtime), no script runs, and no config file names. Entry files:
- * package.json main/module/exports/bin and the files its scripts run, pyproject scripts, Python scripts with a
- * __main__ guard, files with entry points (routes, consumers, ...), test files, conventional names (index, main,
- * cli, server, app, *.config.*, __main__, __init__, manage, wsgi, asgi, alembic and Django migrations) and the
- * entries regexes of .skim-rules.yaml.
+ * re-exports all count, from the checker's reference facts); an exported Go function or type nothing outside its
+ * package uses; a public top-level Python function or class nothing outside its file uses (see syntaxExports).
+ * unused:dependency: a package.json dependency that no file imports (code, CSS @import, the tsconfig JSX runtime),
+ * no script runs, and no config file names. Entry files: package.json main/module/exports/bin and the files its
+ * scripts run, pyproject scripts, Python scripts with a __main__ guard, files with entry points (routes, consumers,
+ * ...), test files, conventional names (DEFAULT_ENTRIES: index, main, cli, server, app, tool configs, framework
+ * pages, layouts and routes, Storybook stories, migrations and seeds) and the entries regexes of .skim-rules.yaml.
  */
 
 const DEFAULT_ENTRIES = new RegExp(
   [
     "(^|/)(index|main|cli|server|app)\\.[cm]?[jt]sx?$",
     "\\.d\\.[cm]?ts$",
-    "(^|/)[^/]+\\.config\\.[cm]?[jt]s$",
+    // tool configs: vite, vitest, jest, playwright, tailwind, postcss, eslint, babel, next, nuxt; their setup files and rc scripts
+    "(^|/)[^/]+\\.(config|setup)\\.[cm]?[jt]s$",
+    "(^|/)\\.(eslintrc|babelrc|prettierrc|stylelintrc|lintstagedrc|mocharc)\\.[cm]?js$",
+    // Next.js app router files, pages router pages, middleware and instrumentation
+    "(^|/)app/(.+/)?(page|layout|template|route|loading|error|global-error|not-found|default|head|icon|apple-icon|opengraph-image|twitter-image|sitemap|robots|manifest)\\.[cm]?[jt]sx?$",
+    "(^|/)pages/.+\\.[cm]?[jt]sx?$",
+    "(^|/)(src/)?(middleware|instrumentation)\\.[cm]?[jt]s$",
+    // Storybook stories and its config directory
+    "\\.stories\\.[cm]?[jt]sx?$",
+    "(^|/)\\.storybook/[^/]+\\.[cm]?[jt]sx?$",
+    // migrations and seeds: Prisma, Sequelize, Knex, TypeORM, Django, Alembic
+    "(^|/)prisma/seed\\.[cm]?[jt]s$",
+    "(^|/)(migrations|seeders|seeds)/.+\\.([cm]?[jt]s|py)$",
     "(^|/)(__main__|__init__|main|app|cli|server|manage|wsgi|asgi|setup|conftest)\\.py$",
     "(^|/)alembic/(env|versions/[^/]+)\\.py$",
-    "(^|/)migrations/[^/]+\\.py$",
   ].join("|"),
 );
 const DECLARATION = /\.d\.[cm]?ts$/;
@@ -42,6 +54,15 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
 /** Config-file shorthands: "react" in an ESLint config names eslint-plugin-react. */
 const SHORTHAND = /^(?:eslint-plugin-|eslint-config-|prettier-plugin-|babel-preset-|babel-plugin-|@babel\/preset-|@babel\/plugin-)(.+)$/;
 const UNUSED_CAVEAT = "static imports and references only: files loaded by computed paths, reflection or framework conventions skim does not know are not seen";
+/** Go names the toolchain calls by convention. */
+const GO_RESERVED = /^(main|init)$|^(Test|Benchmark|Example|Fuzz)([A-Z_]|$)/;
+const GO_GENERATED = /^\/\/ Code generated .* DO NOT EDIT\.$/m;
+const GO_PACKAGE = /^package\s+(\w+)/m;
+/** Files outside Python code that may name a Python function: configs, process and container files. */
+const PY_CONFIG = /\.(toml|cfg|ini|ya?ml)$|(^|\/)(Procfile|Dockerfile)$/;
+const PY_ALL = /^__all__\s*(?::[^=]+)?=\s*[[(]([^\])]*)[\])]/m;
+const SYNTAX_EXPORT_KINDS = new Set<SymbolFact["kind"]>(["function", "class"]);
+const SYNTAX_EXPORT_CAVEAT = "references the scope resolver binds, and no mention of the name in another package's (Go) or file's (Python) code: uses by reflection or computed names are not seen";
 
 type Json = Record<string, unknown>;
 
@@ -275,6 +296,100 @@ function memberFindings(ctx: MemberContext): FindingFact[] {
   return out;
 }
 
+/** Words of a text, as a set. */
+function wordsOf(text: string): Set<string> {
+  return new Set(text.match(WORD) ?? []);
+}
+
+function dirOf(file: string): string {
+  const slash = file.lastIndexOf("/");
+  return slash < 0 ? "" : file.slice(0, slash);
+}
+
+/**
+ * unused:export for Go and Python. Go: an exported (capitalized) top-level function or type that no file of another
+ * package references and whose name no Go file of another package mentions; skipped are package main, tests,
+ * generated files, main/init/Test*, Benchmark*, Example*, Fuzz*, and every package of a module without a main package
+ * (a library whose exports are its API) except its internal/ packages. Python: a public top-level function or class
+ * (no leading underscore, no decorator, not in __all__) that no other file references and whose name no other Python
+ * file or config file mentions; entry files and files no entry reaches are skipped.
+ */
+function syntaxExports(ws: Workspace, store: Store, severity: FindingFact["severity"], skip: ReadonlySet<string>, all: readonly string[]): FindingFact[] {
+  const languages = new Map(store.listFiles().map((f) => [f.path, f.language]));
+  const text = new Map<string, string>();
+  const read = (f: string) => {
+    let t = text.get(f);
+    if (t === undefined) text.set(f, (t = readText(ws, f) ?? ""));
+    return t;
+  };
+  const goFiles = [...languages].filter(([, l]) => l === "go").map(([f]) => f);
+  const pyFiles = [...languages].filter(([, l]) => l === "python").map(([f]) => f);
+  if (goFiles.length === 0 && pyFiles.length === 0) return [];
+
+  // Go: the scope of a use is the package (its directory); a module without a main package is a library
+  const goPackage = (f: string) => GO_PACKAGE.exec(read(f))?.[1];
+  const modules = all.filter((f) => f === "go.mod" || f.endsWith("/go.mod")).map((f) => dirOf(f));
+  const moduleOf = (f: string) => modules.filter((m) => m === "" || f.startsWith(`${m}/`)).sort((a, b) => b.length - a.length)[0];
+  const applications = new Set(goFiles.filter((f) => !f.endsWith("_test.go") && goPackage(f) === "main").map(moduleOf));
+  const goChecked = (f: string) => {
+    if (f.endsWith("_test.go") || goPackage(f) === "main" || GO_GENERATED.test(read(f))) return false;
+    return applications.has(moduleOf(f)) || /(^|\/)internal\//.test(f);
+  };
+  const scopeOf = (f: string) => (languages.get(f) === "go" ? dirOf(f) : f);
+
+  const symbols = store.listSymbols();
+  const candidates = symbols.filter((s) => {
+    if (!s.exported || !SYNTAX_EXPORT_KINDS.has(s.kind) || s.id.slice(s.file.length + 1).includes(".") || skip.has(s.file)) return false;
+    const lang = languages.get(s.file);
+    if (lang === "go") return !GO_RESERVED.test(s.name) && goChecked(s.file);
+    if (lang !== "python" || s.decorators.length > 0) return false;
+    const listed = PY_ALL.exec(read(s.file))?.[1];
+    return !(listed && new RegExp(`["']${s.name}["']`).test(listed));
+  });
+  if (candidates.length === 0) return [];
+  const byId = new Map(candidates.map((s) => [s.id, s]));
+  const used = new Set<string>();
+  const use = (toId: string, file: string) => {
+    const s = byId.get(toId);
+    if (s && scopeOf(file) !== scopeOf(s.file)) used.add(toId);
+  };
+  for (const r of store.listRefs()) use(r.toId, r.provenance.file);
+  for (const e of store.listEdges()) if (e.kind !== "imports") use(e.toId, e.provenance.file);
+  for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
+
+  // a use the resolver cannot bind leaves no fact: a mention of the name where a use would be counts as one
+  const names = new Set(candidates.filter((s) => !used.has(s.id)).map((s) => s.name));
+  const mentionedIn = new Map<string, string[]>();
+  if (names.size > 0) {
+    for (const f of [...goFiles, ...pyFiles, ...all.filter((x) => PY_CONFIG.test(x))]) {
+      for (const w of wordsOf(read(f))) if (names.has(w)) mentionedIn.set(w, [...(mentionedIn.get(w) ?? []), f]);
+    }
+  }
+  const mentionedElsewhere = (s: SymbolFact) => {
+    const go = languages.get(s.file) === "go";
+    return (mentionedIn.get(s.name) ?? []).some((f) => (go ? languages.get(f) === "go" : languages.get(f) !== "go") && scopeOf(f) !== scopeOf(s.file));
+  };
+
+  const out: FindingFact[] = [];
+  for (const s of candidates) {
+    if (used.has(s.id) || mentionedElsewhere(s)) continue;
+    const go = languages.get(s.file) === "go";
+    const loc = { file: s.file, startLine: s.range.startLine, endLine: s.range.startLine };
+    const what = s.kind === "class" ? "type" : "function";
+    out.push({
+      id: findingId("unused:export", loc, [s.id]),
+      ruleId: "unused:export",
+      severity,
+      message: go
+        ? `${what} ${s.name} is exported from package ${dirOf(s.file) || "."} but no other package uses it: unexport it, or remove it if nothing uses it`
+        : `${what} ${s.name} is public in ${s.file} but no other file uses it: make it private (_${s.name}), or remove it if nothing uses it`,
+      location: loc,
+      evidence: { symbol: displayTarget(s.id), kind: s.kind, provenance: { source: "scope", confidence: 0.75, detail: SYNTAX_EXPORT_CAVEAT } },
+    });
+  }
+  return out;
+}
+
 /** For the tree-sitter languages: whether a candidate's name occurs in a file of its language (Java and Kotlin together) outside its own lines. */
 function mentionIndex(ctx: MemberContext, guarded: readonly Candidate[]): (c: Candidate) => boolean {
   const family = (l: Language | undefined) => (l !== undefined && JVM.has(l) ? "jvm" : l);
@@ -356,6 +471,7 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
     for (const e of store.listEdges()) if (e.kind !== "imports" && e.provenance.file !== fileOf.get(e.toId)) used.add(e.toId);
     for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
     const skip = new Set([...entries, ...unreachable]);
+    out.push(...syntaxExports(ws, store, unusedExport.severity, skip, all));
     for (const s of store.listSymbols()) {
       if (!s.exported || !EXPORT_KINDS.has(s.kind) || s.id.slice(s.file.length + 1).includes(".")) continue;
       if (!isTypeScriptFamily(files.find((f) => f.path === s.file)?.language ?? null) || skip.has(s.file) || DECLARATION.test(s.file) || used.has(s.id)) continue;

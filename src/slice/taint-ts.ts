@@ -4,18 +4,26 @@ import type { Project } from "../extract/program.ts";
 import type { Language } from "../lang/registry.ts";
 import {
   applies,
+  at,
+  CLEAN,
   FIXED_ORIGIN,
   flat,
+  joinVals,
+  mapVal,
   matchesCall,
+  put,
   through,
-  taintKey,
   union,
+  val,
+  valKey,
+  whole,
   without,
   type CallInfo,
   type CompiledTaint,
   type Frame,
   type Taint,
   type TaintHit,
+  type Val,
 } from "./taint-model.ts";
 
 type Fn = ts.SignatureDeclaration & { body?: ts.Node | undefined };
@@ -29,9 +37,23 @@ interface Ctx {
   fn: Fn;
   file: string;
   fnStart: number;
-  env: Map<ts.Symbol, Taint>;
+  env: Map<ts.Symbol, Val>;
+  /** The receiver: what its properties hold, written through this.x. */
+  self: Val;
   frames: Frame[];
-  ret: Taint;
+  ret: Val;
+}
+
+/** What a run of a function yields: its return value, and its receiver afterwards (a constructor's new object). */
+interface Run {
+  ret: Val;
+  self: Val;
+}
+
+/** A property path from a variable or this: o.a.b, this.x, o["k"]; null for computed keys and call results. */
+interface Access {
+  root: ts.Identifier | "this";
+  path: string[];
 }
 
 export function hasBody(n: ts.Node): n is Fn & { body: ts.Node } {
@@ -61,6 +83,16 @@ function chainOf(e: ts.Expression): string | undefined {
   // a method call keeps its chain (c.req.query("x")); the result of calling a plain function (request(port)) is a new value
   if (ts.isCallExpression(x)) return ts.isIdentifier(unwrap(x.expression)) ? undefined : chainOf(x.expression);
   return undefined;
+}
+
+function accessOf(e: ts.Expression): Access | null {
+  const x = unwrap(e);
+  if (ts.isIdentifier(x)) return { root: x, path: [] };
+  if (x.kind === ts.SyntaxKind.ThisKeyword) return { root: "this", path: [] };
+  const name = ts.isPropertyAccessExpression(x) ? x.name.text : ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression) ? x.argumentExpression.text : undefined;
+  if (name === undefined) return null;
+  const base = accessOf((x as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression);
+  return base ? { root: base.root, path: [...base.path, name] } : null;
 }
 
 function rootIdentifier(e: ts.Expression): ts.Identifier | undefined {
@@ -95,7 +127,7 @@ function staticPrefix(e: ts.Expression): string {
  * a sink in a helper. Unknown external calls propagate the taint of their arguments and receiver.
  */
 export class TsTaintAnalyzer {
-  private readonly memo = new Map<string, Taint>();
+  private readonly memo = new Map<string, Run>();
   private readonly active = new Set<string>();
 
   constructor(
@@ -119,23 +151,33 @@ export class TsTaintAnalyzer {
     return new Map(rules.map((r) => [r, trace]));
   }
 
-  /** Analyzes a function with the given parameter taints and returns the taint of its return value. */
-  analyze(fn: Fn & { body: ts.Node }, file: string, params: readonly Taint[], frames: readonly Frame[]): Taint {
-    const key = `${file}:${fn.pos}:${params.map(taintKey).join("|")}`;
+  /**
+   * Analyzes a function with the given parameter values and receiver; returns its return value and its receiver
+   * afterwards. A constructor parameter property (constructor(private name: string)) writes this.name.
+   */
+  analyze(fn: Fn & { body: ts.Node }, file: string, params: readonly Val[], frames: readonly Frame[], self: Val = CLEAN): Run {
+    const key = `${file}:${fn.pos}:${params.map(valKey).join("|")}:${valKey(self)}`;
     const done = this.memo.get(key);
     if (done) return done;
-    if (this.active.has(key) || frames.length >= MAX_DEPTH) return EMPTY;
+    // a recursive or too deep call is not followed: it leaves its receiver as it was
+    if (this.active.has(key) || frames.length >= MAX_DEPTH) return { ret: CLEAN, self };
     this.active.add(key);
-    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), frames: [...frames], ret: new Map() };
-    fn.parameters.forEach((p, i) => this.bind(p.name, union(params[i], this.paramSource(p, file)), ctx));
+    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), self, frames: [...frames], ret: CLEAN };
+    fn.parameters.forEach((p, i) => {
+      const source = this.paramSource(p, file);
+      const v = source.size > 0 ? joinVals(params[i], val(source)) : (params[i] ?? CLEAN);
+      this.bind(p.name, v, ctx);
+      if (ts.isConstructorDeclaration(fn) && ts.isParameterPropertyDeclaration(p, fn) && ts.isIdentifier(p.name)) ctx.self = put(ctx.self, p.name.text, v);
+    });
     if (ts.isBlock(fn.body)) this.walk(fn.body, ctx);
     else {
       this.walk(fn.body, ctx);
-      ctx.ret = union(ctx.ret, this.eval(fn.body as ts.Expression, ctx));
+      ctx.ret = joinVals(ctx.ret, this.value(fn.body as ts.Expression, ctx));
     }
     this.active.delete(key);
-    this.memo.set(key, ctx.ret);
-    return ctx.ret;
+    const run = { ret: ctx.ret, self: ctx.self };
+    this.memo.set(key, run);
+    return run;
   }
 
   private paramSource(p: ts.ParameterDeclaration, file: string): Taint {
@@ -153,38 +195,104 @@ export class TsTaintAnalyzer {
     return this.checker.getSymbolAtLocation(id);
   }
 
-  private bind(name: ts.BindingName, t: Taint, ctx: Ctx): void {
+  /** Binds a declared name or pattern: { a, b: { c } } takes each property of the value, [x, y] and ...rest the whole value. */
+  private bind(name: ts.BindingName, v: Val, ctx: Ctx): void {
     if (ts.isIdentifier(name)) {
       const s = this.checker.getSymbolAtLocation(name);
-      if (s) ctx.env.set(s, t);
+      if (s) ctx.env.set(s, v);
       return;
     }
-    for (const el of name.elements) if (!ts.isOmittedExpression(el)) this.bind(el.name, t, ctx);
+    for (const el of name.elements) {
+      if (ts.isOmittedExpression(el)) continue;
+      const prop = el.propertyName ?? (ts.isIdentifier(el.name) ? el.name : undefined);
+      const key = prop && (ts.isIdentifier(prop) || ts.isStringLiteralLike(prop)) ? prop.text : undefined;
+      const part = ts.isObjectBindingPattern(name) && !el.dotDotDotToken && key !== undefined ? at(v, key) : val(whole(v));
+      this.bind(el.name, el.initializer ? joinVals(part, this.value(el.initializer, ctx)) : part, ctx);
+    }
   }
 
-  private assign(target: ts.Expression, t: Taint, merge: boolean, ctx: Ctx): void {
-    const root = rootIdentifier(target);
-    const s = root && this.symbolOf(root);
-    if (!s) return;
-    const whole = ts.isIdentifier(unwrap(target));
-    const step = through(t, `${flat(target.getText(), 60)} = ... (${ctx.file}:${this.line(target)})`);
-    // a property write taints the object; it never cleans it
-    ctx.env.set(s, whole && !merge ? step : union(ctx.env.get(s), step));
+  private rootValue(root: Access["root"], ctx: Ctx): Val {
+    if (root === "this") return ctx.self;
+    const s = this.symbolOf(root);
+    return (s && ctx.env.get(s)) ?? CLEAN;
+  }
+
+  private setRoot(root: Access["root"], v: Val, ctx: Ctx): void {
+    if (root === "this") {
+      ctx.self = v;
+      return;
+    }
+    const s = this.symbolOf(root);
+    if (s) ctx.env.set(s, v);
+  }
+
+  /** Writes a value into a variable or a property path (replacing what the path held unless merge); a computed key may write any property. */
+  private assign(target: ts.Expression, v: Val, merge: boolean, ctx: Ctx): void {
+    const step = mapVal(v, (t) => through(t, `${flat(target.getText(), 60)} = ... (${ctx.file}:${this.line(target)})`));
+    const a = accessOf(target);
+    if (a) {
+      const cur = this.rootValue(a.root, ctx);
+      const path = a.path.join(".");
+      const next = a.path.length === 0 ? (merge ? joinVals(cur, step) : step) : put(cur, path, merge ? joinVals(at(cur, path), step) : step);
+      this.setRoot(a.root, next, ctx);
+      return;
+    }
+    const x = unwrap(target);
+    const root = x.kind === ts.SyntaxKind.ThisKeyword ? "this" : rootIdentifier(target);
+    if (!root) return;
+    const t = whole(step);
+    this.setRoot(root, mapVal(this.rootValue(root, ctx), (o) => union(o, t)), ctx);
   }
 
   // ---------------------------------------------------------------- expressions
 
+  /** Everything an expression's value may hold. */
   eval(e: ts.Expression, ctx: Ctx): Taint {
+    return whole(this.value(e, ctx));
+  }
+
+  /** An expression's value with its properties kept apart: variables, this, property reads, object literals, calls. */
+  value(e: ts.Expression, ctx: Ctx): Val {
+    if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) || ts.isAwaitExpression(e)) {
+      return this.value(e.expression, ctx);
+    }
     if (ts.isIdentifier(e)) {
       const s = this.symbolOf(e);
-      return (s && ctx.env.get(s)) ?? EMPTY;
+      return (s && ctx.env.get(s)) ?? CLEAN;
     }
+    if (e.kind === ts.SyntaxKind.ThisKeyword) return ctx.self;
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const src = this.chainSource(e, ctx.file);
-      if (src) return src;
-      return this.eval(e.expression, ctx);
+      if (src) return val(src);
+      const a = accessOf(e);
+      if (a) return at(this.rootValue(a.root, ctx), a.path.join("."));
+      return val(this.eval(e.expression, ctx));
     }
     if (ts.isCallExpression(e) || ts.isNewExpression(e)) return this.evalCall(e, ctx);
+    if (ts.isConditionalExpression(e)) return joinVals(this.value(e.whenTrue, ctx), this.value(e.whenFalse, ctx));
+    if (ts.isBinaryExpression(e)) {
+      const k = e.operatorToken.kind;
+      if (k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken || k === ts.SyntaxKind.AmpersandAmpersandToken) return joinVals(this.value(e.left, ctx), this.value(e.right, ctx));
+      if (k === ts.SyntaxKind.EqualsToken) return this.value(e.right, ctx);
+    }
+    if (ts.isObjectLiteralExpression(e)) {
+      // later properties replace earlier ones; a spread may hold any property
+      let v: Val = CLEAN;
+      for (const p of e.properties) {
+        if (ts.isSpreadAssignment(p)) v = joinVals(v, this.value(p.expression, ctx));
+        else if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
+          const value = ts.isPropertyAssignment(p) ? this.value(p.initializer, ctx) : this.value(p.name, ctx);
+          const key = ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name) || ts.isNumericLiteral(p.name) ? p.name.text : undefined;
+          v = key === undefined ? mapVal(v, (t) => union(t, whole(value))) : put(v, key, value);
+        }
+      }
+      return v;
+    }
+    return val(this.plain(e, ctx));
+  }
+
+  /** Taint of the expressions whose value has no properties of its own: templates, operators, arrays. */
+  private plain(e: ts.Expression, ctx: Ctx): Taint {
     if (ts.isTemplateExpression(e)) return union(...e.templateSpans.map((s) => this.eval(s.expression, ctx)));
     if (ts.isTaggedTemplateExpression(e)) return ts.isTemplateExpression(e.template) ? this.eval(e.template, ctx) : EMPTY;
     if (ts.isBinaryExpression(e)) {
@@ -198,13 +306,6 @@ export class TsTaintAnalyzer {
     if (ts.isConditionalExpression(e)) return union(this.eval(e.whenTrue, ctx), this.eval(e.whenFalse, ctx));
     if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) || ts.isAwaitExpression(e) || ts.isSpreadElement(e)) {
       return this.eval(e.expression, ctx);
-    }
-    if (ts.isObjectLiteralExpression(e)) {
-      return union(
-        ...e.properties.map((p) =>
-          ts.isPropertyAssignment(p) ? this.eval(p.initializer, ctx) : ts.isShorthandPropertyAssignment(p) ? this.eval(p.name, ctx) : ts.isSpreadAssignment(p) ? this.eval(p.expression, ctx) : EMPTY,
-        ),
-      );
     }
     if (ts.isArrayLiteralExpression(e)) return union(...e.elements.map((x) => this.eval(x, ctx)));
     return EMPTY;
@@ -240,7 +341,7 @@ export class TsTaintAnalyzer {
     return packageOfDeclaration(this.project.displayPath(fileName), d);
   }
 
-  /** The project function a call runs, when the checker resolves it to one with a body. */
+  /** The project function a call runs (a new expression: the class's constructor), when the checker resolves it to one with a body. */
   private callee(call: ts.CallExpression | ts.NewExpression): { fn: Fn & { body: ts.Node }; file: string } | undefined {
     const x = unwrap(call.expression);
     const nameNode = ts.isPropertyAccessExpression(x) ? x.name : ts.isIdentifier(x) ? x : undefined;
@@ -248,26 +349,46 @@ export class TsTaintAnalyzer {
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = this.checker.getAliasedSymbol(sym);
     let d: ts.Node | undefined = sym?.valueDeclaration;
     if (d && (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d)) && d.initializer) d = d.initializer;
+    if (d && ts.isNewExpression(call) && ts.isClassLike(d)) d = d.members.find((m) => ts.isConstructorDeclaration(m) && m.body !== undefined);
     if (!d || !hasBody(d)) return undefined;
     const file = this.project.relPath(d.getSourceFile().fileName);
     return file !== null && this.project.isProjectFile(file) ? { fn: d, file } : undefined;
   }
 
-  private evalCall(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): Taint {
+  /**
+   * A call's value. A project function runs with its arguments' values and, for a method, its receiver's; the
+   * receiver variable then holds what the method left in it, and a new expression yields the object its
+   * constructor built. super(...) may store its arguments anywhere in the object. Other calls pass through the
+   * taint of their arguments and receiver.
+   */
+  private evalCall(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): Val {
     const info = this.callInfo(call);
     const lang = this.lang(ctx.file);
-    const args = (call.arguments ?? []).map((a) => this.eval(a, ctx));
+    const values = (call.arguments ?? []).map((a) => this.value(a, ctx));
+    const args = values.map(whole);
     const callSource =
       this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ??
       this.cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.pattern.test(info.chain));
-    if (callSource) return this.sourceTaint(callSource.rules, call, ctx.file);
+    if (callSource) return val(this.sourceTaint(callSource.rules, call, ctx.file));
     const x = unwrap(call.expression);
-    const receiver = ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) ? this.eval(x.expression, ctx) : EMPTY;
+    if (x.kind === ts.SyntaxKind.SuperKeyword) {
+      ctx.self = { taint: union(ctx.self.taint, ...args), fields: ctx.self.fields };
+      return CLEAN;
+    }
+    const recv = ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) ? x.expression : undefined;
+    const receiver = recv ? this.value(recv, ctx) : CLEAN;
     const sanitizer = this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
-    if (sanitizer) return without(union(...args, receiver), sanitizer.rules);
+    if (sanitizer) return val(without(union(...args, whole(receiver)), sanitizer.rules));
     const target = this.callee(call);
-    if (target) return this.analyze(target.fn, target.file, args, [...ctx.frames, { file: ctx.file, fnStart: ctx.fnStart, at: this.line(call) }]);
-    return union(...args, receiver);
+    if (target) {
+      const frames = [...ctx.frames, { file: ctx.file, fnStart: ctx.fnStart, at: this.line(call) }];
+      if (ts.isNewExpression(call)) return this.analyze(target.fn, target.file, values, frames).self;
+      const run = this.analyze(target.fn, target.file, values, frames, receiver);
+      const a = recv && accessOf(recv);
+      if (a && a.path.length === 0) this.setRoot(a.root, run.self, ctx);
+      return run.ret;
+    }
+    return val(union(...args, whole(receiver)));
   }
 
   // ---------------------------------------------------------------- statements
@@ -283,23 +404,23 @@ export class TsTaintAnalyzer {
     if (ts.isVariableDeclaration(n)) {
       if (n.initializer) {
         this.walk(n.initializer, ctx);
-        const t = this.eval(n.initializer, ctx);
-        this.bind(n.name, through(t, `${flat(n.name.getText(), 60)} = ... (${ctx.file}:${this.line(n)})`), ctx);
+        const v = this.value(n.initializer, ctx);
+        this.bind(n.name, mapVal(v, (t) => through(t, `${flat(n.name.getText(), 60)} = ... (${ctx.file}:${this.line(n)})`)), ctx);
       }
       return;
     }
     if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
       this.walk(n.right, ctx);
-      const t = this.eval(n.right, ctx);
-      this.propertySink(n.left, t, ctx);
-      this.assign(n.left, t, n.operatorToken.kind !== ts.SyntaxKind.EqualsToken, ctx);
+      const v = this.value(n.right, ctx);
+      this.propertySink(n.left, whole(v), ctx);
+      this.assign(n.left, v, n.operatorToken.kind !== ts.SyntaxKind.EqualsToken, ctx);
       return;
     }
     if (ts.isIfStatement(n)) return this.walkIf(n, ctx);
     if (ts.isReturnStatement(n)) {
       if (n.expression) {
         this.walk(n.expression, ctx);
-        ctx.ret = union(ctx.ret, this.eval(n.expression, ctx));
+        ctx.ret = joinVals(ctx.ret, this.value(n.expression, ctx));
       }
       return;
     }
@@ -331,6 +452,7 @@ export class TsTaintAnalyzer {
       cond = unwrap(cond.operand);
     }
     const guards: { symbol: ts.Symbol; rules: readonly string[] }[] = [];
+    const cutVal = (v: Val, rules: readonly string[]) => mapVal(v, (t) => without(t, rules));
     if (ts.isCallExpression(cond) && ts.isPropertyAccessExpression(cond.expression)) {
       const name = cond.expression.name.text;
       const arg = cond.arguments[0];
@@ -346,8 +468,8 @@ export class TsTaintAnalyzer {
     const cut = () => {
       const saved = guards.map((g) => [g.symbol, ctx.env.get(g.symbol)] as const);
       for (const g of guards) {
-        const t = ctx.env.get(g.symbol);
-        if (t) ctx.env.set(g.symbol, without(t, g.rules));
+        const v = ctx.env.get(g.symbol);
+        if (v) ctx.env.set(g.symbol, cutVal(v, g.rules));
       }
       return saved;
     };
