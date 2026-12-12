@@ -1,17 +1,22 @@
 import type { Node } from "@vscode/tree-sitter-wasm";
 import type { SymbolFact } from "../model.ts";
 import type { Branch, Call, Header, Ref, Span, Stmt, StmtKind, Unit, Write } from "./stmt.ts";
-import { callParts, fieldNodes, named, parameterNodes, rootName, VOCAB, type StatementLanguage, type Vocab } from "./syntax-lang.ts";
+import { bodyOf, callParts, exitKind, formatNames, isBlock, isId, named, parameterNodes, patternNames, rootName, tailValue, VOCAB, type StatementLanguage, type Vocab } from "./syntax-lang.ts";
 
 /**
- * Tree-sitter adapter of the statement core for Python, Go and Java: statements by node type, and variables keyed
- * by the scope that binds them (the enclosing function in Python, the enclosing block in Go and Java).
+ * Tree-sitter adapter of the statement core: statements by node type, and variables keyed by the scope that binds
+ * them (the enclosing function in Python, Ruby and PHP, the enclosing block in the other languages).
  */
 
-/** Containers whose identifiers are all bound by an assignment: a, b = ...; (x, y) in ...; x, err := ... */
-const PATTERN = /^(pattern_list|tuple_pattern|list_pattern|tuple|list|expression_list|as_pattern_target|list_splat_pattern|parenthesized_expression)$/;
+/** Containers whose identifiers are all bound by an assignment: a, b = ...; (x, y) in ...; x, err := ...; [$a, $b] = ... */
+const PATTERN =
+  /^(pattern_list|tuple_pattern|list_pattern|tuple|list|expression_list|as_pattern_target|list_splat_pattern|parenthesized_expression|left_assignment_list|rest_assignment|destructured_left_assignment|list_literal|pair|by_ref|multi_variable_declaration|variable_declaration|tuple_expression)$/;
 /** Member accesses through which a write reaches its object. */
-const ACCESS = /^(attribute|selector_expression|field_access)$/;
+const ACCESS = /^(attribute|selector_expression|field_access|field_expression|member_access_expression|nullsafe_member_access_expression|navigation_expression)$/;
+/** Rust expressions that are statements of their own when they stand in an expression statement. */
+const RUST_COMPOUND = /^(if_expression|match_expression|for_expression|while_expression|loop_expression|block|unsafe_block|return_expression|break_expression|continue_expression)$/;
+/** Ruby clauses of a method or begin body that run after (or instead of) its statements. */
+const RUBY_CLAUSE = /^(rescue|else|ensure)$/;
 
 function flat(text: string, max: number): string {
   const t = text.replace(/\s+/g, " ").trim();
@@ -21,11 +26,14 @@ function flat(text: string, max: number): string {
 interface Binding {
   name: string;
   start: number;
+  /** Reads from here on see the binding: after its declaration in Rust and Kotlin (let x = x + 1 reads the old x). */
+  visible: number;
 }
 
 /**
- * Variables of one function, lambda or file, keyed by the scope that binds them: the enclosing function in Python
- * (global and nonlocal names are outside), the enclosing block in Go and Java (the latest binding before the use).
+ * Variables of one function, lambda or file, keyed by the scope that binds them: the enclosing function in Python,
+ * Ruby and PHP (global and nonlocal names are outside; a Ruby block shares its method's variables), the enclosing
+ * block elsewhere (the latest binding before the use).
  */
 export class Bindings {
   private readonly v: Vocab;
@@ -33,7 +41,7 @@ export class Bindings {
   private readonly bindings = new Map<number, Binding[]>();
   /** Identifiers that declare a variable (not reads). */
   private readonly declaring = new Set<number>();
-  /** Python: names a function declares global or nonlocal, by function node id. */
+  /** Python and PHP: names a function declares global or nonlocal, by function node id. */
   private readonly outer = new Map<number, Set<string>>();
 
   constructor(
@@ -48,25 +56,36 @@ export class Bindings {
     return n.id === this.root.id || this.v.scopes.test(n.type) || this.v.functions.has(n.type) || this.v.lambdas.has(n.type);
   }
 
-  /** The scope a binding at n belongs to: the nearest scope above it, within the unit. */
-  private scopeAbove(n: Node): Node {
-    for (let p = n.parent; p; p = p.parent) if (this.isScope(p)) return p;
+  /** The scope a binding at n belongs to: the nearest scope above it, within the unit (a Ruby assignment skips blocks). */
+  private scopeAbove(n: Node, assignment = false): Node {
+    for (let p = n.parent; p; p = p.parent) {
+      if (!this.isScope(p)) continue;
+      if (assignment && this.lang === "ruby" && this.v.lambdas.has(p.type) && p.id !== this.root.id) continue;
+      return p;
+    }
     return this.root;
   }
 
+  private visibleFrom(id: Node): number {
+    if (this.lang !== "rust" && this.lang !== "kotlin") return id.startIndex;
+    let p = id.parent;
+    for (let i = 0; p && i < 4; i++, p = p.parent) if (p.type === "let_declaration" || p.type === "property_declaration") return p.endIndex;
+    return id.startIndex;
+  }
+
   private bind(id: Node, scope: Node): void {
-    if (id.type !== "identifier") return;
     this.declaring.add(id.id);
     const list = this.bindings.get(scope.id);
-    const b = { name: id.text, start: id.startIndex };
+    const b = { name: id.text, start: id.startIndex, visible: this.visibleFrom(id) };
     if (list) list.push(b);
     else this.bindings.set(scope.id, [b]);
   }
 
-  /** Identifiers a binding target names: a, (b, c), *d. */
+  /** Identifiers a binding target names: a, (b, c), *d; the variables of a Rust pattern. */
   patternIds(n: Node | null): Node[] {
     if (!n) return [];
-    if (n.type === "identifier") return [n];
+    if (this.lang === "rust") return patternNames(this.lang, n);
+    if (isId(this.lang, n)) return [n];
     if (PATTERN.test(n.type)) return named(n).flatMap((c) => this.patternIds(c));
     return [];
   }
@@ -84,16 +103,14 @@ export class Bindings {
         const name = n.childForFieldName("name");
         if (name) this.bind(name, this.scopeAbove(n));
       }
-      if (n.type === "global_statement" || n.type === "nonlocal_statement") {
+      if (n.type === "global_statement" || n.type === "nonlocal_statement" || n.type === "global_declaration") {
         const fn = this.scopeAbove(n);
         const set = this.outer.get(fn.id) ?? new Set<string>();
         for (const id of named(n)) set.add(id.text);
         this.outer.set(fn.id, set);
       }
-      for (const [type, field] of this.v.binds) {
-        if (n.type !== type) continue;
-        for (const target of fieldNodes(n, field)) for (const id of this.patternIds(target)) this.bind(id, this.scopeAbove(id));
-      }
+      const targets = this.v.binds[n.type];
+      if (targets) for (const target of targets(n)) for (const id of this.patternIds(target)) this.bind(id, this.scopeAbove(id, true));
       for (const c of named(n)) visit(c);
     };
     visit(top);
@@ -106,17 +123,20 @@ export class Bindings {
 
   /** Key of the binding an identifier refers to; null when it is bound outside the unit. */
   key(id: Node): string | null {
-    const name = id.text;
-    const pos = id.startIndex;
-    for (let a: Node | null = id; a; a = a.parent) {
+    return this.keyAt(id.text, id.startIndex, id);
+  }
+
+  /** Key of the binding a name at pos inside node refers to (a name inside a format string has no node of its own). */
+  keyAt(name: string, pos: number, node: Node): string | null {
+    for (let a: Node | null = node; a; a = a.parent) {
       if (!this.isScope(a)) continue;
-      if (this.lang === "python" && this.outer.get(a.id)?.has(name)) return null;
+      if (this.v.functionScoped && this.outer.get(a.id)?.has(name)) return null;
       const list = (this.bindings.get(a.id) ?? []).filter((b) => b.name === name);
-      if (this.lang === "python") {
+      if (this.v.functionScoped) {
         if (list.length > 0) return `${name}@${a.startIndex}`;
       } else {
         let best: Binding | undefined;
-        for (const b of list) if (b.start <= pos && (!best || b.start > best.start)) best = b;
+        for (const b of list) if (b.start <= pos && (b.visible <= pos || b.start === pos) && (!best || b.start > best.start)) best = b;
         if (best) return `${name}@${best.start}`;
       }
       if (a.id === this.root.id) return null;
@@ -144,16 +164,19 @@ class Builder {
     if (this.scopes.declares(id)) return false;
     const p = id.parent;
     if (!p) return true;
-    for (const [type, field] of this.v.notRead) if (p.type === type && fieldNodes(p, field).some((c) => c.id === id.id)) return false;
-    return true;
+    const not = this.v.notRead[p.type];
+    return !not || !not(p).some((c) => c.id === id.id);
   }
 
   /** "request.args" for request.args.get(...), "r.URL" for r.URL.Query(): access chains up to a called member. */
   private access(id: Node): string {
     let n = id;
-    for (let p = n.parent; p && ACCESS.test(p.type) && p.childForFieldName(this.v.members[p.type]!)?.id === n.id; p = n.parent) {
+    for (let p = n.parent; p && ACCESS.test(p.type) && this.v.members[p.type]?.(p)?.id === n.id; p = n.parent) {
       const gp = p.parent;
-      if (gp && this.v.calls[gp.type] && (gp.childForFieldName(this.v.calls[gp.type]!.callee)?.id === p.id || gp.childForFieldName("object")?.id === p.id)) break;
+      if (gp && this.v.calls.has(gp.type)) {
+        const parts = callParts(this.lang, gp);
+        if (parts.callee?.id === p.id || parts.receiver?.id === p.id) break;
+      }
       n = p;
     }
     return flat(n.text, 60);
@@ -167,10 +190,11 @@ class Builder {
     const out: Ref[] = [];
     const visit = (n: Node): void => {
       if (this.v.skip.has(n.type) && n.id !== node!.id) return;
-      if (n.type === "identifier") {
+      if (isId(this.lang, n)) {
         if (this.isRead(n)) out.push(this.ref(n));
         return;
       }
+      for (const name of formatNames(this.lang, n)) out.push({ key: this.scopes.keyAt(name, n.startIndex, n), name, access: name });
       for (const c of named(n)) visit(c);
     };
     if (node) visit(node);
@@ -185,27 +209,31 @@ class Builder {
   /** The variables an assignment target writes: bound names, or the object of a member write. */
   private targets(n: Node | null): Node[] {
     if (!n) return [];
-    if (n.type === "identifier") return [n];
+    if (isId(this.lang, n)) return [n];
     if (PATTERN.test(n.type)) return named(n).flatMap((c) => this.targets(c));
+    if (this.lang === "rust") {
+      const names = patternNames(this.lang, n);
+      if (names.length > 0) return names;
+    }
     const root = rootName(this.lang, n);
     return root ? [root] : [];
   }
 
-  private calleeText(call: Node): string {
-    if (call.type === "method_invocation") {
-      const obj = call.childForFieldName("object");
-      return flat(`${obj ? `${obj.text}.` : ""}${call.childForFieldName("name")?.text ?? ""}`, 60);
-    }
-    if (call.type === "object_creation_expression") return flat(`new ${call.childForFieldName("type")?.text ?? ""}`, 60);
-    return flat(call.childForFieldName(this.v.calls[call.type]!.callee)?.text ?? "", 60);
-  }
-
   closure(fn: Node, controls: Header[] = []): Branch {
     const params = parameterNodes(this.lang, fn).map((p) => ({ ...this.write(p.name, "param", { start: p.node.startIndex, end: p.node.endIndex }, p.node.startIndex, [p.value]), controls }));
-    const body = fn.childForFieldName("body");
-    let stmts: Stmt[] = [];
-    if (body) stmts = this.isBlock(body) ? this.block(body) : [this.simple("return", body)];
-    return { role: "closure", stmts, params, controls };
+    return { role: "closure", stmts: this.body(fn), params, controls };
+  }
+
+  /** Statements of a function or lambda body; an expression body and a tail expression are its return. */
+  private body(fn: Node): Stmt[] {
+    const body = bodyOf(this.lang, fn);
+    if (!body) return [];
+    if (!isBlock(this.lang, body)) return [this.simple("return", body)];
+    const stmts = this.block(body);
+    const tail = tailValue(this.lang, fn, body);
+    const last = stmts.at(-1);
+    if (tail && last && last.kind === "action" && last.start <= tail.startIndex && tail.endIndex <= last.end) stmts[stmts.length - 1] = { ...last, kind: "return" };
+    return stmts;
   }
 
   private collect(node: Node, span: Span, out: { writes: Write[]; calls: Call[]; closures: Branch[] }): void {
@@ -216,13 +244,14 @@ class Builder {
         return;
       }
       if (v.skip.has(n.type) && n.id !== node.id) return;
-      const assign = v.assigns[n.type];
+      const assign = v.assigns[n.type]?.(n);
       if (assign) {
-        for (const left of fieldNodes(n, assign.left)) for (const id of this.targets(left)) out.writes.push({ ...this.write(id, "assign", span, n.startIndex, [n]), controls });
-      } else if (v.updates.has(n.type)) {
-        for (const id of this.targets(named(n)[0] ?? null)) out.writes.push({ ...this.write(id, "assign", span, n.startIndex, [n]), controls });
+        for (const left of assign.left) for (const id of this.targets(left)) out.writes.push({ ...this.write(id, "assign", span, n.startIndex, [n]), controls });
+      } else {
+        const target = v.updates[n.type]?.(n);
+        if (target) for (const id of this.targets(target)) out.writes.push({ ...this.write(id, "assign", span, n.startIndex, [n]), controls });
       }
-      if (v.calls[n.type]) {
+      if (v.calls.has(n.type)) {
         const parts = callParts(this.lang, n);
         if (parts.receiver && v.mutating.test(parts.member)) {
           const root = rootName(this.lang, parts.receiver);
@@ -233,7 +262,7 @@ class Builder {
           end: n.endIndex,
           col: n.startPosition.column + 1,
           text: n.text,
-          callee: this.calleeText(n),
+          callee: flat(parts.display, 60),
           reads: this.reads(n),
           controls,
         });
@@ -254,7 +283,7 @@ class Builder {
   // ---------------------------------------------------------------- statements
 
   /** End of a header: the last non-space character before the body. */
-  private before(body: Node | null, fallback: number): number {
+  private before(body: Node | null | undefined, fallback: number): number {
     if (!body) return fallback;
     let i = body.startIndex;
     while (i > 0 && /\s/.test(this.text[i - 1]!)) i--;
@@ -282,36 +311,48 @@ class Builder {
     return this.stmt(kind, n, n.endIndex, [readFrom], []);
   }
 
-  private isBlock(n: Node): boolean {
-    return n.type === "block" || n.type === "statement_list" || n.type === "constructor_body";
-  }
-
   /** Statements of a block, or of a single statement used as a body. */
-  block(n: Node | null): Stmt[] {
+  block(n: Node | null | undefined): Stmt[] {
     if (!n) return [];
-    if (!this.isBlock(n)) return this.statement(n);
+    if (!isBlock(this.lang, n)) return this.statement(n);
+    if (this.lang === "ruby" && named(n).some((c) => c.type === "rescue" || c.type === "ensure")) return [this.rubyTry(n)];
     return named(n).flatMap((c) => this.statement(c));
   }
 
-  private branch(n: Node | null, role: Branch["role"] = "controlled", params: Write[] = []): Branch {
+  private branch(n: Node | null | undefined, role: Branch["role"] = "controlled", params: Write[] = []): Branch {
     return { role, stmts: this.block(n), params };
   }
 
-  private exitsCall(n: Node): boolean {
-    const call = named(n)[0];
-    return call !== undefined && this.v.calls[call.type] !== undefined && this.v.exits.test(callParts(this.lang, call).chain);
+  private nested(st: Stmt): Branch {
+    return { role: "controlled", stmts: [st], params: [] };
   }
 
-  private hidden(n: Node, nameField: string | null, closure: Node | null): Stmt {
-    const name = nameField ? n.childForFieldName(nameField) : null;
+  /** A call that never returns (sys.exit, panic!, raise, die), as a statement or in an expression statement. */
+  private exits(n: Node): boolean {
+    const call = this.v.calls.has(n.type) ? n : n.type === "expression_statement" ? named(n)[0] : undefined;
+    if (call && this.v.calls.has(call.type)) return this.v.exits.test(callParts(this.lang, call).chain);
+    // Ruby: raise and exit without arguments are bare identifiers
+    return this.lang === "ruby" && n.type === "identifier" && this.v.exits.test(n.text);
+  }
+
+  private action(n: Node): Stmt {
+    return this.simple(this.exits(n) ? "throw" : "action", n);
+  }
+
+  private hidden(n: Node, name: Node | null, closure: Node | null): Stmt {
     const span = { start: n.startIndex, end: n.endIndex };
-    const writes = name && name.type === "identifier" ? [this.write(name, "decl", span, n.startIndex, [])] : [];
-    const st = this.stmt("hidden", n, n.endIndex, closure ? [] : [n], closure ? [this.closure(closure)] : [], writes);
-    return st;
+    const writes = name && isId(this.lang, name) ? [this.write(name, "decl", span, n.startIndex, [])] : [];
+    return this.stmt("hidden", n, n.endIndex, closure ? [] : [n], closure ? [this.closure(closure)] : [], writes);
+  }
+
+  private jump(n: Node): Stmt[] | undefined {
+    const k = exitKind(n);
+    if (k === null) return undefined;
+    return [k === "jump" ? this.simple("jump", n, null) : this.simple(k, n)];
   }
 
   statement(n: Node): Stmt[] {
-    if (this.isBlock(n)) return this.block(n);
+    if (isBlock(this.lang, n)) return this.block(n);
     switch (this.lang) {
       case "python":
         return this.python(n);
@@ -319,11 +360,34 @@ class Builder {
         return this.go(n);
       case "java":
         return this.java(n);
+      case "rust":
+        return this.rust(n);
+      case "csharp":
+        return this.csharp(n);
+      case "kotlin":
+        return this.kotlin(n);
+      case "ruby":
+        return this.ruby(n);
+      case "php":
+        return this.php(n);
     }
   }
 
   private loopWrites(targets: Node | null, value: Node | null, span: Span): Write[] {
     return this.scopes.patternIds(targets).map((id) => this.write(id, "loop", span, span.start, [value]));
+  }
+
+  /** A switch case or match arm: its label from start to end (none for a default), and its statements. */
+  private labeled(start: number, end: number | null, labels: readonly Node[], stmts: Stmt[]): Branch {
+    const label = end === null ? {} : { label: { start, end, reads: labels.flatMap((l) => this.reads(l)) } };
+    return { role: "controlled", stmts, params: [], ...label };
+  }
+
+  /** catch (E e) and rescue => e: the handler with the exception it binds; the binding spans at (the whole parameter). */
+  private handler(clause: Node, name: Node | null | undefined, body: Node | null | undefined, at: Node | null | undefined = name): Branch {
+    const span = at ? { start: at.startIndex, end: at.endIndex } : { start: clause.startIndex, end: clause.startIndex };
+    const params = name ? this.scopes.patternIds(name).map((id) => this.write(id, "decl", span, span.start, [])) : [];
+    return this.branch(body, "free", params);
   }
 
   private python(n: Node): Stmt[] {
@@ -332,7 +396,7 @@ class Builder {
       case "if_statement":
       case "elif_clause": {
         const consequence = f("consequence");
-        const alts = n.type === "if_statement" ? fieldNodes(n, "alternative") : [];
+        const alts = n.type === "if_statement" ? n.childrenForFieldName("alternative").filter((c): c is Node => c !== null) : [];
         return [this.pyIf(n, consequence, alts)];
       }
       case "for_statement": {
@@ -351,13 +415,9 @@ class Builder {
         const body = f("body");
         const branches: Branch[] = [this.branch(body)];
         for (const c of named(n)) {
-          if (c.type === "except_clause" || c.type === "except_group_clause") {
-            const alias = c.descendantsOfType("as_pattern_target")[0] ?? null;
-            const span = alias ? { start: alias.startIndex, end: alias.endIndex } : { start: c.startIndex, end: c.startIndex };
-            const params = this.scopes.patternIds(alias).map((id) => this.write(id, "decl", span, span.start, []));
-            branches.push(this.branch(named(c).find((x) => x.type === "block") ?? null, "free", params));
-          } else if (c.type === "else_clause") branches.push(this.branch(c.childForFieldName("body"), "free"));
-          else if (c.type === "finally_clause") branches.push(this.branch(named(c).find((x) => x.type === "block") ?? null, "free"));
+          if (c.type === "except_clause" || c.type === "except_group_clause") branches.push(this.handler(c, c.descendantsOfType("as_pattern_target")[0], named(c).find((x) => x.type === "block")));
+          else if (c.type === "else_clause") branches.push(this.branch(c.childForFieldName("body"), "free"));
+          else if (c.type === "finally_clause") branches.push(this.branch(named(c).find((x) => x.type === "block"), "free"));
         }
         return [this.stmt("try", n, this.before(body, n.endIndex), [], branches)];
       }
@@ -374,29 +434,24 @@ class Builder {
       }
       case "match_statement": {
         const body = f("body");
-        const branches = named(body).filter((c) => c.type === "case_clause").map((c): Branch => {
-          const consequence = c.childForFieldName("consequence");
-          const end = this.before(consequence, c.endIndex);
-          const reads = named(c).filter((x) => x.type !== "block").flatMap((x) => this.reads(x));
-          return { role: "controlled", stmts: this.block(consequence), params: [], label: { start: c.startIndex, end, reads } };
-        });
+        const branches = named(body)
+          .filter((c) => c.type === "case_clause")
+          .map((c) => {
+            const consequence = c.childForFieldName("consequence");
+            return this.labeled(c.startIndex, this.before(consequence, c.endIndex), named(c).filter((x) => x.type !== "block"), this.block(consequence));
+          });
         return [this.stmt("decision", n, this.before(body, n.endIndex), [f("subject")], branches)];
       }
-      case "return_statement":
-        return [this.simple("return", n)];
       case "raise_statement":
         return [this.simple("throw", n)];
-      case "break_statement":
-      case "continue_statement":
-        return [this.simple("jump", n, null)];
       case "function_definition":
-        return [this.hidden(n, "name", n)];
+        return [this.hidden(n, f("name"), n)];
       case "class_definition":
-        return [this.hidden(n, "name", null)];
+        return [this.hidden(n, f("name"), null)];
       case "decorated_definition": {
         const def = f("definition");
         if (!def) return [];
-        const st = def.type === "function_definition" ? this.hidden(def, "name", def) : this.hidden(def, "name", null);
+        const st = this.hidden(def, def.childForFieldName("name"), def.type === "function_definition" ? def : null);
         return [{ ...st, start: n.startIndex }];
       }
       case "pass_statement":
@@ -406,10 +461,8 @@ class Builder {
       case "global_statement":
       case "nonlocal_statement":
         return [this.stmt("hidden", n, n.endIndex, [], [])];
-      case "expression_statement":
-        return [this.simple(this.exitsCall(n) ? "throw" : "action", n)];
       default:
-        return [this.simple("action", n)];
+        return this.jump(n) ?? [this.action(n)];
     }
   }
 
@@ -417,7 +470,7 @@ class Builder {
     const branches: Branch[] = [this.branch(consequence)];
     const [first, ...rest] = alts;
     if (first?.type === "else_clause") branches.push(this.branch(first.childForFieldName("body")));
-    else if (first?.type === "elif_clause") branches.push({ role: "controlled", stmts: [this.pyIf(first, first.childForFieldName("consequence"), rest)], params: [] });
+    else if (first?.type === "elif_clause") branches.push(this.nested(this.pyIf(first, first.childForFieldName("consequence"), rest)));
     return { ...this.stmt("decision", n, this.before(consequence, n.endIndex), [n.childForFieldName("condition")], branches), isIf: true };
   }
 
@@ -446,20 +499,15 @@ class Builder {
       case "select_statement": {
         const cases = named(n).filter((c) => /_case$/.test(c.type));
         const header = named(n).filter((c) => !/_case$/.test(c.type));
-        const branches = cases.map((c): Branch => {
-          const labels = [...fieldNodes(c, "value"), ...fieldNodes(c, "type"), ...fieldNodes(c, "communication")];
+        const branches = cases.map((c) => {
+          const labels = [...c.childrenForFieldName("value"), ...c.childrenForFieldName("type"), ...c.childrenForFieldName("communication")].filter((x): x is Node => x !== null);
           const stmts = named(c).filter((x) => !labels.some((l) => l.id === x.id));
           const end = labels.length > 0 ? labels[labels.length - 1]!.endIndex + 1 : c.startIndex + c.text.indexOf(":") + 1;
-          const label = c.type === "default_case" ? {} : { label: { start: c.startIndex, end, reads: labels.flatMap((l) => this.reads(l)) } };
-          return { role: "controlled", stmts: stmts.flatMap((s) => this.statement(s)), params: [], ...label };
+          return this.labeled(c.startIndex, c.type === "default_case" ? null : end, labels, stmts.flatMap((s) => this.statement(s)));
         });
         const end = cases[0] ? this.text.lastIndexOf("{", cases[0].startIndex) : n.endIndex;
-        return [this.stmt("decision", n, this.before(cases[0] ?? null, end), header, branches)];
+        return [this.stmt("decision", n, this.before(cases[0], end), header, branches)];
       }
-      case "return_statement":
-        return [this.simple("return", n)];
-      case "break_statement":
-      case "continue_statement":
       case "goto_statement":
       case "fallthrough_statement":
         return [this.simple("jump", n, null)];
@@ -467,13 +515,11 @@ class Builder {
         const inner = named(n).filter((c) => c.type !== "label_name").pop();
         return inner ? this.statement(inner) : [];
       }
-      case "expression_statement":
-        return [this.simple(this.exitsCall(n) ? "throw" : "action", n)];
       case "type_declaration":
       case "empty_statement":
         return [this.stmt("hidden", n, n.endIndex, [], [])];
       default:
-        return [this.simple("action", n)];
+        return this.jump(n) ?? [this.action(n)];
     }
   }
 
@@ -489,7 +535,7 @@ class Builder {
       }
       case "for_statement": {
         const body = f("body");
-        const header = [...fieldNodes(n, "init"), f("condition"), ...fieldNodes(n, "update")];
+        const header = [...n.childrenForFieldName("init"), f("condition"), ...n.childrenForFieldName("update")];
         return [this.stmt("loop", n, this.before(body, n.endIndex), header, [this.branch(body)])];
       }
       case "enhanced_for_statement": {
@@ -512,10 +558,8 @@ class Builder {
         for (const c of named(n)) {
           if (c.type === "catch_clause") {
             const p = named(c).find((x) => x.type === "catch_formal_parameter");
-            const name = p?.childForFieldName("name");
-            const params = name && p ? [this.write(name, "decl", { start: p.startIndex, end: p.endIndex }, p.startIndex, [])] : [];
-            branches.push(this.branch(c.childForFieldName("body"), "free", params));
-          } else if (c.type === "finally_clause") branches.push(this.branch(named(c).find((x) => x.type === "block") ?? null, "free"));
+            branches.push(this.handler(c, p?.childForFieldName("name"), c.childForFieldName("body"), p));
+          } else if (c.type === "finally_clause") branches.push(this.branch(named(c).find((x) => x.type === "block"), "free"));
         }
         return [this.stmt("try", n, body ? body.startIndex + 1 : n.endIndex, [f("resources")], branches)];
       }
@@ -523,29 +567,22 @@ class Builder {
       case "switch_statement": {
         const body = f("body");
         const cond = f("condition");
-        const branches = named(body).map((g): Branch => {
+        const branches = named(body).map((g) => {
           const labels = named(g).filter((x) => x.type === "switch_label");
           const rest = named(g).filter((x) => x.type !== "switch_label");
           const last = labels[labels.length - 1];
           const isDefault = labels.length === 1 && labels[0]!.text === "default";
-          const label = !last || isDefault ? {} : { label: { start: g.startIndex, end: last.endIndex + 1, reads: labels.flatMap((l) => this.reads(l)) } };
-          return { role: "controlled", stmts: rest.flatMap((s) => this.statement(s)), params: [], ...label };
+          return this.labeled(g.startIndex, !last || isDefault ? null : last.endIndex + 1, labels, rest.flatMap((s) => this.statement(s)));
         });
         return [this.stmt("decision", n, cond ? cond.endIndex : n.endIndex, [cond], branches)];
       }
       case "expression_statement": {
         const inner = named(n)[0];
-        if (inner && (inner.type === "switch_expression")) return this.statement(inner);
+        if (inner && inner.type === "switch_expression") return this.statement(inner);
         return [this.simple("action", n)];
       }
-      case "return_statement":
       case "yield_statement":
         return [this.simple("return", n)];
-      case "throw_statement":
-        return [this.simple("throw", n)];
-      case "break_statement":
-      case "continue_statement":
-        return [this.simple("jump", n, null)];
       case "labeled_statement": {
         const inner = named(n).filter((c) => c.type !== "identifier").pop();
         return inner ? this.statement(inner) : [];
@@ -565,20 +602,370 @@ class Builder {
       case ";":
         return [this.stmt("hidden", n, n.endIndex, [], [])];
       default:
-        return [this.simple("action", n)];
+        return this.jump(n) ?? [this.simple("action", n)];
     }
+  }
+
+  private rust(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "expression_statement": {
+        const inner = named(n)[0];
+        if (inner && RUST_COMPOUND.test(inner.type)) return this.statement(inner);
+        return [this.action(n)];
+      }
+      case "if_expression":
+        return [this.rustIf(n)];
+      case "match_expression": {
+        const body = f("body");
+        const arms = named(body).filter((c) => c.type === "match_arm");
+        const branches = arms.map((arm) => {
+          const value = arm.childForFieldName("value");
+          const pattern = arm.childForFieldName("pattern");
+          const end = this.before(value, arm.endIndex);
+          return this.labeled(arm.startIndex, pattern?.text === "_" ? null : end, pattern ? [pattern] : [], value ? this.block(value) : []);
+        });
+        return [this.stmt("decision", n, this.before(arms[0], n.endIndex), [f("value")], branches)];
+      }
+      case "for_expression": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        return [this.stmt("loop", n, end, [f("value")], [this.branch(body)], this.loopWrites(f("pattern"), f("value"), { start: n.startIndex, end }))];
+      }
+      case "while_expression": {
+        const body = f("body");
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [f("condition")], [this.branch(body)])];
+      }
+      case "loop_expression": {
+        const body = f("body");
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [], [this.branch(body)])];
+      }
+      case "unsafe_block":
+        return this.block(named(n).find((c) => c.type === "block"));
+      case "function_item":
+        return [this.hidden(n, f("name"), n)];
+      case "struct_item":
+      case "enum_item":
+      case "trait_item":
+      case "impl_item":
+      case "union_item":
+      case "use_declaration":
+      case "mod_item":
+      case "macro_definition":
+      case "attribute_item":
+      case "inner_attribute_item":
+      case "type_item":
+      case "empty_statement":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private rustIf(n: Node): Stmt {
+    const consequence = n.childForFieldName("consequence");
+    const branches: Branch[] = [this.branch(consequence)];
+    const alt = named(n.childForFieldName("alternative"))[0];
+    if (alt?.type === "if_expression") branches.push(this.nested(this.rustIf(alt)));
+    else if (alt) branches.push(this.branch(alt));
+    return { ...this.stmt("decision", n, this.before(consequence, n.endIndex), [n.childForFieldName("condition")], branches), isIf: true };
+  }
+
+  private csharp(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_statement": {
+        const consequence = f("consequence");
+        const alt = f("alternative");
+        const branches = [this.branch(consequence), ...(alt ? [this.branch(alt)] : [])];
+        return [{ ...this.stmt("decision", n, this.before(consequence, n.endIndex), [f("condition")], branches), isIf: true }];
+      }
+      case "switch_statement": {
+        const sections = named(f("body")).filter((c) => c.type === "switch_section");
+        const branches = sections.map((s) => {
+          const kids = named(s);
+          const labels = kids.filter((c) => !/_statement$|^block$/.test(c.type));
+          const stmts = kids.filter((c) => /_statement$|^block$/.test(c.type));
+          const last = labels.at(-1);
+          const isDefault = s.children[0]?.type === "default";
+          return this.labeled(s.startIndex, isDefault || !last ? null : this.text.indexOf(":", last.endIndex) + 1, labels, stmts.flatMap((x) => this.statement(x)));
+        });
+        return [this.stmt("decision", n, this.before(sections[0], n.endIndex), [f("value")], branches)];
+      }
+      case "for_statement": {
+        const body = f("body");
+        const header = [...n.childrenForFieldName("initializer"), f("condition"), ...n.childrenForFieldName("update")];
+        return [this.stmt("loop", n, this.before(body, n.endIndex), header, [this.branch(body)])];
+      }
+      case "foreach_statement": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        return [this.stmt("loop", n, end, [f("right")], [this.branch(body)], this.loopWrites(f("left"), f("right"), { start: n.startIndex, end }))];
+      }
+      case "while_statement": {
+        const body = f("body");
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [f("condition")], [this.branch(body)])];
+      }
+      case "do_statement":
+        return [this.stmt("loop", n, n.startIndex + 2, [f("condition")], [this.branch(f("body"))])];
+      case "try_statement": {
+        const body = f("body");
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n)) {
+          if (c.type === "catch_clause") {
+            const decl = named(c).find((x) => x.type === "catch_declaration");
+            branches.push(this.handler(c, decl?.childForFieldName("name"), c.childForFieldName("body")));
+          } else if (c.type === "finally_clause") branches.push(this.branch(named(c).find((x) => x.type === "block"), "free"));
+        }
+        return [this.stmt("try", n, body ? body.startIndex + 1 : n.endIndex, [], branches)];
+      }
+      case "using_statement":
+      case "lock_statement":
+      case "fixed_statement": {
+        const body = f("body") ?? named(n).at(-1);
+        const header = named(n).filter((c) => c.id !== body?.id);
+        return [this.stmt("action", n, this.before(body, n.endIndex), header, [this.branch(body, "free")])];
+      }
+      case "checked_statement":
+      case "unsafe_statement":
+        return this.block(named(n).find((c) => c.type === "block"));
+      case "labeled_statement": {
+        const inner = named(n).at(-1);
+        return inner && inner.type !== "identifier" ? this.statement(inner) : [];
+      }
+      case "local_function_statement":
+        return [this.hidden(n, f("name"), n)];
+      case "goto_statement":
+        return [this.simple("jump", n, null)];
+      case "yield_statement":
+        return [this.simple(/^yield\s+break\b/.test(n.text) ? "jump" : "return", n)];
+      case "empty_statement":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private kotlin(n: Node): Stmt[] {
+    switch (n.type) {
+      case "if_expression":
+        return [this.kotlinIf(n)];
+      case "when_expression": {
+        const subject = named(n).find((c) => c.type === "when_subject");
+        const entries = named(n).filter((c) => c.type === "when_entry");
+        const branches = entries.map((e) => {
+          const body = named(e).find((c) => c.type === "control_structure_body");
+          const conds = named(e).filter((c) => c.type === "when_condition");
+          const last = conds.at(-1);
+          return this.labeled(e.startIndex, last ? this.text.indexOf("->", last.endIndex) + 2 : null, conds, this.block(body));
+        });
+        return [this.stmt("decision", n, this.before(entries[0], n.endIndex), [subject], branches)];
+      }
+      case "for_statement": {
+        const kids = named(n);
+        const body = kids.find((c) => c.type === "control_structure_body");
+        const target = kids.find((c) => c.type === "variable_declaration" || c.type === "multi_variable_declaration") ?? null;
+        const iterated = kids.find((c) => c.id !== target?.id && c.id !== body?.id && c.type !== "annotation") ?? null;
+        const end = this.before(body, n.endIndex);
+        return [this.stmt("loop", n, end, [iterated], [this.branch(body)], this.loopWrites(target, iterated, { start: n.startIndex, end }))];
+      }
+      case "while_statement": {
+        const body = named(n).find((c) => c.type === "control_structure_body");
+        const cond = named(n).find((c) => c.id !== body?.id);
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [cond], [this.branch(body)])];
+      }
+      case "do_while_statement": {
+        const body = named(n).find((c) => c.type === "control_structure_body");
+        const cond = named(n).find((c) => c.id !== body?.id);
+        return [this.stmt("loop", n, n.startIndex + 2, [cond], [this.branch(body)])];
+      }
+      case "try_expression": {
+        const body = named(n).find((c) => c.type === "statements");
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n)) {
+          if (c.type === "catch_block") branches.push(this.handler(c, named(c).find((x) => x.type === "simple_identifier"), named(c).find((x) => x.type === "statements")));
+          else if (c.type === "finally_block") branches.push(this.branch(named(c).find((x) => x.type === "statements"), "free"));
+        }
+        const brace = this.text.indexOf("{", n.startIndex);
+        return [this.stmt("try", n, brace >= 0 && brace < n.endIndex ? brace + 1 : n.endIndex, [], branches)];
+      }
+      case "function_declaration":
+        return [this.hidden(n, named(n).find((c) => c.type === "simple_identifier") ?? null, n)];
+      case "class_declaration":
+      case "object_declaration":
+      case "type_alias":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private kotlinIf(n: Node): Stmt {
+    const bodies = named(n).filter((c) => c.type === "control_structure_body");
+    const cond = named(n).find((c) => c.type !== "control_structure_body") ?? null;
+    const [consequence, alt] = bodies;
+    const branches: Branch[] = [this.branch(consequence)];
+    if (alt) branches.push(this.branch(alt));
+    return { ...this.stmt("decision", n, this.before(consequence, n.endIndex), [cond], branches), isIf: true };
+  }
+
+  private ruby(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if":
+      case "unless":
+      case "elsif":
+        return [this.rubyIf(n)];
+      case "if_modifier":
+      case "unless_modifier":
+        return [{ ...this.stmt("decision", n, n.endIndex, [f("condition")], [{ role: "controlled", stmts: this.block(f("body")), params: [] }]), isIf: true }];
+      case "while":
+      case "until": {
+        const body = f("body");
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [f("condition")], [this.branch(body)])];
+      }
+      case "while_modifier":
+      case "until_modifier":
+        return [this.stmt("loop", n, n.endIndex, [f("condition")], [{ role: "controlled", stmts: this.block(f("body")), params: [] }])];
+      case "for": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        const value = f("value");
+        return [this.stmt("loop", n, end, [value], [this.branch(body)], this.loopWrites(f("pattern"), value, { start: n.startIndex, end }))];
+      }
+      case "case":
+      case "case_match": {
+        const clauses = named(n).filter((c) => c.type === "when" || c.type === "in_clause" || c.type === "else");
+        const branches = clauses.map((c) => {
+          if (c.type === "else") return this.labeled(c.startIndex, null, [], this.block(c));
+          const body = c.childForFieldName("body");
+          const labels = named(c).filter((x) => x.id !== body?.id);
+          return this.labeled(c.startIndex, this.before(body, c.endIndex), labels, this.block(body));
+        });
+        return [this.stmt("decision", n, this.before(clauses[0], n.endIndex), [f("value")], branches)];
+      }
+      case "begin":
+        return [this.rubyTry(n)];
+      case "method":
+      case "singleton_method":
+        return [this.hidden(n, null, n)];
+      case "class":
+      case "module":
+      case "singleton_class":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private rubyIf(n: Node): Stmt {
+    const consequence = n.childForFieldName("consequence");
+    const branches: Branch[] = [this.branch(consequence)];
+    const alt = n.childForFieldName("alternative");
+    if (alt?.type === "elsif") branches.push(this.nested(this.rubyIf(alt)));
+    else if (alt) branches.push(this.branch(alt));
+    return { ...this.stmt("decision", n, this.before(consequence, n.endIndex), [n.childForFieldName("condition")], branches), isIf: true };
+  }
+
+  /** begin ... rescue ... else ... ensure ... end, or a method body with rescue clauses. */
+  private rubyTry(n: Node): Stmt {
+    const kids = named(n);
+    const body = kids.filter((c) => !RUBY_CLAUSE.test(c.type));
+    const branches: Branch[] = [{ role: "controlled", stmts: body.flatMap((c) => this.statement(c)), params: [] }];
+    for (const c of kids) {
+      if (c.type === "rescue") branches.push(this.handler(c, named(c.childForFieldName("variable"))[0], c.childForFieldName("body")));
+      else if (c.type === "else" || c.type === "ensure") branches.push(this.branch(c, "free"));
+    }
+    const first = body[0] ?? kids[0];
+    return this.stmt("try", n, n.type === "begin" ? n.startIndex + 5 : (first?.startIndex ?? n.startIndex), [], branches);
+  }
+
+  private php(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_statement":
+      case "else_if_clause":
+        return [this.phpIf(n, n.type === "if_statement" ? n.childrenForFieldName("alternative").filter((c): c is Node => c !== null) : [])];
+      case "switch_statement": {
+        const cases = named(f("body")).filter((c) => c.type === "case_statement" || c.type === "default_statement");
+        const branches = cases.map((c) => {
+          const value = c.childForFieldName("value");
+          const stmts = named(c).filter((x) => x.id !== value?.id);
+          return this.labeled(c.startIndex, value ? this.text.indexOf(":", value.endIndex) + 1 : null, value ? [value] : [], stmts.flatMap((s) => this.statement(s)));
+        });
+        return [this.stmt("decision", n, this.before(cases[0], n.endIndex), [f("condition")], branches)];
+      }
+      case "for_statement": {
+        const body = f("body");
+        const header = ["initialize", "condition", "update", "increment"].flatMap((x) => n.childrenForFieldName(x).filter((c): c is Node => c !== null));
+        return [this.stmt("loop", n, this.before(body, n.endIndex), header, [this.branch(body)])];
+      }
+      case "foreach_statement": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        const [iterated, ...targets] = named(n).filter((c) => c.id !== body?.id);
+        const writes = targets.flatMap((t) => this.loopWrites(t, iterated ?? null, { start: n.startIndex, end }));
+        return [this.stmt("loop", n, end, [iterated], [this.branch(body)], writes)];
+      }
+      case "while_statement": {
+        const body = f("body");
+        return [this.stmt("loop", n, this.before(body, n.endIndex), [f("condition")], [this.branch(body)])];
+      }
+      case "do_statement":
+        return [this.stmt("loop", n, n.startIndex + 2, [f("condition")], [this.branch(f("body"))])];
+      case "try_statement": {
+        const body = f("body");
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n)) {
+          if (c.type === "catch_clause") branches.push(this.handler(c, c.childForFieldName("name"), c.childForFieldName("body")));
+          else if (c.type === "finally_clause") branches.push(this.branch(c.childForFieldName("body"), "free"));
+        }
+        return [this.stmt("try", n, body ? body.startIndex + 1 : n.endIndex, [], branches)];
+      }
+      case "expression_statement": {
+        const inner = named(n)[0];
+        if (inner?.type === "throw_expression") return [this.simple("throw", n)];
+        return [this.action(n)];
+      }
+      case "function_definition":
+        return [this.hidden(n, null, n)];
+      case "class_declaration":
+      case "interface_declaration":
+      case "trait_declaration":
+      case "enum_declaration":
+      case "namespace_definition":
+      case "namespace_use_declaration":
+      case "php_tag":
+      case "text_interpolation":
+      case "global_declaration":
+      case "const_declaration":
+      case "declare_statement":
+      case "empty_statement":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private phpIf(n: Node, alts: Node[]): Stmt {
+    const body = n.childForFieldName("body");
+    const branches: Branch[] = [this.branch(body)];
+    const [first, ...rest] = alts;
+    if (first?.type === "else_clause") branches.push(this.branch(first.childForFieldName("body")));
+    else if (first?.type === "else_if_clause") branches.push(this.nested(this.phpIf(first, rest)));
+    return { ...this.stmt("decision", n, this.before(body, n.endIndex), [n.childForFieldName("condition")], branches), isIf: true };
   }
 
   unit(): Unit {
     const n = this.root;
     const v = this.v;
     if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
-      const body = n.childForFieldName("body");
       const params = parameterNodes(this.lang, n).map((p) => this.write(p.name, "param", { start: p.node.startIndex, end: p.node.endIndex }, p.node.startIndex, [p.value]));
-      const stmts = !body ? [] : this.isBlock(body) ? this.block(body) : [this.simple("return", body)];
-      return { text: this.text, entry: { start: n.startIndex, end: this.before(body, n.endIndex) }, params, body: stmts };
+      // the entry ends before the body's brace (a Kotlin function_body, a C# =>)
+      const anchor = n.childForFieldName("body") ?? named(n).find((c) => c.type === "function_body" || c.type === "statements") ?? bodyOf(this.lang, n);
+      return { text: this.text, entry: { start: n.startIndex, end: this.before(anchor, n.endIndex) }, params, body: this.body(n) };
     }
-    if (v.classes.has(n.type) || n.type === "field_declaration") return { text: this.text, entry: null, params: [], body: [this.stmt("action", n, n.endIndex, [n], [])] };
+    if (v.classes.has(n.type) || v.fields.has(n.type)) return { text: this.text, entry: null, params: [], body: [this.stmt("action", n, n.endIndex, [n], [])] };
     return { text: this.text, entry: null, params: [], body: named(n).flatMap((c) => this.statement(c)) };
   }
 }
@@ -593,13 +980,13 @@ export function definitionNode(lang: StatementLanguage, root: Node, symbol: Symb
       if (node) break;
       continue;
     }
-    if (v.functions.has(n.type) || v.lambdas.has(n.type) || v.classes.has(n.type) || (symbol.kind === "field" && n.type === "field_declaration")) node = n;
+    if (v.functions.has(n.type) || v.lambdas.has(n.type) || v.classes.has(n.type) || (symbol.kind === "field" && v.fields.has(n.type))) node = n;
   }
   if (!node) throw new Error(`no declaration for ${symbol.id} at ${symbol.file}:${symbol.range.startLine}:${symbol.range.startCol}; re-run skim index`);
   return node;
 }
 
-/** The statement unit of a Python, Go or Java symbol. */
+/** The statement unit of a symbol of a tree-sitter statement language. */
 export function syntaxUnit(lang: StatementLanguage, root: Node, text: string, symbol: SymbolFact): Unit {
   return new Builder(lang, text, definitionNode(lang, root, symbol)).unit();
 }

@@ -7,7 +7,9 @@ import { openDatabase } from "../src/store/db.ts";
 // py/app.py: users -> find_user (f-string into cursor.execute), the same input through int() into count_users,
 // and by_email -> UserRepo.by_email -> BaseRepo.run (inherited, 0.75). py/loose.py calls execute_raw by a name
 // nothing binds: the call is not followed. go: Server.Item -> Repo.Find -> db.Exec with concatenation.
-// java: @RequestParam -> UserService.rename -> StringBuilder -> jdbcTemplate.update.
+// java: @RequestParam -> UserService.rename -> StringBuilder -> jdbcTemplate.update. rs, cs, kt, rb, php: a request
+// input reaches the repository's find query through a project call; the count call passes it through a numeric
+// parse (parse, int.Parse, toInt, to_i, intval) and is not flagged.
 const ROOT = join(import.meta.dir, "fixtures", "flow");
 const session = new Session(ROOT, openDatabase(":memory:"));
 await session.refresh();
@@ -21,13 +23,43 @@ interface Evidence {
 }
 const evidenceAt = (file: string) => findings.find((f) => f.location.file === file)!.evidence as unknown as Evidence;
 
-describe("taint across calls in Python, Go and Java", () => {
-  test("flags each flow at its sink and only those: int() sanitizes, an unresolved call is not followed", () => {
+describe("taint across calls in tree-sitter languages", () => {
+  test("flags each flow at its sink and only those: numeric parses sanitize, an unresolved call is not followed", () => {
     expect(findings.map((f) => `${f.ruleId} ${f.location.file}:${f.location.startLine}`).sort()).toEqual([
+      "taint:sql-injection cs/Shop/UserRepo.cs:10",
       "taint:sql-injection go/handler.go:14",
       "taint:sql-injection java/src/main/java/shop/UserService.java:17",
+      "taint:sql-injection kt/src/main/kotlin/shop/UserRepo.kt:8",
+      "taint:sql-injection kt/src/main/kotlin/shop/UserRepo.kt:8",
+      "taint:sql-injection php/src/UserRepo.php:10",
       "taint:sql-injection py/base.py:3",
       "taint:sql-injection py/repo.py:8",
+      "taint:sql-injection rb/app/models/user_repo.rb:4",
+      "taint:sql-injection rs/src/main.rs:8",
+    ]);
+  });
+
+  test("rust, c#, kotlin, ruby and php: the framework input and the call path to the sink", () => {
+    const at = (file: string) =>
+      findings
+        .filter((f) => f.location.file === file)
+        .map((f) => {
+          const e = f.evidence as unknown as Evidence;
+          return [e.source.text, e.source.at, e.path.map((p) => p.target), e.provenance.confidence];
+        });
+    expect(at("rs/src/main.rs")).toEqual([["Query(params): Query<Params>", "rs/src/main.rs:18", ["rs/src/main.rs:users", "rs/src/main.rs:Repo.find"], 0.85]]);
+    expect(at("cs/Shop/UserRepo.cs")).toEqual([
+      ["[FromQuery] string name", "cs/Shop/UserController.cs:9", ["cs/Shop/UserController.cs:UserController.Find", "cs/Shop/UserRepo.cs:UserRepo.Find"], 0.85],
+    ]);
+    expect(at("kt/src/main/kotlin/shop/UserRepo.kt").sort()).toEqual([
+      ["call.parameters[\"name\"]", "kt/src/main/kotlin/shop/UserController.kt:18", ["kt/src/main/kotlin/shop/UserController.kt:users", "kt/src/main/kotlin/shop/UserRepo.kt:UserRepo.find"], 0.85],
+      ["name: String", "kt/src/main/kotlin/shop/UserController.kt:7", ["kt/src/main/kotlin/shop/UserController.kt:UserController.find", "kt/src/main/kotlin/shop/UserRepo.kt:UserRepo.find"], 0.85],
+    ]);
+    expect(at("rb/app/models/user_repo.rb")).toEqual([
+      ["params[:name]", "rb/app/controllers/users_controller.rb:5", ["rb/app/controllers/users_controller.rb:UsersController.show", "rb/app/models/user_repo.rb:UserRepo.find"], 0.85],
+    ]);
+    expect(at("php/src/UserRepo.php")).toEqual([
+      ["$_GET['name']", "php/src/UserController.php:11", ["php/src/UserController.php:UserController.show", "php/src/UserRepo.php:UserRepo.find"], 0.85],
     ]);
   });
 
@@ -120,5 +152,84 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
   test("java: a builder call writes its receiver", async () => {
     const flow = (await context(session, "java/src/main/java/shop/UserService.java:UserService.rename")).data.flow;
     expect(flow.find((n) => n.startLine === 16)).toMatchObject({ writes: ["sql"], reads: ["id", "name", "sql"] });
+  });
+
+  test("rust, c#, kotlin, ruby and php intra slices: an early return guards the call into the repository", async () => {
+    const lines = async (at: string) =>
+      ((await slice(session, at, "intra", 0, false)).data as { slices: { lines: { startLine: number; reason: string }[] }[] }).slices[0]!.lines.map((l) => [l.startLine, l.reason]);
+    expect(await lines("rs/src/main.rs:25")).toEqual([
+      [18, "param"],
+      [19, "data"],
+      [20, "guard"],
+      [21, "guard"],
+      [25, "sink"],
+    ]);
+    expect(await lines("cs/Shop/UserController.cs:17")).toEqual([
+      [9, "param"],
+      [11, "guard"],
+      [13, "guard"],
+      [17, "sink"],
+    ]);
+    expect(await lines("kt/src/main/kotlin/shop/UserController.kt:12")).toEqual([
+      [7, "param"],
+      [8, "guard"],
+      [9, "guard"],
+      [12, "sink"],
+    ]);
+    expect(await lines("rb/app/controllers/users_controller.rb:9")).toEqual([
+      [5, "data"],
+      [6, "guard"],
+      [7, "data"],
+      [9, "sink"],
+    ]);
+    expect(await lines("php/src/UserController.php:17")).toEqual([
+      [11, "data"],
+      [12, "guard"],
+      [13, "guard"],
+      [15, "data"],
+      [17, "sink"],
+    ]);
+  });
+
+  test("rust format strings read their named arguments; php and ruby flow maps name the request input", async () => {
+    const rs = (await context(session, "rs/src/main.rs:Repo.find")).data.flow;
+    expect(rs.map((n) => [n.kind, n.startLine, n.reads, n.writes])).toEqual([
+      ["entry", 6, [], ["self", "name"]],
+      ["action", 7, ["name"], ["sql"]],
+      ["action", 8, ["sql"], []],
+      ["return", 9, ["sql"], []],
+    ]);
+    const php = await context(session, "php/src/UserController.php:UserController.show");
+    expect(php.caveats.some((c) => c.includes("statement slices and flow maps cover"))).toBe(false);
+    expect(php.data.flow.find((n) => n.startLine === 16)).toMatchObject({ reads: ["$_GET", "$repo"], calls: ["$repo->count", "intval"] });
+    const rb = (await context(session, "rb/app/controllers/users_controller.rb:UsersController.show")).data.flow;
+    expect(rb.map((n) => [n.kind, n.startLine, n.depth])).toEqual([
+      ["entry", 4, 0],
+      ["action", 5, 1],
+      ["decision", 6, 1],
+      ["return", 6, 2],
+      ["action", 7, 1],
+      ["action", 8, 1],
+      ["return", 9, 1],
+    ]);
+  });
+
+  test("c# and kotlin flow maps: the guard, the numeric parse and the repository calls", async () => {
+    const map = async (at: string) => (await context(session, at)).data.flow.map((n) => [n.kind, n.startLine, n.depth, n.reads, n.writes, n.calls]);
+    expect(await map("cs/Shop/UserController.cs:UserController.Find")).toEqual([
+      ["entry", 9, 0, [], ["name", "id"], []],
+      ["decision", 11, 1, ["name"], [], []],
+      ["return", 13, 2, [], [], []],
+      ["action", 15, 1, ["id"], ["count"], ["int.Parse"]],
+      ["action", 16, 1, ["count", "repo"], [], ["repo.Count"]],
+      ["return", 17, 1, ["name", "repo"], [], ["repo.Find"]],
+    ]);
+    expect(await map("kt/src/main/kotlin/shop/UserController.kt:UserController.find")).toEqual([
+      ["entry", 7, 0, [], ["name", "id"], []],
+      ["decision", 8, 1, ["name"], [], ["name.isEmpty"]],
+      ["return", 9, 2, [], [], []],
+      ["action", 11, 1, ["id", "repo"], [], ["id.toInt", "repo.count"]],
+      ["return", 12, 1, ["name", "repo"], [], ["repo.find"]],
+    ]);
   });
 });

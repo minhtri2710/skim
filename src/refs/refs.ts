@@ -34,7 +34,7 @@ interface RefsData {
 }
 
 /** Caveat for languages whose references are only resolved calls. */
-const CALLS_ONLY = "references in this language are resolved calls only: reads, writes and type names are indexed for TS/JS, Python, Go and Java";
+const CALLS_ONLY = "references in this language are resolved calls only: reads, writes and type names are indexed for TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP";
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 

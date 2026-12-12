@@ -2,11 +2,21 @@ import type { Language } from "../lang/registry.ts";
 import type { CompiledTaint, SanitizerMatcher, SinkMatcher, SourceMatcher, TaintRuleInfo } from "../slice/taint-model.ts";
 import type { RulesConfig } from "./config.ts";
 
-/** Languages with taint analysis: TS/JS through the compiler, Python, Go and Java through tree-sitter scopes; both follow project calls. */
+/**
+ * Languages with taint analysis: TS/JS through the compiler; Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP through
+ * tree-sitter scopes; both follow project calls.
+ */
 const TS = new Set<Language>(["typescript", "javascript"]);
 const PY = new Set<Language>(["python"]);
 const GO = new Set<Language>(["go"]);
 const JAVA = new Set<Language>(["java"]);
+const RUST = new Set<Language>(["rust"]);
+const CS = new Set<Language>(["csharp"]);
+const KT = new Set<Language>(["kotlin"]);
+const RB = new Set<Language>(["ruby"]);
+const PHP = new Set<Language>(["php"]);
+/** Java and Kotlin share the JDK and Spring. */
+const JVM = new Set<Language>(["java", "kotlin"]);
 
 const BUILTIN_TAINT_RULES: readonly TaintRuleInfo[] = [
   { id: "sql-injection", severity: "error", title: "SQL injection: untrusted input is built into a SQL string" },
@@ -44,16 +54,32 @@ const SOURCES: SourceMatcher[] = [
   // net/http, gin, echo
   src(GO, /^r\.(URL\.Query|URL\.Path|URL\.RawQuery|FormValue|PostFormValue|Form|PostForm|Header\.Get|Body|Cookie)\b/),
   src(GO, /^c\.(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|QueryParam|FormValue)\b/),
-  // servlets
+  // servlets (Java and Kotlin)
   src(
-    JAVA,
+    JVM,
     /^request\.(getParameter|getParameterValues|getParameterMap|getParameterNames|getHeader|getHeaders|getHeaderNames|getQueryString|getInputStream|getReader|getCookies|getRequestURI|getPathInfo|getServletPath)\b/,
   ),
+  // Ktor
+  src(KT, /^call\.(parameters|receive|receiveText|receiveParameters|receiveMultipart|receiveNullable|request\.(queryParameters|headers|cookies|uri|queryString))\b/),
+  // ASP.NET Core
+  src(CS, /^((HttpContext|context|ctx|httpContext)\.)?Request\.(Query|Form|Headers|Cookies|Body|Path|QueryString|RouteValues|ReadFormAsync)\b/),
+  // actix-web HttpRequest
+  src(RUST, /^(req|request)\.(match_info|query_string|headers|uri|cookie|path)\b/),
+  // Rails and Sinatra
+  src(RB, /^(params|cookies|request\.(params|body|query_string|headers|env|path|url|fullpath|cookies|GET|POST|raw_post|query_parameters|request_parameters))\b/),
+  // superglobals, Laravel and Symfony requests
+  src(PHP, /^\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)$/),
+  src(PHP, /^(\$request|request|Request)\.(input|query|post|get|all|only|except|cookie|header|route|json|getContent|file|toArray)$/),
+  src(PHP, /^\$request\.(query|request|cookies|headers|files|attributes)\.(get|all)$/),
 ];
 
 const PARAM_SOURCES: CompiledTaint["paramSources"] = [
   { languages: TS, decorator: /^(Body|Query|Param|Headers|Req|Request)$/, rules: ALL },
-  { languages: JAVA, decorator: /^(RequestParam|RequestBody|PathVariable|RequestHeader|CookieValue|ModelAttribute)$/, rules: ALL },
+  { languages: JVM, decorator: /^(RequestParam|RequestBody|PathVariable|RequestHeader|CookieValue|ModelAttribute)$/, rules: ALL },
+  { languages: CS, decorator: /^(FromQuery|FromBody|FromRoute|FromForm|FromHeader)(Attribute)?$/, rules: ALL },
+  // axum and actix-web extractors: the base name of the parameter's generic type (Query<T>, web::Json<T>)
+  { languages: RUST, decorator: /^(Query|Path|Json|Form|Multipart|RawQuery)$/, rules: ALL },
+  { languages: PHP, decorator: /^(MapQueryParameter|MapQueryString|MapRequestPayload)$/, rules: ALL },
   // FastAPI: every parameter of a route function, except dependencies (Depends) — matched on the route decorator
   { languages: PY, decorator: /^\w+\.(get|post|put|patch|delete|api_route)$/, rules: ALL },
 ];
@@ -115,6 +141,76 @@ const SINKS: SinkMatcher[] = [
   sink("open-redirect", JAVA, { pattern: /(^|\.)sendRedirect$/, fixedOriginSafe: true }),
   // the servlet response body and a JSP page's writer
   sink("xss", JAVA, { pattern: /(^|\.)(getWriter|getOutputStream|getOut)\.(print|println|write|printf|format|append)$/, args: null }),
+  // Kotlin: JDBC and the JDK as in Java, Spring JdbcTemplate, Exposed, Ktor
+  sink("sql-injection", KT, { pattern: /(^|\.)(executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)$/ }),
+  sink("sql-injection", KT, { pattern: /(^|\.)jdbcTemplate\.(update|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|batchUpdate)$/i }),
+  sink("sql-injection", KT, { module: /^org\.springframework\.jdbc\b/, member: /^(update|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|batchUpdate)$/ }),
+  sink("sql-injection", KT, { pattern: /^exec$/ }),
+  sink("command-injection", KT, { pattern: /^Runtime\.getRuntime\.exec$/, args: [1], argv: { from: 0, spread: false } }),
+  sink("command-injection", KT, { pattern: /^ProcessBuilder$/, args: [], argv: { from: 0, spread: true } }),
+  sink("path-traversal", KT, { pattern: /^(File|FileInputStream|FileReader|FileOutputStream|Paths\.get|Path\.of)$/, args: null }),
+  sink("ssrf", KT, { pattern: /^URL$/, fixedOriginSafe: true }),
+  sink("ssrf", KT, { pattern: /(^|\.)(client|httpClient)\.(get|post|put|patch|delete|request)$/, fixedOriginSafe: true }),
+  sink("open-redirect", KT, { pattern: /(^|\.)(sendRedirect|respondRedirect)$/, fixedOriginSafe: true }),
+  sink("xss", KT, { pattern: /(^|\.)call\.respondText$/, when: /ContentType\.Text\.Html/ }),
+  sink("xss", KT, { pattern: /(^|\.)(getWriter|getOutputStream)\.(print|println|write|printf|format|append)$/, args: null }),
+  // C#: ADO.NET, EF Core, Dapper
+  sink("sql-injection", CS, { pattern: /^(SqlCommand|SqliteCommand|NpgsqlCommand|MySqlCommand|OracleCommand|OleDbCommand|OdbcCommand|SqlDataAdapter)$/ }),
+  sink("sql-injection", CS, { pattern: /(^|\.)(ExecuteSqlRaw|ExecuteSqlRawAsync|FromSqlRaw|SqlQueryRaw)$/ }),
+  sink("sql-injection", CS, { pattern: /(^|\.)_?(conn|connection|db|dbConnection)\.(Query|QueryAsync|QueryFirst\w*|QuerySingle\w*|QueryMultiple\w*|Execute|ExecuteAsync|ExecuteScalar\w*|ExecuteReader\w*)$/i }),
+  sink("command-injection", CS, { pattern: /^(Process\.Start|ProcessStartInfo)$/ }),
+  sink("command-injection", CS, { pattern: /^(Process\.Start|ProcessStartInfo)$/, args: [1], when: /^(new\s+)?(Process\.Start|ProcessStartInfo)\s*\(\s*@?"(cmd(\.exe)?|powershell(\.exe)?|pwsh(\.exe)?|(\/usr)?\/bin\/(ba|z)?sh|(ba|z)?sh)"/i }),
+  sink("path-traversal", CS, {
+    pattern: /^(File\.(ReadAllText|ReadAllBytes|ReadAllLines|ReadLines|WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|Open|OpenRead|OpenWrite|OpenText|Delete|Create|Copy|Move)|Directory\.(Delete|GetFiles|EnumerateFiles|CreateDirectory)|FileStream|StreamReader|StreamWriter|FileInfo|PhysicalFile)$/,
+  }),
+  sink("ssrf", CS, { pattern: /(^|\.)_?(client|httpClient|http)\.(GetAsync|PostAsync|PutAsync|PatchAsync|DeleteAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync)$/i, fixedOriginSafe: true }),
+  sink("ssrf", CS, { pattern: /^(WebRequest\.Create|HttpWebRequest\.Create|WebClient\.DownloadString)$/, fixedOriginSafe: true }),
+  sink("open-redirect", CS, { pattern: /^(Redirect|RedirectPermanent|Response\.Redirect|Results\.Redirect)$/, fixedOriginSafe: true }),
+  sink("xss", CS, { pattern: /^(Html\.Raw|Response\.WriteAsync|Response\.Write)$/ }),
+  sink("xss", CS, { pattern: /^(Content|Results\.Content)$/, when: /text\/html/ }),
+  sink("code-injection", CS, { pattern: /^CSharpScript\.(EvaluateAsync|RunAsync|Create)$/ }),
+  sink("deserialization", CS, { pattern: /^(new)?(BinaryFormatter|SoapFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter)\.Deserialize$/ }),
+  // Rust: sqlx, diesel, postgres and rusqlite, std::process, std::fs, reqwest, axum and actix responses
+  sink("sql-injection", RUST, { pattern: /^(sqlx\.)?(query|query_as|query_scalar)$|^(diesel\.)?sql_query$/ }),
+  sink("sql-injection", RUST, { pattern: /\.(execute|batch_execute|query|query_one|query_opt|query_row|prepare|simple_query)$/ }),
+  sink("command-injection", RUST, { pattern: /^((std\.)?process\.)?Command\.new$/ }),
+  sink("command-injection", RUST, { pattern: /^((std\.)?process\.)?Command\.new(\.\w+)*\.(arg|args)$/, args: null, when: /Command::new\(\s*"([\w\/]*\/)?(sh|bash|zsh|cmd|cmd\.exe|powershell|pwsh)"/ }),
+  sink("path-traversal", RUST, {
+    pattern: /^((std|tokio|async_std)\.)?fs\.(read|read_to_string|read_dir|write|remove_file|remove_dir|remove_dir_all|create_dir_all|copy|rename|File\.open|File\.create)$|^File\.(open|create)$/,
+  }),
+  sink("ssrf", RUST, { pattern: /^reqwest\.(get|blocking\.get)$|(^|\.)(client|http_client)\.(get|post|put|patch|delete|request)$/, fixedOriginSafe: true }),
+  sink("open-redirect", RUST, { pattern: /^Redirect\.(to|temporary|permanent|see_other)$/, fixedOriginSafe: true }),
+  sink("xss", RUST, { pattern: /^(Html|response\.Html)$/ }),
+  // Ruby: ActiveRecord, Kernel, Open3, File, Net::HTTP and HTTP gems, Rails
+  sink("sql-injection", RB, {
+    pattern: /(^|\.)(find_by_sql|count_by_sql|where|rewhere|order|reorder|group|having|joins|pluck|exists\?|from|lock|execute|exec_query|exec_update|exec_delete|select_all|select_one|select_value|select_values|select_rows|update_all|delete_all|delete_by)$/,
+  }),
+  sink("command-injection", RB, { pattern: /^((Kernel|Process)\.)?(system|exec|spawn)$|^Open3\.(capture2|capture2e|capture3|popen2|popen2e|popen3|pipeline\w*)$/, args: [], argv: { from: 0, spread: true } }),
+  sink("command-injection", RB, { pattern: /^(`|IO\.popen|open|Kernel\.open)$/, args: null }),
+  sink("code-injection", RB, { pattern: /(^|\.)(eval|instance_eval|class_eval|module_eval)$/ }),
+  sink("path-traversal", RB, {
+    pattern: /^(File|IO)\.(read|open|write|readlines|binread|binwrite|foreach|delete|unlink|new)$|^(send_file|open|FileUtils\.(rm|rm_f|rm_r|rm_rf|cp|mv|mkdir_p))$/,
+  }),
+  sink("ssrf", RB, { pattern: /^(Net\.HTTP\.(get|get_response|post_form)|URI\.open|(HTTParty|Faraday|RestClient|HTTP|Excon|Typhoeus)\.(get|post|put|patch|delete|head|request))$/, fixedOriginSafe: true }),
+  sink("open-redirect", RB, { pattern: /^redirect_to$/, fixedOriginSafe: true }),
+  sink("xss", RB, { pattern: /^raw$/ }),
+  sink("deserialization", RB, { pattern: /^(Marshal\.(load|restore)|YAML\.unsafe_load|Psych\.unsafe_load|Oj\.load)$/ }),
+  // PHP: mysqli, PDO, Laravel, shell functions and backticks, include, curl, Guzzle, output
+  sink("sql-injection", PHP, { pattern: /^(mysqli_query|mysqli_real_query|mysqli_multi_query|mysql_query|pg_query|pg_send_query|sqlsrv_query|sqlite_query)$/, args: null }),
+  sink("sql-injection", PHP, { pattern: /\.(query|exec|prepare|multi_query|real_query|whereRaw|orWhereRaw|havingRaw|orderByRaw|selectRaw|groupByRaw)$/ }),
+  sink("sql-injection", PHP, { pattern: /^DB\.(select|statement|unprepared|raw|insert|update|delete)$/ }),
+  sink("command-injection", PHP, { pattern: /^(exec|shell_exec|system|passthru|popen|proc_open|pcntl_exec)$/ }),
+  sink("command-injection", PHP, { pattern: /^`$/, args: null }),
+  sink("code-injection", PHP, { pattern: /^(eval|assert|create_function)$/ }),
+  sink("path-traversal", PHP, { pattern: /^(include|include_once|require|require_once)$/, args: null }),
+  sink("path-traversal", PHP, {
+    pattern: /^(file_get_contents|file_put_contents|fopen|readfile|file|unlink|opendir|scandir|copy|rename|mkdir|rmdir|parse_ini_file|highlight_file|show_source)$/,
+  }),
+  sink("ssrf", PHP, { pattern: /^curl_init$|^Http\.(get|post|put|patch|delete)$|(^|\.)\$(client|http|guzzle|httpClient)\.(get|post|put|patch|delete|request)$/i, fixedOriginSafe: true }),
+  sink("open-redirect", PHP, { pattern: /^header$/, when: /^header\s*\(\s*["']location\s*:/i }),
+  sink("open-redirect", PHP, { pattern: /^(redirect|redirect\.(to|away)|Redirect\.(to|away))$/, fixedOriginSafe: true }),
+  sink("xss", PHP, { pattern: /^(echo|print|printf|vprintf)$/, args: null }),
+  sink("deserialization", PHP, { pattern: /^unserialize$/ }),
 ];
 
 const SANITIZERS: SanitizerMatcher[] = [
@@ -135,9 +231,27 @@ const SANITIZERS: SanitizerMatcher[] = [
   clean(GO, ALL, { pattern: /^strconv\.(Atoi|ParseInt|ParseUint|ParseFloat|ParseBool)$/ }),
   clean(GO, ["path-traversal"], { pattern: /^(filepath|path)\.Base$/ }),
   clean(GO, ["xss", "open-redirect"], { pattern: /^(html\.EscapeString|url\.QueryEscape|url\.PathEscape|template\.HTMLEscapeString)$/ }),
-  clean(JAVA, ALL, { pattern: /^(Integer\.(parseInt|valueOf)|Long\.(parseLong|valueOf)|UUID\.fromString|Boolean\.parseBoolean)$/ }),
-  clean(JAVA, ["path-traversal"], { pattern: /^FilenameUtils\.getName$/ }),
-  clean(JAVA, ["xss"], { pattern: /^(StringEscapeUtils\.escapeHtml4?|HtmlUtils\.htmlEscape|Encode\.forHtml\w*|ESAPI\.encoder\.encodeForHTML(Attribute)?)$/ }),
+  clean(JVM, ALL, { pattern: /^(Integer\.(parseInt|valueOf)|Long\.(parseLong|valueOf)|UUID\.fromString|Boolean\.parseBoolean)$/ }),
+  clean(JVM, ["path-traversal"], { pattern: /^FilenameUtils\.getName$/ }),
+  clean(JVM, ["xss"], { pattern: /^(StringEscapeUtils\.escapeHtml4?|HtmlUtils\.htmlEscape|Encode\.forHtml\w*|ESAPI\.encoder\.encodeForHTML(Attribute)?)$/ }),
+  clean(KT, ALL, { member: /^(toInt|toIntOrNull|toLong|toLongOrNull|toShort|toDouble|toDoubleOrNull|toFloat|toBoolean|toBooleanStrict)$/ }),
+  clean(CS, ALL, { pattern: /^((int|long|short|decimal|double|float|bool|Guid|Int32|Int64|Int16|Decimal|Double|Boolean)\.(Parse|TryParse)|Convert\.To(Int16|Int32|Int64|Decimal|Double|Boolean))$/ }),
+  clean(CS, ["xss"], { pattern: /^(HtmlEncoder\.Default\.Encode|WebUtility\.HtmlEncode|HttpUtility\.HtmlEncode|System\.Net\.WebUtility\.HtmlEncode)$/ }),
+  clean(CS, ["path-traversal"], { pattern: /^Path\.GetFileName$/ }),
+  clean(RUST, ALL, { member: /^parse$/ }),
+  clean(RUST, ["xss"], { pattern: /^(html_escape\.encode_\w+|ammonia\.clean|askama_escape\.escape|v_htmlescape\.escape)$/ }),
+  clean(RUST, ["command-injection"], { pattern: /^(shell_escape\.escape|shlex\.(quote|try_quote))$/ }),
+  clean(RB, ALL, { member: /^(to_i|to_f|to_r|to_c)$/ }),
+  clean(RB, ALL, { pattern: /^(Integer|Float)$/ }),
+  clean(RB, ["command-injection"], { pattern: /^(Shellwords\.(escape|shellescape)|\w+\.shellescape)$/ }),
+  clean(RB, ["xss"], { pattern: /^(h|html_escape|ERB\.Util\.(h|html_escape)|CGI\.escapeHTML|sanitize|Rack\.Utils\.escape_html)$/ }),
+  clean(RB, ["path-traversal"], { pattern: /^File\.basename$/ }),
+  clean(RB, ["sql-injection"], { pattern: /(^|\.)(quote|sanitize_sql\w*)$/ }),
+  clean(PHP, ALL, { pattern: /^(intval|floatval|boolval|abs|count)$/ }),
+  clean(PHP, ["xss"], { pattern: /^(htmlspecialchars|htmlentities|strip_tags|e|esc_html|esc_attr)$/ }),
+  clean(PHP, ["command-injection"], { pattern: /^(escapeshellarg|escapeshellcmd)$/ }),
+  clean(PHP, ["path-traversal"], { pattern: /^basename$/ }),
+  clean(PHP, ["sql-injection"], { pattern: /^(mysqli_real_escape_string|mysql_real_escape_string|pg_escape_string|pg_escape_literal|addslashes)$|\.(quote|real_escape_string|escape_string)$/ }),
 ];
 
 /** Built-in sources, sinks and sanitizers plus the custom taint rules of .skim-rules.yaml (a custom id equal to a built-in one extends it). */

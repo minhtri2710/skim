@@ -11,7 +11,7 @@ import { isStatementLanguage, STATEMENT_LANGUAGES } from "./syntax-lang.ts";
 
 /** Caveat for symbols whose language has no statement-level analysis. */
 export const NO_STATEMENTS_CAVEAT =
-  "statement slices and flow maps cover TS/JS, Python, Go and Java: this file is analyzed at syntax level (symbols, imports, calls through scopes)";
+  "statement slices and flow maps cover TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP: this file is analyzed at syntax level (symbols, imports, calls through scopes)";
 
 /** Grammars of the languages with statement-level analysis, loaded once per process. */
 export function loadStatementGrammars(): Promise<Grammars> {
@@ -20,7 +20,8 @@ export function loadStatementGrammars(): Promise<Grammars> {
 
 /**
  * Source access for slices: snippets from the indexed files, and the statement-level analyses (TS/JS through the
- * compiler project, loaded on first use; Python, Go and Java through tree-sitter). Other languages return nothing.
+ * compiler project, loaded on first use; Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP through tree-sitter). Other
+ * languages return nothing.
  */
 export class SourceView {
   private readonly projects = new Map<string, Project>();

@@ -1,9 +1,9 @@
 import type { Node } from "@vscode/tree-sitter-wasm";
-import { named, VOCAB, type StatementLanguage } from "./syntax-lang.ts";
+import { isId, named, VOCAB, type StatementLanguage } from "./syntax-lang.ts";
 
 /**
- * Constant folding on tree-sitter expressions of Python, Go and Java: literals, the variables a lookup knows,
- * arithmetic, comparisons, boolean operators, conditionals and String.charAt/length/equals. A value is the set of
+ * Constant folding on tree-sitter expressions of the statement languages: literals, the variables a lookup knows,
+ * arithmetic, comparisons, boolean operators, conditionals and Java's String.charAt/length/equals. A value is the set of
  * values the expression may have (a variable assigned different constants on two paths has both), so a condition
  * is decided only when every combination agrees.
  */
@@ -29,21 +29,24 @@ export function joinValues(a: Values | null, b: Values | null): Values | null {
   return a === null || b === null ? null : dedupe([...a, ...b]);
 }
 
-function truthy(v: Prim): boolean {
-  return typeof v === "string" ? v !== "" : typeof v === "number" ? v !== 0 : v;
+/** Truthiness by language: Ruby treats only false (and nil) as false; PHP also "0". */
+function truthy(v: Prim, lang: StatementLanguage): boolean {
+  if (lang === "ruby") return v !== false;
+  if (typeof v === "string") return v !== "" && !(lang === "php" && v === "0");
+  return typeof v === "number" ? v !== 0 : v;
 }
 
 /** True or false when every possible value of a condition agrees, null otherwise. */
-export function decided(vs: Values | null): boolean | null {
+export function decided(vs: Values | null, lang: StatementLanguage): boolean | null {
   if (vs === null || vs.length === 0) return null;
-  const first = truthy(vs[0]!);
-  return vs.every((v) => truthy(v) === first) ? first : null;
+  const first = truthy(vs[0]!, lang);
+  return vs.every((v) => truthy(v, lang) === first) ? first : null;
 }
 
 function stringText(lang: StatementLanguage, n: Node): string | undefined {
   let out = "";
   for (const c of named(n)) {
-    if (c.type === "string_fragment" || c.type === "string_content" || c.type === "interpreted_string_literal_content" || c.type === "raw_string_literal_content") out += c.text;
+    if (/^(string_fragment|string_content|string_literal_content|interpreted_string_literal_content|raw_string_literal_content)$/.test(c.type)) out += c.text;
     else if (c.type === "escape_sequence") {
       const e = JAVA_ESCAPES[c.text.slice(1)];
       if (e === undefined) return undefined;
@@ -62,8 +65,9 @@ function literal(lang: StatementLanguage, n: Node): Prim | undefined {
   switch (n.type) {
     case "decimal_integer_literal":
     case "int_literal":
+    case "integer_literal":
     case "integer": {
-      const t = n.text.replace(/_/g, "").replace(/[lL]$/, "");
+      const t = n.text.replace(/_/g, "").replace(/([iu](8|16|32|64|128|size)|[uUlL]+)$/, "");
       return /^\d+$/.test(t) ? Number(t) : undefined;
     }
     case "decimal_floating_point_literal":
@@ -76,6 +80,11 @@ function literal(lang: StatementLanguage, n: Node): Prim | undefined {
       return true;
     case "false":
       return false;
+    case "boolean_literal":
+    case "boolean":
+      return /^true$/i.test(n.text) ? true : /^false$/i.test(n.text) ? false : undefined;
+    case "verbatim_string_literal":
+      return n.text.slice(2, -1).replace(/""/g, '"');
     case "character_literal": {
       const body = n.text.slice(1, -1);
       if (body.length === 1) return body;
@@ -83,6 +92,7 @@ function literal(lang: StatementLanguage, n: Node): Prim | undefined {
     }
     case "string_literal":
     case "string":
+    case "encapsed_string":
     case "interpreted_string_literal":
     case "raw_string_literal":
       return stringText(lang, n);
@@ -101,26 +111,34 @@ function binary(lang: StatementLanguage, op: string, a: Prim, b: Prim): Prim | u
     case "+":
       if (nums) return a + b;
       if (typeof a === "string" && typeof b === "string") return a + b;
-      // Java and Go build strings with +; Python rejects str + int; a Java char + int is arithmetic
-      if (lang === "java" && (typeof a === "string" || typeof b === "string")) {
+      // Java, Kotlin and C# build strings with + from any value; Python, Ruby and Go reject str + int; a Java char + int is arithmetic
+      if ((lang === "java" || lang === "kotlin" || lang === "csharp") && (typeof a === "string" || typeof b === "string")) {
         const other = typeof a === "string" ? b : a;
         const str = typeof a === "string" ? a : (b as string);
-        if (typeof other === "number" && str.length === 1) return undefined;
+        if (typeof other === "number" && str.length === 1 && lang === "java") return undefined;
         return String(a) + String(b);
       }
       return undefined;
+    case ".": {
+      // PHP concatenation: strings and integers
+      if (lang !== "php") return undefined;
+      const text = (x: Prim) => (typeof x === "string" ? x : isInt(x) ? String(x) : undefined);
+      const [x, y] = [text(a), text(b)];
+      return x === undefined || y === undefined ? undefined : x + y;
+    }
     case "-":
       return nums ? a - b : undefined;
     case "*":
       return nums ? a * b : undefined;
     case "/":
       if (!nums || b === 0) return undefined;
-      return lang !== "python" && isInt(a) && isInt(b) ? Math.trunc(a / b) : a / b;
+      if (lang === "python" || lang === "php" || !isInt(a) || !isInt(b)) return a / b;
+      return lang === "ruby" ? Math.floor(a / b) : Math.trunc(a / b);
     case "//":
       return nums && b !== 0 ? Math.floor(a / b) : undefined;
     case "%":
       if (!nums || b === 0) return undefined;
-      return lang === "python" ? ((a % b) + b) % b : a % b;
+      return lang === "python" || lang === "ruby" ? ((a % b) + b) % b : a % b;
     case "<":
       return nums || (lang !== "java" && typeof a === "string" && typeof b === "string") ? a < b : undefined;
     case "<=":
@@ -129,6 +147,9 @@ function binary(lang: StatementLanguage, op: string, a: Prim, b: Prim): Prim | u
       return nums || (lang !== "java" && typeof a === "string" && typeof b === "string") ? a > b : undefined;
     case ">=":
       return nums || (lang !== "java" && typeof a === "string" && typeof b === "string") ? a >= b : undefined;
+    case "===":
+    case "!==":
+      return typeof a === typeof b ? (op === "===" ? a === b : a !== b) : op === "!==";
     case "==":
     case "!=": {
       // Java == compares String references, not their text
@@ -168,44 +189,59 @@ export function fold(lang: StatementLanguage, n: Node | null, lookup: Lookup): V
   const lit = literal(lang, n);
   if (lit !== undefined) return [lit];
   const f = (x: Node | null) => fold(lang, x, lookup);
+  if (isId(lang, n)) return lookup(n);
   switch (n.type) {
-    case "identifier":
-      return lookup(n);
     case "parenthesized_expression": {
       const inner = named(n);
       return inner.length === 1 ? f(inner[0]!) : null;
     }
     case "unary_expression":
     case "unary_operator":
-    case "not_operator": {
-      const operand = n.childForFieldName("operand") ?? n.childForFieldName("argument");
-      const op = n.type === "not_operator" ? "!" : (n.childForFieldName("operator")?.text ?? n.text.slice(0, 1));
+    case "not_operator":
+    case "prefix_unary_expression":
+    case "prefix_expression":
+    case "unary_op_expression":
+    case "unary": {
+      const operand = n.childForFieldName("operand") ?? n.childForFieldName("argument") ?? named(n)[0] ?? null;
+      const token = n.childForFieldName("operator")?.text ?? n.children.find((c) => c !== null && !c.isNamed)?.type ?? "";
+      const op = n.type === "not_operator" || token === "not" ? "!" : token;
       const v = f(operand);
       if (v === null) return null;
-      if (op === "!") return map(v, (x) => !truthy(x));
+      if (op === "!") return map(v, (x) => !truthy(x, lang));
       if (op === "-") return map(v, (x) => (typeof x === "number" ? -x : undefined));
       if (op === "+") return map(v, (x) => (typeof x === "number" ? x : undefined));
       return null;
     }
     case "binary_expression":
     case "binary_operator":
-    case "boolean_operator": {
-      const op = n.childForFieldName("operator")?.text ?? "";
-      const left = f(n.childForFieldName("left"));
+    case "boolean_operator":
+    case "binary":
+    case "equality_expression":
+    case "comparison_expression":
+    case "conjunction_expression":
+    case "disjunction_expression":
+    case "additive_expression":
+    case "multiplicative_expression": {
+      // Kotlin's operands and operator have no fields
+      const [l, r] = n.childForFieldName("left") ? [n.childForFieldName("left"), n.childForFieldName("right")] : [named(n)[0] ?? null, named(n)[1] ?? null];
+      const op = n.childForFieldName("operator")?.text ?? n.children.find((c) => c !== null && !c.isNamed)?.type ?? "";
+      const left = f(l);
+      // Python and Ruby and/or yield an operand, the other languages a boolean
+      const operand = lang === "python" || lang === "ruby";
       if (op === "&&" || op === "||" || op === "and" || op === "or") {
-        const d = decided(left);
+        const d = decided(left, lang);
         const and = op === "&&" || op === "and";
         // short circuit: false && x, true || x
-        if (d !== null && d !== and) return lang === "python" ? left : [d];
-        const right = f(n.childForFieldName("right"));
+        if (d !== null && d !== and) return operand ? left : [d];
+        const right = f(r);
         if (d === null) {
-          const r = decided(right);
-          // x && false, x || true (Java and Go: the operands have no side effects that matter here)
-          return lang !== "python" && r !== null && r !== and ? [r] : null;
+          const rd = decided(right, lang);
+          // x && false, x || true (the operands have no side effects that matter here)
+          return !operand && rd !== null && rd !== and ? [rd] : null;
         }
-        return lang === "python" ? right : right === null ? null : map(right, truthy);
+        return operand ? right : right === null ? null : map(right, (x) => truthy(x, lang));
       }
-      const right = f(n.childForFieldName("right"));
+      const right = f(r);
       return left === null || right === null ? null : product(left, right, (a, b) => binary(lang, op, a, b));
     }
     case "comparison_operator": {
@@ -237,7 +273,7 @@ export function fold(lang: StatementLanguage, n: Node | null, lookup: Lookup): V
       const { condition, branches } = cond(n);
       const [yes, no] = branches;
       if (!yes || !no) return null;
-      const d = decided(f(condition));
+      const d = decided(f(condition), lang);
       if (d !== null) return f(d ? yes : no);
       return joinValues(f(yes), f(no));
     }

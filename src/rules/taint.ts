@@ -54,7 +54,8 @@ export function symbolAt(symbols: readonly SymbolFact[], line: number): SymbolFa
 }
 
 /**
- * Source-to-sink taint findings: TS/JS through the compiler, Python, Go and Java through tree-sitter scopes, both
+ * Source-to-sink taint findings: TS/JS through the compiler, Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP through
+ * tree-sitter scopes, both
  * inter-procedural over resolved project calls. One finding per rule, sink call and source; the evidence holds the source, the
  * assignments it went through, and the call path from the analyzed function to the sink.
  */

@@ -3,7 +3,23 @@ import type { Grammars } from "../lang/treesitter.ts";
 import type { EdgeFact, SymbolFact } from "../model.ts";
 import { decided, fold, joinValues, type Prim, type Values } from "./fold-syntax.ts";
 import { Bindings, definitionNode } from "./stmt-syntax.ts";
-import { callParts, fieldNodes, named, parameterNodes, rootName, syntaxChain, VOCAB, type StatementLanguage } from "./syntax-lang.ts";
+import {
+  bodyOf,
+  callParts,
+  exitKind,
+  formatNames,
+  isBlock,
+  isId,
+  named,
+  parameterNodes,
+  rootName,
+  syntaxChain,
+  tailValue,
+  VOCAB,
+  type Assign,
+  type CallParts,
+  type StatementLanguage,
+} from "./syntax-lang.ts";
 import {
   applies,
   FIXED_ORIGIN,
@@ -62,8 +78,9 @@ interface Ctx {
 }
 
 /**
- * Taint for Python, Go and Java on tree-sitter trees: variables are keyed by the scope that binds them; values flow
- * through assignments, string building (concatenation, f-strings, format calls, builders) and calls. A call along a
+ * Taint for the tree-sitter statement languages (Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP): variables are keyed
+ * by the scope that binds them; values flow through assignments, string building (concatenation, interpolation,
+ * format calls and macros, builders) and calls. A call along a
  * resolved edge (scope or lsp, confidence >= 0.75) runs the callee with the taint of its arguments and receiver and
  * yields the taint of its returns; other calls propagate the taint of their arguments and receiver.
  */
@@ -126,8 +143,9 @@ export class SyntaxTaintAnalyzer {
   /** Analyzes every outermost function of a file with untainted parameters (sources inside, and parameter sources). */
   analyzeFile(file: string, lang: StatementLanguage): void {
     const v = VOCAB[lang];
+    // outermost functions, and blocks outside any function (Sinatra routes, Ktor modules at top level)
     const visit = (n: Node): void => {
-      if (v.functions.has(n.type)) {
+      if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
         this.run(n, file, lang, [], new Map(), [], SCOPE_TAINT_CONFIDENCE);
         return;
       }
@@ -172,11 +190,12 @@ export class SyntaxTaintAnalyzer {
       const t = union(params[i], keywords.get(p.name.text), sources.get(p.name.text), p.value ? this.eval(p.value, ctx) : undefined);
       if (t.size > 0) ctx.env.set(this.key(p.name, ctx), t);
     });
-    const body = fn.childForFieldName("body");
+    const body = bodyOf(lang, fn);
     if (body) {
-      this.walk(body, ctx);
-      // an expression body (lambda) is its return value
-      if (VOCAB[lang].lambdas.has(fn.type) && body.type !== "block") ctx.ret = union(ctx.ret, this.eval(body, ctx));
+      const live = this.walk(body, ctx);
+      // an expression body, a Rust tail expression, a Ruby method's last statement: the return value
+      const tail = tailValue(lang, fn, body);
+      if (tail && live) ctx.ret = union(ctx.ret, this.eval(tail, ctx));
     }
     this.memo.set(key, ctx.ret);
     return ctx.ret;
@@ -191,18 +210,19 @@ export class SyntaxTaintAnalyzer {
     return new Map(rules.map((r) => [r, trace]));
   }
 
-  /** Spring annotations on Java parameters, and every parameter of a FastAPI route except Depends(...). */
+  /**
+   * Parameters a framework fills from the request: Spring annotations (Java, Kotlin), ASP.NET [From*] attributes,
+   * PHP attributes, Rust extractor types (Query<T>, Json<T>), and every parameter of a FastAPI route except Depends(...).
+   */
   private parameterSources(fn: Node, file: string, lang: StatementLanguage): Map<string, Taint> {
     const out = new Map<string, Taint>();
-    if (lang === "java") {
-      for (const p of named(fn.childForFieldName("parameters"))) {
-        const mods = named(p).find((c) => c.type === "modifiers") ?? null;
-        const annotations = named(mods).map((a) => a.childForFieldName("name")?.text ?? "");
-        const m = this.cfg.paramSources.find((s) => s.languages.has(lang) && annotations.some((a) => s.decorator.test(a)));
-        const name = p.childForFieldName("name")?.text;
-        if (m && name) out.set(name, this.source(m.rules, p, file));
+    if (lang !== "python") {
+      for (const p of parameterNodes(lang, fn)) {
+        const marks = parameterMarks(lang, p.node);
+        const m = marks.length > 0 ? this.cfg.paramSources.find((s) => s.languages.has(lang) && marks.some((a) => s.decorator.test(a))) : undefined;
+        if (m) out.set(p.name.text, this.source(m.rules, p.node, file));
       }
-    } else if (lang === "python" && fn.parent?.type === "decorated_definition") {
+    } else if (fn.parent?.type === "decorated_definition") {
       const decorators = named(fn.parent)
         .filter((d) => d.type === "decorator")
         .map((d) => syntaxChain(d.text.replace(/^@/, "")));
@@ -263,31 +283,52 @@ export class SyntaxTaintAnalyzer {
 
   eval(n: Node, ctx: Ctx): Taint {
     const v = VOCAB[ctx.lang];
-    if (n.type === "identifier") return ctx.env.get(this.key(n, ctx)) ?? EMPTY;
-    if (v.calls[n.type]) return this.evalCall(n, ctx);
-    if (v.members[n.type] !== undefined) {
+    if (isId(ctx.lang, n)) {
+      const key = ctx.scopes.key(n);
+      const t = ctx.env.get(key ?? `^${n.text}`);
+      if (t) return t;
+      // a name bound nowhere in the function: a request global (params, $_GET)
+      const src = key === null ? this.matchSource(n.text, ctx.lang) : undefined;
+      return src ? this.source(src.rules, n, ctx.file) : EMPTY;
+    }
+    if (v.calls.has(n.type)) return this.evalCall(n, ctx);
+    if (v.members[n.type]) {
       const element = this.element(n, ctx);
       if (element) return element;
       const src = this.matchSource(syntaxChain(n.text), ctx.lang);
       if (src) return this.source(src.rules, n, ctx.file);
-      const obj = n.childForFieldName(v.members[n.type]!);
+      const obj = v.members[n.type]!(n);
       return obj ? this.eval(obj, ctx) : EMPTY;
     }
     if (v.lambdas.has(n.type) || v.functions.has(n.type)) return EMPTY;
+    if (isNumericCast(n)) return EMPTY;
     const cond = v.conditionals[n.type];
     if (cond) {
       const { condition, branches } = cond(n);
-      const d = branches.length === 2 ? decided(this.fold(condition, ctx)) : null;
+      const d = branches.length === 2 ? decided(this.fold(condition, ctx), ctx.lang) : null;
       if (d !== null) return this.eval(branches[d ? 0 : 1]!, ctx);
     }
+    // if, match and when as expressions: the values their branches yield, not their conditions
+    const values = branchValues(ctx.lang, n);
+    if (values) return union(...values.map((c) => this.eval(c, ctx)));
     return union(...named(n).map((c) => this.eval(c, ctx)));
+  }
+
+  /** Rust format!("{name}") reads the variable name. */
+  private formatNames(parts: CallParts, ctx: Ctx): Taint {
+    const out: Taint[] = [];
+    for (const a of parts.positional) for (const name of formatNames(ctx.lang, a)) out.push(ctx.env.get(ctx.scopes.keyAt(name, a.startIndex, a) ?? `^${name}`) ?? EMPTY);
+    return union(...out);
   }
 
   private evalCall(call: Node, ctx: Ctx): Taint {
     const info = this.callInfo(call, ctx);
     const lang = ctx.lang;
-    const callSource =
-      this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang);
+    const sanitizer = this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
+    // a sanitizer on a source chain (params[:id].to_i) cleans it: the chain is no source then
+    const callSource = sanitizer
+      ? undefined
+      : (this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang));
     if (callSource) return this.source(callSource.rules, call, ctx.file);
     const parts = callParts(lang, call);
     if (!info.target) {
@@ -297,15 +338,14 @@ export class SyntaxTaintAnalyzer {
     const args = parts.positional.map((a) => this.eval(a, ctx));
     const keywords = new Map([...parts.keywords].map(([k, a]) => [k, this.eval(a, ctx)] as const));
     const receiver = parts.receiver ? this.eval(parts.receiver, ctx) : EMPTY;
-    const all = union(...args, ...keywords.values(), receiver);
-    const sanitizer = this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
+    const all = union(...args, ...keywords.values(), receiver, this.formatNames(parts, ctx));
     if (sanitizer) return without(all, sanitizer.rules);
     const target = info.target && this.sites.symbol(info.target.toId);
     if (target) {
-      // self, cls and Go receivers take the receiver; the arguments fill the remaining parameters
+      // self, cls, Rust self and Go receivers take the receiver; the arguments fill the remaining parameters
       const params = parameterNodes(lang, definitionNode(lang, this.tree(target.file, lang), target));
       const first = params[0]?.name.text ?? "";
-      const bound = target.kind === "method" && ((lang === "python" && SELF.test(first)) || lang === "go");
+      const bound = target.kind === "method" && ((lang === "python" && SELF.test(first)) || lang === "go" || (lang === "rust" && first === "self"));
       const frame = { file: ctx.file, fnStart: ctx.fnStart, at: call.startPosition.row + 1 };
       const confidence = Math.min(ctx.confidence, info.target!.provenance.confidence);
       return this.analyze(target, lang, bound ? [receiver, ...args] : args, keywords, [...ctx.frames, frame], confidence);
@@ -321,18 +361,16 @@ export class SyntaxTaintAnalyzer {
 
   /** The known element a constant index or key reads: a[1], m["k"]. */
   private elementItem(n: Node, ctx: Ctx): Item | undefined {
-    const index = INDEX_FIELD[n.type];
-    if (index === undefined) return undefined;
-    const obj = n.childForFieldName(VOCAB[ctx.lang].members[n.type]!);
-    if (obj?.type !== "identifier") return undefined;
-    const shape = ctx.shapes.get(this.key(obj, ctx));
-    const key = this.constant(n.childForFieldName(index), ctx);
+    const el = elementParts(n);
+    if (!el || !el.obj || !isId(ctx.lang, el.obj)) return undefined;
+    const shape = ctx.shapes.get(this.key(el.obj, ctx));
+    const key = this.constant(el.index, ctx);
     return shape && key !== undefined ? (pick(shape, key, ctx.lang) ?? { taint: EMPTY, values: null }) : undefined;
   }
 
   /** The known elements of a sequence variable or of a constant slice of one (Go s[1:], Python s[1:]). */
   private items(n: Node, ctx: Ctx): readonly Item[] | undefined {
-    if (n.type === "identifier") {
+    if (isId(ctx.lang, n)) {
       const s = ctx.shapes.get(this.key(n, ctx));
       return s?.k === "seq" ? s.items : undefined;
     }
@@ -385,8 +423,35 @@ export class SyntaxTaintAnalyzer {
       }
       case "cast_expression":
       case "array_creation_expression": {
+        if (lang === "csharp") {
+          const init = named(n).find((c) => c.type === "initializer_expression");
+          return init ? seq(named(init)) : undefined;
+        }
+        if (lang === "php") {
+          const els = named(n);
+          if (!els.every((e) => e.type === "array_element_initializer" && !SPREAD.test(named(e)[0]?.type ?? ""))) return undefined;
+          if (els.every((e) => named(e).length === 1)) return seq(els.map((e) => named(e)[0]!));
+          return els.every((e) => named(e).length === 2) ? map(els.map((e) => [named(e)[0], named(e)[1]] as const)) : undefined;
+        }
         const value = n.childForFieldName("value");
         return value ? this.shapeOf(value, ctx) : undefined;
+      }
+      case "implicit_array_creation_expression": {
+        const init = named(n).find((c) => c.type === "initializer_expression");
+        return init ? seq(named(init)) : undefined;
+      }
+      case "array":
+        return lang === "ruby" && !named(n).some((c) => SPREAD.test(c.type)) ? seq(named(n)) : undefined;
+      case "hash": {
+        if (lang !== "ruby") return undefined;
+        const els = named(n);
+        return els.every((e) => e.type === "pair" && e.childForFieldName("key")?.type !== "hash_key_symbol")
+          ? map(els.map((e) => [e.childForFieldName("key"), e.childForFieldName("value")] as const))
+          : undefined;
+      }
+      case "macro_invocation": {
+        const p = callParts(lang, n);
+        return p.chain === "vec" ? seq(p.positional) : undefined;
       }
       case "array_initializer":
         return seq(named(n));
@@ -420,9 +485,12 @@ export class SyntaxTaintAnalyzer {
         return undefined;
       }
       case "call_expression": {
-        // Go: append(s, a, b) extends the known elements of s
         const p = callParts(lang, n);
-        const base = p.chain === "append" && p.positional[0]?.type === "identifier" ? ctx.shapes.get(this.key(p.positional[0], ctx)) : undefined;
+        if (lang === "kotlin") return /^(listOf|mutableListOf|arrayListOf|arrayOf)$/.test(p.chain) && !p.positional.some((a) => SPREAD.test(a.type)) ? seq(p.positional) : undefined;
+        if (lang !== "go") return undefined;
+        // Go: append(s, a, b) extends the known elements of s
+        const first = p.positional[0];
+        const base = p.chain === "append" && first && isId(lang, first) ? ctx.shapes.get(this.key(first, ctx)) : undefined;
         if (base?.k !== "seq" || p.positional.some((a) => a.type === "variadic_argument")) return undefined;
         return { k: "seq", items: [...base.items, ...p.positional.slice(1).map((a) => this.item(a, ctx))] };
       }
@@ -441,9 +509,9 @@ export class SyntaxTaintAnalyzer {
   }
 
   /** get(i), get(k), getOrDefault(k, d) and pop() on a variable whose elements are known. */
-  private lookup(parts: ReturnType<typeof callParts>, ctx: Ctx): Taint | undefined {
+  private lookup(parts: CallParts, ctx: Ctx): Taint | undefined {
     const recv = parts.receiver;
-    if (recv?.type !== "identifier") return undefined;
+    if (!recv || !isId(ctx.lang, recv)) return undefined;
     const shape = ctx.shapes.get(this.key(recv, ctx));
     if (!shape) return undefined;
     const [a, b] = parts.positional;
@@ -457,9 +525,9 @@ export class SyntaxTaintAnalyzer {
   }
 
   /** Applies a method call to the known elements of its receiver; false when the receiver has none (any more). */
-  private mutate(parts: ReturnType<typeof callParts>, ctx: Ctx): boolean {
+  private mutate(parts: CallParts, ctx: Ctx): boolean {
     const recv = parts.receiver;
-    if (recv?.type !== "identifier") return false;
+    if (!recv || !isId(ctx.lang, recv)) return false;
     const key = this.key(recv, ctx);
     const shape = ctx.shapes.get(key);
     if (!shape) return false;
@@ -474,7 +542,7 @@ export class SyntaxTaintAnalyzer {
     return true;
   }
 
-  private applied(shape: Shape, parts: ReturnType<typeof callParts>, ctx: Ctx): Shape | "same" | undefined {
+  private applied(shape: Shape, parts: CallParts, ctx: Ctx): Shape | "same" | undefined {
     const args = parts.positional;
     const index = (n: Node | undefined, len: number, insert: boolean): number | undefined => {
       const i = this.constant(n, ctx);
@@ -546,13 +614,17 @@ export class SyntaxTaintAnalyzer {
 
   private targets(n: Node | null, ctx: Ctx): Node[] {
     if (!n) return [];
-    if (n.type === "identifier") return [n];
-    if (VOCAB[ctx.lang].members[n.type] !== undefined) {
+    if (isId(ctx.lang, n)) return ctx.lang === "rust" && /^[A-Z]/.test(n.text) ? [] : [n];
+    if (VOCAB[ctx.lang].members[n.type]) {
       // a write into obj.x or obj[i] taints obj
       const root = rootName(ctx.lang, n);
       return root ? [root] : [];
     }
-    return named(n).flatMap((c) => this.targets(c, ctx));
+    // the type of a Rust tuple struct pattern (Some(x)) or of a declaration is no target
+    const type = n.childForFieldName("type");
+    return named(n)
+      .filter((c) => c.id !== type?.id)
+      .flatMap((c) => this.targets(c, ctx));
   }
 
   /** Taint written into left (whole: replaces; otherwise added); the constants, elements and aliases of its variables are forgotten. */
@@ -560,7 +632,7 @@ export class SyntaxTaintAnalyzer {
     for (const id of this.targets(left, ctx)) {
       const key = this.key(id, ctx);
       const step = through(t, `${id.text} = ... (${ctx.file}:${line})`);
-      const whole = left !== null && left.type === "identifier";
+      const whole = left !== null && isId(ctx.lang, left);
       ctx.env.set(key, whole && !augmented ? step : union(ctx.env.get(key), step));
       ctx.consts.delete(key);
       ctx.shapes.delete(key);
@@ -571,11 +643,11 @@ export class SyntaxTaintAnalyzer {
   /** One target of an assignment with its own value. */
   private bind(left: Node, right: Node | null, augmented: boolean, line: number, ctx: Ctx): void {
     const t = right ? this.eval(right, ctx) : EMPTY;
-    if (left.type === "identifier" && !augmented) {
+    if (isId(ctx.lang, left) && !augmented) {
       const key = this.key(left, ctx);
       const values = right ? this.fold(right, ctx) : null;
       // a collection assigned to a second name is shared: neither name keeps its known elements
-      if (right?.type === "identifier") ctx.shapes.delete(this.key(right, ctx));
+      if (right && isId(ctx.lang, right)) ctx.shapes.delete(this.key(right, ctx));
       const shape = right ? this.shapeOf(right, ctx) : undefined;
       const origin = right ? this.originOf(right, ctx) : undefined;
       this.assign(left, t, false, line, ctx);
@@ -584,13 +656,12 @@ export class SyntaxTaintAnalyzer {
       if (origin !== undefined) ctx.origins.set(key, origin);
       return;
     }
-    const index = INDEX_FIELD[left.type];
-    const obj = index !== undefined ? left.childForFieldName(VOCAB[ctx.lang].members[left.type]!) : null;
-    if (obj?.type === "identifier" && !augmented) {
+    const el = elementParts(left);
+    if (el?.obj && isId(ctx.lang, el.obj) && !augmented) {
       // a[i] = x, m[k] = v on known elements
-      const key = this.key(obj, ctx);
+      const key = this.key(el.obj, ctx);
       const shape = ctx.shapes.get(key);
-      const at = this.constant(left.childForFieldName(index!), ctx);
+      const at = this.constant(el.index, ctx);
       if (shape && at !== undefined && right) {
         const item = this.item(right, ctx);
         let next: Shape | undefined;
@@ -614,21 +685,21 @@ export class SyntaxTaintAnalyzer {
       const value = n.childForFieldName("value");
       return value ? this.originOf(value, ctx) : undefined;
     }
-    if (n.type === "identifier") return ctx.origins.get(this.key(n, ctx));
+    if (isId(ctx.lang, n)) return ctx.origins.get(this.key(n, ctx));
     let chain: string | undefined;
-    if (v.calls[n.type]) {
+    if (v.calls.has(n.type)) {
       const p = callParts(ctx.lang, n);
       chain = this.aliased(p.chain, p.receiver, ctx);
-    } else if (v.members[n.type] !== undefined && INDEX_FIELD[n.type] === undefined) chain = syntaxChain(n.text);
+    } else if (v.members[n.type] && !elementParts(n)) chain = syntaxChain(n.text);
     return chain !== undefined && /^[\w$]+(\.[\w$]+)*$/.test(chain) ? chain : undefined;
   }
 
-  private assignment(n: Node, shape: { left: string; right: string }, ctx: Ctx): void {
-    const right = n.childForFieldName(shape.right);
+  private assignment(n: Node, a: Assign, ctx: Ctx): void {
+    const right = a.right;
     if (right) this.walk(right, ctx);
-    const augmented = n.type === "augmented_assignment" || ((n.type === "assignment_statement" || n.type === "assignment_expression") && (n.childForFieldName("operator")?.text ?? "=") !== "=");
+    const augmented = a.augmented;
     const line = n.startPosition.row + 1;
-    for (const left of fieldNodes(n, shape.left)) {
+    for (const left of a.left) {
       // a, b = x, y and Go's a, b := x, y pair each target with its value
       const ls = LIST.test(left.type) ? named(left) : [left];
       const rs = right && LIST.test(right.type) ? named(right) : right ? [right] : [];
@@ -644,7 +715,7 @@ export class SyntaxTaintAnalyzer {
     if (v.functions.has(n.type) || v.lambdas.has(n.type)) {
       // closures run with the enclosing environment; their returns are not the enclosing function's
       const ret = ctx.ret;
-      const body = n.childForFieldName("body");
+      const body = bodyOf(ctx.lang, n);
       if (body) {
         const saved = snapshot(ctx);
         this.walk(body, ctx);
@@ -655,16 +726,18 @@ export class SyntaxTaintAnalyzer {
     }
     const flow = this.control(n, ctx);
     if (flow !== undefined) return flow;
-    const assign = v.assigns[n.type];
+    const assign = v.assigns[n.type]?.(n);
     if (assign) {
       this.assignment(n, assign, ctx);
       return true;
     }
-    if (v.updates.has(n.type)) {
-      for (const id of this.targets(named(n)[0] ?? null, ctx)) ctx.consts.delete(this.key(id, ctx));
+    const updated = v.updates[n.type]?.(n);
+    if (updated) {
+      for (const id of this.targets(updated, ctx)) ctx.consts.delete(this.key(id, ctx));
       return true;
     }
-    if (n.type === "return_statement" || n.type === "yield_statement") {
+    const exit = exitKind(n);
+    if (exit === "return" || n.type === "yield_statement") {
       for (const c of named(n)) {
         this.walk(c, ctx);
         ctx.ret = union(ctx.ret, this.eval(c, ctx));
@@ -681,28 +754,39 @@ export class SyntaxTaintAnalyzer {
     if (cond) {
       const { condition, branches } = cond(n);
       if (condition) this.walk(condition, ctx);
-      const d = branches.length === 2 ? decided(this.fold(condition, ctx)) : null;
+      const d = branches.length === 2 ? decided(this.fold(condition, ctx), ctx.lang) : null;
       branches.forEach((b, i) => {
         if (d === null || d === (i === 0)) this.walk(b, ctx);
       });
       return true;
     }
     for (const c of named(n)) if (!this.walk(c, ctx)) return false;
-    if (v.calls[n.type]) {
+    if (v.calls.has(n.type)) {
       const parts = callParts(ctx.lang, n);
       const t = this.evalCall(n, ctx);
       // a builder or collection method taints its receiver variable
       if (!this.mutate(parts, ctx) && parts.receiver && v.mutating.test(parts.member)) this.assign(rootName(ctx.lang, parts.receiver), t, true, n.startPosition.row + 1, ctx);
       this.callSinks(n, ctx);
       // a project function may change a collection it is passed
-      if (this.callInfo(n, ctx).target) for (const a of parts.positional) if (a.type === "identifier") ctx.shapes.delete(this.key(a, ctx));
+      if (this.callInfo(n, ctx).target) for (const a of parts.positional) if (isId(ctx.lang, a)) ctx.shapes.delete(this.key(a, ctx));
     }
-    if (n.type === "throw_statement" || n.type === "raise_statement") return false;
-    if (n.type === "expression_statement") {
-      const call = named(n)[0];
-      if (call && v.calls[call.type] && v.exits.test(callParts(ctx.lang, call).chain)) return false;
+    // Ruby: s << x appends to s
+    if (ctx.lang === "ruby" && n.type === "binary" && n.childForFieldName("operator")?.text === "<<") {
+      const left = n.childForFieldName("left");
+      const right = n.childForFieldName("right");
+      if (left && isId(ctx.lang, left)) this.assign(left, right ? this.eval(right, ctx) : EMPTY, true, n.startPosition.row + 1, ctx);
     }
-    return true;
+    if (exit === "throw") return false;
+    return !this.exitsHere(n, ctx);
+  }
+
+  /** A statement that calls something that never returns: sys.exit(1), panic!(..), die(..), a bare Ruby raise. */
+  private exitsHere(n: Node, ctx: Ctx): boolean {
+    const v = VOCAB[ctx.lang];
+    const statement = n.parent !== null && isBlock(ctx.lang, n.parent);
+    const call = n.type === "expression_statement" ? named(n)[0] : statement ? n : undefined;
+    if (call && v.calls.has(call.type)) return v.exits.test(callParts(ctx.lang, call).chain);
+    return ctx.lang === "ruby" && statement && n.type === "identifier" && v.exits.test(n.text);
   }
 
   private walkAll(stmts: readonly Node[], ctx: Ctx): boolean {
@@ -726,22 +810,99 @@ export class SyntaxTaintAnalyzer {
   /** Control flow statements: branches run on copies of the state and join where they meet; undefined for other nodes. */
   private control(n: Node, ctx: Ctx): boolean | undefined {
     const f = (name: string) => n.childForFieldName(name);
+    const lang = ctx.lang;
+    const line = n.startPosition.row + 1;
     switch (n.type) {
       case "if_statement": {
-        if (ctx.lang === "go" && f("initializer")) this.walk(f("initializer")!, ctx);
-        const clauses = [{ cond: f("condition"), body: f("consequence") }];
+        if (lang === "go" && f("initializer")) this.walk(f("initializer")!, ctx);
+        const clauses = [{ cond: f("condition"), body: lang === "php" ? f("body") : f("consequence") }];
         let els: Node | null = null;
-        if (ctx.lang === "python") {
-          for (const alt of fieldNodes(n, "alternative")) {
-            if (alt.type === "elif_clause") clauses.push({ cond: alt.childForFieldName("condition"), body: alt.childForFieldName("consequence") });
+        if (lang === "python" || lang === "php") {
+          for (const alt of kids(n, "alternative")) {
+            if (alt.type === "elif_clause" || alt.type === "else_if_clause") clauses.push({ cond: alt.childForFieldName("condition"), body: alt.childForFieldName(lang === "php" ? "body" : "consequence") });
             else els = alt.childForFieldName("body");
           }
         } else els = f("alternative");
         return this.choose(clauses, els, ctx);
       }
+      case "if_expression": {
+        if (lang === "kotlin") {
+          const bodies = named(n).filter((c) => c.type === "control_structure_body");
+          const cond = named(n).find((c) => c.type !== "control_structure_body") ?? null;
+          return this.choose([{ cond, body: bodies[0] ?? null }], bodies[1] ?? null, ctx);
+        }
+        // Rust: else if chains nest in else clauses
+        const clauses: { cond: Node | null; body: Node | null }[] = [];
+        let els: Node | null = null;
+        for (let cur: Node | null = n; cur; ) {
+          clauses.push({ cond: cur.childForFieldName("condition"), body: cur.childForFieldName("consequence") });
+          const alt: Node | null = named(cur.childForFieldName("alternative"))[0] ?? null;
+          if (alt?.type === "if_expression") cur = alt;
+          else {
+            els = alt;
+            cur = null;
+          }
+        }
+        return this.choose(clauses, els, ctx);
+      }
+      case "if":
+      case "unless": {
+        // Ruby: an unless clause runs when its condition fails, so it is never decided
+        const clauses: { cond: Node | null; body: Node | null }[] = [];
+        let els: Node | null = null;
+        for (let cur: Node | null = n; cur; ) {
+          const cond = cur.childForFieldName("condition");
+          if (cur.type === "unless" && cond) this.walk(cond, ctx);
+          clauses.push({ cond: cur.type === "unless" ? null : cond, body: cur.childForFieldName("consequence") });
+          const alt: Node | null = cur.childForFieldName("alternative");
+          if (alt?.type === "elsif") cur = alt;
+          else {
+            els = alt;
+            cur = null;
+          }
+        }
+        return this.choose(clauses, els, ctx);
+      }
+      case "if_modifier":
+      case "unless_modifier": {
+        const cond = f("condition");
+        if (n.type === "unless_modifier" && cond) this.walk(cond, ctx);
+        return this.choose([{ cond: n.type === "if_modifier" ? cond : null, body: f("body") }], null, ctx);
+      }
       case "switch_expression":
       case "switch_statement": {
-        if (ctx.lang !== "java") return undefined;
+        if (lang === "csharp") {
+          if (n.type === "switch_expression") return undefined;
+          const value = f("value");
+          if (value) this.walk(value, ctx);
+          const cases = named(f("body"))
+            .filter((s) => s.type === "switch_section")
+            .map((s): Case => {
+              const all = named(s);
+              const stmts = all.filter((c) => /_statement$|^block$/.test(c.type));
+              const labels = all.filter((c) => !stmts.includes(c) && c.type !== "when_clause");
+              return {
+                stmts,
+                isDefault: s.children[0]?.type === "default",
+                labels: labels.map((l) => (l.type === "constant_pattern" ? this.fold(named(l)[0] ?? null, ctx) : null)),
+                falls: stmts.length === 0,
+              };
+            });
+          return this.cases(cases, value ? this.fold(value, ctx) : null, true, ctx);
+        }
+        if (lang === "php") {
+          const cond = f("condition");
+          if (cond) this.walk(cond, ctx);
+          const cases = named(f("body"))
+            .filter((c) => c.type === "case_statement" || c.type === "default_statement")
+            .map((c): Case => {
+              const value = c.childForFieldName("value");
+              const stmts = named(c).filter((x) => x.id !== value?.id);
+              return { stmts, isDefault: c.type === "default_statement", labels: value ? [this.fold(value, ctx)] : [], falls: !endsIn(lang, stmts, JUMPS) };
+            });
+          return this.cases(cases, cond ? this.fold(cond, ctx) : null, true, ctx);
+        }
+        if (lang !== "java") return undefined;
         const cond = f("condition");
         if (cond) this.walk(cond, ctx);
         const cases = named(f("body"))
@@ -753,7 +914,7 @@ export class SyntaxTaintAnalyzer {
               stmts,
               isDefault: labels.some((l) => /^default\b/.test(l.text)),
               labels: labels.flatMap((l) => named(l)).map((e) => this.fold(e, ctx)),
-              falls: g.type === "switch_block_statement_group" && !endsIn(stmts, JUMPS),
+              falls: g.type === "switch_block_statement_group" && !endsIn(lang, stmts, JUMPS),
             };
           });
         return this.cases(cases, cond ? this.fold(cond, ctx) : null, true, ctx);
@@ -765,14 +926,14 @@ export class SyntaxTaintAnalyzer {
         for (const h of named(n)) if (!/_case$/.test(h.type)) this.walk(h, ctx);
         const value = n.type === "expression_switch_statement" ? f("value") : null;
         const cases = cs.map((c): Case => {
-          const labelNodes = [...fieldNodes(c, "value"), ...fieldNodes(c, "type"), ...fieldNodes(c, "communication")];
+          const labelNodes = [...kids(c, "value"), ...kids(c, "type"), ...kids(c, "communication")];
           const stmts = named(c).filter((x) => !labelNodes.some((l) => l.id === x.id));
           const exprs = labelNodes.flatMap((l) => (l.type === "expression_list" ? named(l) : [l]));
           return {
             stmts,
             isDefault: c.type === "default_case",
             labels: n.type === "expression_switch_statement" ? exprs.map((e) => this.fold(e, ctx)) : exprs.map(() => null),
-            falls: endsIn(stmts, new Set(["fallthrough_statement"])),
+            falls: endsIn(lang, stmts, new Set(["fallthrough_statement"])),
           };
         });
         return this.cases(cases, value ? this.fold(value, ctx) : null, value !== null || n.type !== "expression_switch_statement", ctx);
@@ -785,79 +946,225 @@ export class SyntaxTaintAnalyzer {
           .map((c): Case => ({ stmts: [c.childForFieldName("consequence")].filter((x): x is Node => x !== null), isDefault: /^case\s+_\s*:/.test(c.text), labels: [null], falls: false }));
         return this.cases(cases, null, true, ctx);
       }
-      case "for_statement":
-      case "enhanced_for_statement":
-      case "while_statement":
-      case "do_statement": {
+      case "match_expression": {
+        // Rust: an arm's pattern binds parts of the matched value
+        const value = f("value");
+        if (value) this.walk(value, ctx);
+        const t = value ? this.eval(value, ctx) : EMPTY;
+        const cases = named(f("body"))
+          .filter((c) => c.type === "match_arm")
+          .map((arm): Case => {
+            const pattern = arm.childForFieldName("pattern");
+            const body = arm.childForFieldName("value");
+            const lit = named(pattern)[0];
+            const plain = pattern !== null && named(pattern).length === 1 && pattern.childForFieldName("condition") === null;
+            return {
+              stmts: [body].filter((x): x is Node => x !== null),
+              isDefault: pattern?.text === "_",
+              labels: [plain && lit ? this.fold(lit, ctx) : null],
+              falls: false,
+              ...(pattern ? { bind: { pattern, taint: t } } : {}),
+            };
+          });
+        return this.cases(cases, value ? this.fold(value, ctx) : null, true, ctx);
+      }
+      case "when_expression": {
+        const subject = named(n).find((c) => c.type === "when_subject") ?? null;
+        if (subject) this.walk(subject, ctx);
+        const value = subject ? (named(subject).at(-1) ?? null) : null;
+        const cases = named(n)
+          .filter((c) => c.type === "when_entry")
+          .map((e): Case => {
+            const conds = named(e).filter((c) => c.type === "when_condition");
+            return {
+              stmts: named(e).filter((c) => c.type === "control_structure_body"),
+              isDefault: e.children.some((c) => c?.type === "else"),
+              labels: conds.map((c) => (named(c).length === 1 ? this.fold(named(c)[0]!, ctx) : null)),
+              falls: false,
+            };
+          });
+        return this.cases(cases, value ? this.fold(value, ctx) : null, subject !== null, ctx);
+      }
+      case "case": {
+        const value = f("value");
+        if (value) this.walk(value, ctx);
+        const cases = named(n)
+          .filter((c) => c.type === "when" || c.type === "else")
+          .map((c): Case => {
+            if (c.type === "else") return { stmts: named(c), isDefault: true, labels: [], falls: false };
+            const body = c.childForFieldName("body");
+            return {
+              stmts: [body].filter((x): x is Node => x !== null),
+              isDefault: false,
+              labels: kids(c, "pattern").map((p) => (named(p).length === 1 ? this.fold(named(p)[0]!, ctx) : null)),
+              falls: false,
+            };
+          });
+        return this.cases(cases, value ? this.fold(value, ctx) : null, value !== null, ctx);
+      }
+      case "for_statement": {
         const body = f("body");
-        let update: Node[] = [];
-        if (n.type === "for_statement" && ctx.lang === "java") {
-          for (const h of fieldNodes(n, "init")) this.walk(h, ctx);
-          update = fieldNodes(n, "update");
-        } else if (n.type === "for_statement" && ctx.lang === "go") {
+        if (lang === "java" || lang === "csharp" || lang === "php") {
+          const init = [...kids(n, "init"), ...kids(n, "initializer"), ...kids(n, "initialize")];
+          const update = [...kids(n, "update"), ...kids(n, "increment")];
+          return this.loop(ctx, { init, cond: f("condition"), update, body });
+        }
+        if (lang === "go") {
           const head = named(n).find((c) => c.id !== body?.id) ?? null;
           if (head?.type === "for_clause") {
-            const init = head.childForFieldName("initializer");
-            if (init) this.walk(init, ctx);
-            const c = head.childForFieldName("condition");
-            if (c) this.walk(c, ctx);
+            const parts = ["initializer", "condition"].map((x) => head.childForFieldName(x)).filter((x): x is Node => x !== null);
             const u = head.childForFieldName("update");
-            update = u ? [u] : [];
-          } else if (head) this.walk(head, ctx);
-        } else if (n.type === "for_statement" || n.type === "enhanced_for_statement") {
-          // the loop variable takes the taint of the iterated value
-          const iterated = f("right") ?? f("value");
-          if (iterated) this.walk(iterated, ctx);
-          this.assign(f("left") ?? f("name"), iterated ? this.eval(iterated, ctx) : EMPTY, false, n.startPosition.row + 1, ctx);
-        }
-        const cond = n.type === "while_statement" || n.type === "do_statement" || (n.type === "for_statement" && ctx.lang === "java") ? f("condition") : null;
-        if (cond && n.type !== "do_statement") this.walk(cond, ctx);
-        const pre = snapshot(ctx);
-        const outs: (State | null)[] = [pre];
-        if (!(cond && n.type !== "do_statement" && decided(this.fold(cond, ctx)) === false)) {
-          // two iterations carry what one iteration writes into the next
-          let cur: State = pre;
-          for (let i = 0; i < 2; i++) {
-            const out = this.branch(cur, ctx, () => (body ? this.walk(body, ctx) : true) && this.walkAll(update, ctx) && (cond === null || this.walk(cond, ctx)));
-            if (!out) break;
-            outs.push(out);
-            cur = out;
+            return this.loop(ctx, { init: parts, cond: null, update: u ? [u] : [], body });
           }
+          return this.loop(ctx, { init: head ? [head] : [], cond: null, update: [], body });
         }
-        this.merge(outs, pre, ctx);
-        const els = f("alternative");
-        return els ? this.walk(els, ctx) : true;
+        if (lang === "kotlin") {
+          const all = named(n);
+          const kbody = all.find((c) => c.type === "control_structure_body") ?? null;
+          const target = all.find((c) => c.type === "variable_declaration" || c.type === "multi_variable_declaration") ?? null;
+          const iterated = all.find((c) => c.id !== target?.id && c.id !== kbody?.id && c.type !== "annotation") ?? null;
+          return this.loop(ctx, { cond: null, body: kbody, each: { targets: [target], iterated }, line });
+        }
+        // Python
+        return this.loop(ctx, { cond: null, body, each: { targets: [f("left")], iterated: f("right") }, els: f("alternative"), line });
+      }
+      case "enhanced_for_statement":
+        return this.loop(ctx, { cond: null, body: f("body"), each: { targets: [f("name")], iterated: f("value") }, line });
+      case "foreach_statement": {
+        const body = f("body");
+        if (lang === "csharp") return this.loop(ctx, { cond: null, body, each: { targets: [f("left")], iterated: f("right") }, line });
+        const [iterated, ...targets] = named(n).filter((c) => c.id !== body?.id);
+        return this.loop(ctx, { cond: null, body, each: { targets, iterated: iterated ?? null }, line });
+      }
+      case "for_expression":
+        return this.loop(ctx, { cond: null, body: f("body"), each: { targets: [f("pattern")], iterated: f("value") }, line });
+      case "for":
+        return this.loop(ctx, { cond: null, body: f("body"), each: { targets: [f("pattern")], iterated: f("value") }, line });
+      case "while_statement":
+      case "while_expression":
+      case "while":
+      case "while_modifier": {
+        if (lang === "kotlin") {
+          const kbody = named(n).find((c) => c.type === "control_structure_body") ?? null;
+          return this.loop(ctx, { cond: named(n).find((c) => c.id !== kbody?.id) ?? null, body: kbody });
+        }
+        return this.loop(ctx, { cond: f("condition"), body: f("body"), els: lang === "python" ? f("alternative") : null });
+      }
+      case "until":
+      case "until_modifier":
+        return this.loop(ctx, { cond: f("condition"), negated: true, body: f("body") });
+      case "loop_expression":
+        return this.loop(ctx, { cond: null, body: f("body") });
+      case "do_statement":
+        return this.loop(ctx, { cond: f("condition"), doWhile: true, body: f("body") });
+      case "do_while_statement": {
+        const kbody = named(n).find((c) => c.type === "control_structure_body") ?? null;
+        return this.loop(ctx, { cond: named(n).find((c) => c.id !== kbody?.id) ?? null, doWhile: true, body: kbody });
       }
       case "try_statement":
       case "try_with_resources_statement": {
         const resources = f("resources");
         if (resources) this.walk(resources, ctx);
-        const pre = snapshot(ctx);
-        const body = f("body");
-        const ok = body ? this.walk(body, ctx) : true;
-        const after = snapshot(ctx);
-        // a handler may start anywhere in the body
-        const handlerStart = join([pre, after]);
-        const outs: (State | null)[] = [];
-        let done: State | null = ok ? after : null;
-        let fin: Node | null = null;
+        const handlers: Node[][] = [];
+        let orElse: Node[] | null = null;
+        let fin: Node[] | null = null;
         for (const c of named(n)) {
           if (c.type === "catch_clause" || c.type === "except_clause" || c.type === "except_group_clause") {
             const block = c.childForFieldName("body") ?? named(c).find((x) => x.type === "block") ?? null;
-            outs.push(this.branch(handlerStart, ctx, () => (block ? this.walk(block, ctx) : true)));
-          } else if (c.type === "else_clause" && done) {
-            const block = c.childForFieldName("body");
-            const d = done;
-            done = this.branch(d, ctx, () => (block ? this.walk(block, ctx) : true));
-          } else if (c.type === "finally_clause") fin = named(c).find((x) => x.type === "block") ?? null;
+            handlers.push(block ? [block] : []);
+          } else if (c.type === "else_clause") orElse = kids(c, "body");
+          else if (c.type === "finally_clause") fin = [c.childForFieldName("body") ?? named(c).find((x) => x.type === "block")].filter((x): x is Node => x !== null && x !== undefined);
         }
-        const live = this.merge([done, ...outs], handlerStart, ctx);
-        const finOk = fin ? this.walk(fin, ctx) : true;
-        return live && finOk;
+        return this.attempt(ctx, { body: kids(n, "body"), handlers, orElse, fin });
+      }
+      case "try_expression": {
+        if (lang !== "kotlin") return undefined;
+        const handlers: Node[][] = [];
+        let fin: Node[] | null = null;
+        for (const c of named(n)) {
+          if (c.type === "catch_block") handlers.push(named(c).filter((x) => x.type === "statements"));
+          else if (c.type === "finally_block") fin = named(c).filter((x) => x.type === "statements");
+        }
+        return this.attempt(ctx, { body: named(n).filter((c) => c.type === "statements"), handlers, orElse: null, fin });
+      }
+      case "begin":
+      case "body_statement": {
+        if (lang !== "ruby") return undefined;
+        const all = named(n);
+        if (!all.some((c) => c.type === "rescue" || c.type === "ensure")) return undefined;
+        const handlers = all.filter((c) => c.type === "rescue").map((c) => kids(c, "body"));
+        const orElse = all.find((c) => c.type === "else");
+        const fin = all.find((c) => c.type === "ensure");
+        return this.attempt(ctx, {
+          body: all.filter((c) => !/^(rescue|else|ensure)$/.test(c.type)),
+          handlers,
+          orElse: orElse ? named(orElse) : null,
+          fin: fin ? named(fin) : null,
+        });
       }
       default:
         return undefined;
     }
+  }
+
+  /**
+   * A loop: the header once, then the body (and the update and condition) twice from the state before it, since two
+   * iterations carry what one iteration writes into the next; the loop may also run no iteration. each: a for-each
+   * loop whose targets take the taint of the iterated value.
+   */
+  private loop(
+    ctx: Ctx,
+    l: {
+      init?: readonly Node[];
+      cond: Node | null;
+      update?: readonly Node[];
+      body: Node | null;
+      doWhile?: boolean;
+      negated?: boolean;
+      each?: { targets: readonly (Node | null)[]; iterated: Node | null };
+      els?: Node | null;
+      line?: number;
+    },
+  ): boolean {
+    for (const h of l.init ?? []) this.walk(h, ctx);
+    if (l.each) {
+      const iterated = l.each.iterated;
+      if (iterated) this.walk(iterated, ctx);
+      const t = iterated ? this.eval(iterated, ctx) : EMPTY;
+      for (const target of l.each.targets) this.assign(target, t, false, l.line ?? 0, ctx);
+    }
+    const cond = l.cond;
+    if (cond && !l.doWhile) this.walk(cond, ctx);
+    const pre = snapshot(ctx);
+    const outs: (State | null)[] = [pre];
+    if (!(cond && !l.doWhile && !l.negated && decided(this.fold(cond, ctx), ctx.lang) === false)) {
+      let cur: State = pre;
+      for (let i = 0; i < 2; i++) {
+        const out = this.branch(cur, ctx, () => (l.body ? this.walk(l.body, ctx) : true) && this.walkAll(l.update ?? [], ctx) && (cond === null || this.walk(cond, ctx)));
+        if (!out) break;
+        outs.push(out);
+        cur = out;
+      }
+    }
+    this.merge(outs, pre, ctx);
+    return l.els ? this.walk(l.els, ctx) : true;
+  }
+
+  /** try/catch/else/finally: a handler may start anywhere in the body; else runs after a body that completes. */
+  private attempt(ctx: Ctx, t: { body: readonly Node[]; handlers: readonly (readonly Node[])[]; orElse: readonly Node[] | null; fin: readonly Node[] | null }): boolean {
+    const pre = snapshot(ctx);
+    const ok = this.walkAll(t.body, ctx);
+    const after = snapshot(ctx);
+    const handlerStart = join([pre, after]);
+    const outs = t.handlers.map((h) => this.branch(handlerStart, ctx, () => this.walkAll(h, ctx)));
+    let done: State | null = ok ? after : null;
+    if (t.orElse && done) {
+      const orElse = t.orElse;
+      done = this.branch(done, ctx, () => this.walkAll(orElse, ctx));
+    }
+    const live = this.merge([done, ...outs], handlerStart, ctx);
+    const finOk = t.fin ? this.walkAll(t.fin, ctx) : true;
+    return live && finOk;
   }
 
   /** if / else if / else: each clause whose condition may hold runs on a copy of the state before it. */
@@ -866,7 +1173,7 @@ export class SyntaxTaintAnalyzer {
     let taken = false;
     for (const c of clauses) {
       if (c.cond) this.walk(c.cond, ctx);
-      const d = decided(this.fold(c.cond, ctx));
+      const d = decided(this.fold(c.cond, ctx), ctx.lang);
       if (d === false) continue;
       const before = snapshot(ctx);
       outs.push(this.branch(before, ctx, () => (c.body ? this.walk(c.body, ctx) : true)));
@@ -897,7 +1204,7 @@ export class SyntaxTaintAnalyzer {
       }
       if (!hasSubject) {
         // a Go switch without a value: the first case whose condition holds
-        const ds = c.labels.map((l) => decided(l));
+        const ds = c.labels.map((l) => decided(l, ctx.lang));
         possible.push(!decidedTrue && ds.some((d) => d !== false));
         if (ds.some((d) => d === true)) decidedTrue = true;
       } else possible.push(subject === null || c.labels.some((l) => l === null || l.some((x) => subject.includes(x))));
@@ -913,6 +1220,8 @@ export class SyntaxTaintAnalyzer {
       if (!possible[i]) return;
       outs.push(
         this.branch(pre, ctx, () => {
+          const bind = cases[i]!.bind;
+          if (bind) this.assign(bind.pattern, bind.taint, false, bind.pattern.startPosition.row + 1, ctx);
           for (let j = i; j < cases.length; j++) {
             if (!this.walkAll(cases[j]!.stmts, ctx)) return false;
             if (!cases[j]!.falls) break;
@@ -1021,15 +1330,130 @@ interface Case {
   labels: readonly (Values | null)[];
   /** Control continues into the next case (Java without break, Go fallthrough). */
   falls: boolean;
+  /** A Rust match arm's pattern, bound to the taint of the matched value. */
+  bind?: { pattern: Node; taint: Taint };
 }
 
 /** Java collections whose elements skim tracks when created empty. */
 const COLLECTION = /^(ArrayList|LinkedList|Vector|Stack|ArrayDeque|HashSet|LinkedHashSet|TreeSet|HashMap|LinkedHashMap|TreeMap|Hashtable|ConcurrentHashMap)$/;
-/** Index or key field of element reads: a[i], d[k], m[k]. */
-const INDEX_FIELD: Record<string, string> = { array_access: "index", subscript: "subscript", index_expression: "index" };
-/** Multiple assignment targets and values. */
-const LIST = /^(expression_list|pattern_list|tuple_pattern|tuple)$/;
-const JUMPS: ReadonlySet<string> = new Set(["break_statement", "return_statement", "throw_statement", "yield_statement", "continue_statement"]);
+/** Multiple assignment targets and values: a, b = x, y; [$a, $b] = [x, y]; let (a, b) = (x, y). */
+const LIST = /^(expression_list|pattern_list|tuple_pattern|tuple|left_assignment_list|right_assignment_list|tuple_expression)$/;
+const JUMPS: ReadonlySet<string> = new Set(["break_statement", "return_statement", "throw_statement", "yield_statement", "continue_statement", "throw_expression"]);
+/** Spread elements: their elements are unknown. */
+const SPREAD = /^(splat_argument|hash_splat_argument|list_splat|spread_element|variadic_unpacking|spread_expression)$/;
+/** Casts to a number: (int) $x, x as i64 leave nothing to inject. */
+const NUMERIC = /^(int|integer|float|double|bool|boolean|long|short|byte|decimal|[iu](8|16|32|64|128|size)|f32|f64)$/i;
+
+function isNumericCast(n: Node): boolean {
+  return (n.type === "cast_expression" || n.type === "type_cast_expression") && NUMERIC.test(n.childForFieldName("type")?.text.trim() ?? "");
+}
+
+/** The object and the index of an element read: a[i], d[k], $a[0], arr[0] (null for slices). */
+function elementParts(n: Node): { obj: Node | null; index: Node | null } | undefined {
+  switch (n.type) {
+    case "array_access":
+      return { obj: n.childForFieldName("array"), index: n.childForFieldName("index") };
+    case "subscript": {
+      const sub = n.childForFieldName("subscript");
+      return sub?.type === "slice" ? undefined : { obj: n.childForFieldName("value"), index: sub };
+    }
+    case "index_expression": {
+      // Go: operand and index fields; Rust: unnamed
+      const obj = n.childForFieldName("operand");
+      if (obj) return { obj, index: n.childForFieldName("index") };
+      const [o, i] = named(n);
+      return { obj: o ?? null, index: i ?? null };
+    }
+    case "element_reference": {
+      const obj = n.childForFieldName("object");
+      const idx = named(n).filter((c) => c.id !== obj?.id);
+      return idx.length === 1 ? { obj, index: idx[0]! } : undefined;
+    }
+    case "subscript_expression": {
+      const [o, i] = named(n);
+      return { obj: o ?? null, index: i ?? null };
+    }
+    case "element_access_expression": {
+      const args = named(n.childForFieldName("subscript"));
+      return args.length === 1 ? { obj: n.childForFieldName("expression"), index: named(args[0]!)[0] ?? null } : undefined;
+    }
+    case "indexing_expression": {
+      const [o, suffix] = named(n);
+      const idx = named(suffix);
+      return idx.length === 1 ? { obj: o ?? null, index: idx[0]! } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** The named children of a node in a field. */
+function kids(n: Node, field: string): Node[] {
+  return n.childrenForFieldName(field).filter((c): c is Node => c !== null);
+}
+
+/**
+ * The values an if, match or when expression yields: the tail expression of each branch. Undefined for other
+ * nodes, and for statements (their branches yield nothing that flows on).
+ */
+function branchValues(lang: StatementLanguage, n: Node): Node[] | undefined {
+  const tail = (b: Node | null | undefined): Node[] => {
+    if (!b) return [];
+    if (b.type === "else_clause") return tail(named(b)[0]);
+    if (b.type === "if_expression" || b.type === "match_expression" || b.type === "when_expression") return branchValues(lang, b) ?? [];
+    if (!isBlock(lang, b) && b.type !== "block") return [b];
+    const last = named(b).at(-1);
+    if (!last) return [];
+    if (lang === "rust" && last.type === "expression_statement") return last.text.trimEnd().endsWith(";") ? [] : tail(named(last)[0]);
+    return tail(last);
+  };
+  switch (n.type) {
+    case "if_expression":
+      if (lang === "kotlin") return named(n).filter((c) => c.type === "control_structure_body").flatMap(tail);
+      return [n.childForFieldName("consequence"), n.childForFieldName("alternative")].flatMap(tail);
+    case "match_expression":
+      return named(n.childForFieldName("body")).filter((a) => a.type === "match_arm").flatMap((a) => tail(a.childForFieldName("value")));
+    case "when_expression":
+      return named(n).filter((e) => e.type === "when_entry").flatMap((e) => named(e).filter((c) => c.type === "control_structure_body").flatMap(tail));
+    case "switch_expression":
+      return lang === "csharp" ? named(n).filter((a) => a.type === "switch_expression_arm").map((a) => named(a).at(-1)!) : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Names of the annotations, attributes and extractor types on a parameter that a framework fills from the request:
+ * RequestParam (Java, Kotlin), FromQuery (C#), Query (Rust Query<T>, web::Query<T>), MapQueryString (PHP).
+ */
+function parameterMarks(lang: StatementLanguage, p: Node): string[] {
+  const last = (t: string) => t.replace(/<[\s\S]*$/, "").replace(/\(.*$/s, "").split(/::|\.|\\/).pop()!.trim();
+  switch (lang) {
+    case "java":
+      return named(named(p).find((c) => c.type === "modifiers")).map((a) => last(a.childForFieldName("name")?.text ?? ""));
+    case "kotlin": {
+      // the annotations precede the parameter as a parameter_modifiers sibling
+      const prev = p.previousNamedSibling;
+      const mods = prev?.type === "parameter_modifiers" ? named(prev) : named(named(p).find((c) => c.type === "parameter_modifiers"));
+      return mods.filter((a) => a.type === "annotation").map((a) => last(a.text.replace(/^@/, "")));
+    }
+    case "csharp":
+    case "php":
+      return named(p)
+        .filter((c) => c.type === "attribute_list")
+        .flatMap((l) => l.descendantsOfType("attribute"))
+        .map((a) => last(a?.childForFieldName("name")?.text ?? named(a)[0]?.text ?? ""));
+    case "rust": {
+      const t = p.childForFieldName("type");
+      if (!t) return [];
+      // web::Query<T>, axum::extract::Path<T>, Json<T>: the generic's base name
+      const base = t.type === "generic_type" ? t.childForFieldName("type") : null;
+      return base ? [last(base.text)] : [];
+    }
+    default:
+      return [];
+  }
+}
 /** Programs that run their -c argument as a shell command. */
 const SHELL = /^(.*[\/\\])?(sh|bash|zsh|dash|ksh|csh|tcsh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe)$/i;
 const SHELL_FLAG = /^(-c|\/c|\/k|-command)$/i;
@@ -1045,9 +1469,9 @@ function pick(shape: Shape, key: Prim, lang: StatementLanguage): Item | undefine
 }
 
 /** The last statement of a run, through nested blocks, is one of types. */
-function endsIn(stmts: readonly Node[], types: ReadonlySet<string>): boolean {
+function endsIn(lang: StatementLanguage, stmts: readonly Node[], types: ReadonlySet<string>): boolean {
   let last = stmts.at(-1);
-  while (last && (last.type === "block" || last.type === "statement_list")) last = named(last).at(-1);
+  while (last && (isBlock(lang, last) || last.type === "block" || last.type === "statement_list" || last.type === "expression_statement")) last = named(last).at(-1);
   return last !== undefined && types.has(last.type);
 }
 

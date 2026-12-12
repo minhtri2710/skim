@@ -6,7 +6,7 @@ side effects, entry points). Depth per language:
   (tree-sitter): symbols and imports; calls
   resolved through lexical scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75
   inherited, 0.7 interface dispatch, 0.6 bare name with one candidate; several candidates without type
-  evidence stay unresolved:<name>). Python, Go and Java also get statement slices and flow maps
+  evidence stay unresolved:<name>). Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP also get references, statement slices, flow maps and taint
   (variables by lexical scope). Opt-in exact targets from local
   language servers: lsp: {enabled: true, servers: {python|go|java|rust|csharp: {command: [...]}},
   timeoutMs, concurrency} in .skim-rules.yaml (defaults pyright-langserver --stdio, gopls, jdtls,

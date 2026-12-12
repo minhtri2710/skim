@@ -102,7 +102,7 @@ interface Call {
   args: Arg[];
 }
 
-/** A Java or Go field, recorded as a symbol of kind "field". */
+/** A field of a class or struct, recorded as a symbol of kind "field". */
 interface FieldDef {
   qualified: string;
   name: string;
@@ -112,7 +112,7 @@ interface FieldDef {
   exported: boolean;
   signature: string;
   bodyHash: string;
-  /** Java field annotations. */
+  /** Field annotations and attributes. */
   decorators: string[];
 }
 
@@ -637,24 +637,25 @@ export class SyntaxProject {
     return { defs: out, nodes };
   }
 
-  /** Java and Go fields, qualified by their class or struct. */
+  /** Fields (see fieldDecls), qualified by their class or struct; a Ruby instance variable is named without its @. */
   private fieldDefs(lang: SyntaxLanguage, spec: LanguageSpec, root: Node, defs: readonly Def[]): FieldDef[] {
     const used = new Set(defs.map((d) => d.qualified));
     const out: FieldDef[] = [];
-    for (const { name, decl } of fieldDecls(lang, root)) {
+    for (const { name: nameNode, decl } of fieldDecls(lang, root)) {
       let owner: Def | null = null;
       for (const d of defs) if (d.kind === "class" && d.start <= decl.startIndex && decl.endIndex <= d.end && (!owner || d.end - d.start <= owner.end - owner.start)) owner = d;
       if (!owner) continue;
-      let qualified = `${owner.qualified}.${name.text}`;
+      const name = nameNode.text.replace(/^@/, "");
+      let qualified = `${owner.qualified}.${name}`;
       if (used.has(qualified)) qualified = `${qualified}@${decl.startPosition.row + 1}`;
       used.add(qualified);
       const text = collapse(decl.text);
       out.push({
         qualified,
-        name: name.text,
+        name,
         owner: owner.qualified,
         range: rangeOf(decl),
-        exported: spec.exported(decl, name.text),
+        exported: spec.exported(decl, name),
         signature: text.replace(/;$/, "").slice(0, 200),
         bodyHash: sha256(text),
         decorators: this.decorators(decl).map((d) => d.name),
