@@ -418,6 +418,64 @@ Performance (skim check, cold / warm median, peak RSS cold and warm):
 - Call-graph queries, median per query: ts-outline 0.50 s (0.31 GB), the other repos 0.18 to 0.20 s, and the
   corpus 0.16 to 0.18 s; none failed. Queries do not run the check, so this is the same as ac605ca within noise.
 
+## Re-run after indexed queries, checker trimming and five more deep languages (skim at c61fba4)
+
+skim was re-measured on 2026-12-13 with the same harness, machine, pinned repos (fresh clones at the commits
+above) and `--reps 3`, built with `bun run build` from c61fba4. Only skim was installed in the work dir, so the
+other tools' rows above stand. In [summary.json](../bench/results/summary.json) the top-level skim rows are this
+run (`skimRerun`), and `skimRuns` holds 488b450, c319a90, ac605ca and b36cfd1. The compiled binary and
+`bun src/cli.ts` reported the same findings on every corpus target.
+
+What changed since b36cfd1:
+
+- Call-graph queries read each symbol's neighborhood through the edges indexes on first use instead of loading
+  every fact, symbol search goes through an FTS5 trigram table, and the binary is compiled with `--bytecode`
+  (12a49d9).
+- The TypeScript checker does less work per file, and taint skips functions that can reach no sink (e46ae70).
+- Swift, Scala, Dart, C and C++ get references, statement slices, flow maps and taint (70f1e6a). None of the six
+  repos is in those languages, so this changes no score here.
+- A warm-check regression that 12a49d9 introduced was found while running this benchmark, and fixed. The stat
+  cache stored each syntax file's same-package files. That list grows with the square of the package size: the
+  OWASP Benchmark's single Java package wrote 518 MB of it and made the index 616 MB. A warm check went from 2.1 s
+  and 0.89 GB to 3.0 s and 3.1 GB. c61fba4 computes the siblings from the file listing instead
+  ([src/lang/syntax.ts](../src/lang/syntax.ts), `PackageLayout`), and the index is now 97 MB.
+
+Scores: corpus TP / FP / FN equal b36cfd1 in every category (F1 1.000). OWASP Benchmark TPR is 1.000 and FPR is
+0.000 on the four CWEs. On every call-graph sample that both runs drew, skim reports the same callers. Finding
+counts are unchanged on five repos. On ts-outline, taint:open-redirect drops from 5 findings to 1.
+[review.json](../bench/results/review.json) sampled 4 of the original 5 and labelled all 4 false positives; 3 of
+them are among the dropped findings, and the fourth dropped finding was never sampled. The one left
+(server/middlewares/passport.ts:117) is a reviewed false positive: its redirect host comes from
+`getValidatedHost`.
+
+Call-graph queries, median per query and peak RSS (codegraph from the first run for reference):
+
+| target | b36cfd1 | c61fba4 | codegraph |
+| --- | --- | --- | --- |
+| corpus (4 languages) | 0.16 to 0.18 s | 0.06 s, 0.07 GB | 0.12 to 0.19 s, 0.07 GB |
+| ts-outline | 0.50 s, 0.31 GB | 0.14 s, 0.11 GB | 0.12 s, 0.07 GB |
+| py-fastapi-template | 0.20 s, 0.12 GB | 0.07 s, 0.08 GB | 0.11 s, 0.07 GB |
+| go-gin-realworld | 0.18 s, 0.11 GB | 0.06 s, 0.07 GB | 0.13 s, 0.07 GB |
+| java-petclinic | 0.18 s, 0.10 GB | 0.07 s, 0.07 GB | 0.12 s, 0.07 GB |
+
+Performance (skim check, cold / warm median, peak RSS cold / warm):
+
+| repo | b36cfd1 | c61fba4 |
+| --- | --- | --- |
+| ts-realworld | 1.1 s / 0.3 s, 0.50 / 0.30 GB | 0.9 s / 0.2 s, 0.52 / 0.33 GB |
+| ts-outline | 40.2 s / 1.3 s, 2.34 / 0.82 GB | 30.9 s / 1.0 s, 2.26 / 0.67 GB |
+| py-fastapi-template | 2.9 s / 0.4 s, 0.66 / 0.31 GB | 1.9 s / 0.2 s, 0.63 / 0.34 GB |
+| go-gin-realworld | 1.4 s / 0.3 s, 0.59 / 0.32 GB | 1.1 s / 0.2 s, 0.61 / 0.33 GB |
+| java-petclinic | 0.8 s / 0.3 s, 0.51 / 0.30 GB | 0.7 s / 0.2 s, 0.52 / 0.31 GB |
+| java-owasp-benchmark | 44.0 s / 2.1 s, 1.31 / 0.89 GB | 43.5 s / 1.4 s, 1.36 / 0.82 GB |
+
+- Queries are 2.6 to 3.5 times faster. They now beat codegraph on the corpus and on the three small repos, and are
+  within 0.02 s of it on ts-outline.
+- The cold ts-outline check is 23% faster (40.2 s to 30.9 s), but its peak RSS barely moved (2.34 to 2.26 GB, against
+  0.46 GB for semgrep). Nearly all of that memory is the TypeScript checker on one 2,482-file program.
+- The OWASP Benchmark cold check is unchanged; its time goes to Java taint, which none of these commits touched.
+- This run had a load average of about 3. Earlier notes on run-to-run noise apply.
+
 ## Reproducing
 
 ```sh

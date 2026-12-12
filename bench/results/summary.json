@@ -21,7 +21,7 @@
     "tools": {
       "skim": {
         "version": "0.1.0",
-        "gitSha": "b36cfd1",
+        "gitSha": "c61fba4",
         "binary": "dist/skim (bun run build)",
         "note": "no --version flag; identified by package.json version + commit"
       },
@@ -3699,19 +3699,19 @@
       "target": "corpus-taint-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 1880,
-        "maxRssBytes": 421543936,
+        "wallMs": 1769,
+        "maxRssBytes": 472121344,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 260,
+        "medianMs": 156,
         "runsMs": [
-          260,
-          259,
-          262
+          159,
+          155,
+          156
         ],
-        "maxRssBytes": 286654464,
+        "maxRssBytes": 318390272,
         "exits": [
           1,
           1,
@@ -3725,19 +3725,19 @@
       "target": "corpus-taint-py",
       "phase": "check",
       "cold": {
-        "wallMs": 337,
-        "maxRssBytes": 310509568,
+        "wallMs": 196,
+        "maxRssBytes": 335478784,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 250,
+        "medianMs": 153,
         "runsMs": [
-          250,
-          250,
-          255
+          153,
+          153,
+          151
         ],
-        "maxRssBytes": 284622848,
+        "maxRssBytes": 317849600,
         "exits": [
           1,
           1,
@@ -3751,19 +3751,19 @@
       "target": "corpus-taint-go",
       "phase": "check",
       "cold": {
-        "wallMs": 331,
-        "maxRssBytes": 316637184,
+        "wallMs": 203,
+        "maxRssBytes": 341196800,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 272,
+        "medianMs": 153,
         "runsMs": [
-          275,
-          272,
-          260
+          151,
+          153,
+          153
         ],
-        "maxRssBytes": 288145408,
+        "maxRssBytes": 315359232,
         "exits": [
           1,
           1,
@@ -3777,19 +3777,19 @@
       "target": "corpus-taint-java",
       "phase": "check",
       "cold": {
-        "wallMs": 330,
-        "maxRssBytes": 310460416,
+        "wallMs": 199,
+        "maxRssBytes": 339099648,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 274,
+        "medianMs": 152,
         "runsMs": [
-          276,
-          274,
-          260
+          153,
+          152,
+          152
         ],
-        "maxRssBytes": 286605312,
+        "maxRssBytes": 316686336,
         "exits": [
           1,
           1,
@@ -3803,19 +3803,19 @@
       "target": "corpus-architecture-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 638,
-        "maxRssBytes": 439861248,
+        "wallMs": 373,
+        "maxRssBytes": 460587008,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 271,
+        "medianMs": 171,
         "runsMs": [
-          271,
-          274,
-          270
+          173,
+          170,
+          171
         ],
-        "maxRssBytes": 290045952,
+        "maxRssBytes": 313638912,
         "exits": [
           1,
           1,
@@ -3829,19 +3829,19 @@
       "target": "corpus-unused-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 613,
-        "maxRssBytes": 431489024,
+        "wallMs": 378,
+        "maxRssBytes": 445874176,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 268,
+        "medianMs": 165,
         "runsMs": [
-          266,
-          268,
-          271
+          169,
+          165,
+          163
         ],
-        "maxRssBytes": 298991616,
+        "maxRssBytes": 316588032,
         "exits": [
           0,
           0,
@@ -3855,19 +3855,19 @@
       "target": "corpus-idempotency-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 595,
-        "maxRssBytes": 438583296,
+        "wallMs": 471,
+        "maxRssBytes": 460374016,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 515,
+        "medianMs": 393,
         "runsMs": [
-          470,
-          515,
-          527
+          755,
+          369,
+          393
         ],
-        "maxRssBytes": 446955520,
+        "maxRssBytes": 468828160,
         "exits": [
           1,
           1,
@@ -3881,19 +3881,19 @@
       "target": "corpus-callgraph-ts",
       "phase": "index",
       "cold": {
-        "wallMs": 402,
-        "maxRssBytes": 225230848,
+        "wallMs": 242,
+        "maxRssBytes": 219054080,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 168,
+        "medianMs": 58,
         "runsMs": [
-          162,
-          168,
-          175
+          62,
+          58,
+          58
         ],
-        "maxRssBytes": 84000768,
+        "maxRssBytes": 69058560,
         "exits": [
           0,
           0,
@@ -3907,19 +3907,19 @@
       "target": "corpus-callgraph-py",
       "phase": "index",
       "cold": {
-        "wallMs": 208,
-        "maxRssBytes": 116473856,
+        "wallMs": 91,
+        "maxRssBytes": 106430464,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 178,
+        "medianMs": 63,
         "runsMs": [
-          178,
-          179,
-          176
+          64,
+          63,
+          55
         ],
-        "maxRssBytes": 96681984,
+        "maxRssBytes": 66830336,
         "exits": [
           0,
           0,
@@ -3933,19 +3933,19 @@
       "target": "corpus-callgraph-go",
       "phase": "index",
       "cold": {
-        "wallMs": 192,
-        "maxRssBytes": 117178368,
+        "wallMs": 88,
+        "maxRssBytes": 101908480,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 176,
+        "medianMs": 57,
         "runsMs": [
-          176,
-          176,
-          169
+          57,
+          57,
+          58
         ],
-        "maxRssBytes": 95059968,
+        "maxRssBytes": 66764800,
         "exits": [
           0,
           0,
@@ -3959,19 +3959,19 @@
       "target": "corpus-callgraph-java",
       "phase": "index",
       "cold": {
-        "wallMs": 278,
-        "maxRssBytes": 119570432,
+        "wallMs": 95,
+        "maxRssBytes": 106659840,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 182,
+        "medianMs": 58,
         "runsMs": [
-          187,
-          182,
-          177
+          57,
+          58,
+          58
         ],
-        "maxRssBytes": 95830016,
+        "maxRssBytes": 66764800,
         "exits": [
           0,
           0,
@@ -3985,19 +3985,19 @@
       "target": "ts-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 1123,
-        "maxRssBytes": 502906880,
+        "wallMs": 871,
+        "maxRssBytes": 518340608,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 340,
+        "medianMs": 227,
         "runsMs": [
-          340,
-          336,
-          353
+          227,
+          233,
+          226
         ],
-        "maxRssBytes": 297828352,
+        "maxRssBytes": 328351744,
         "exits": [
           0,
           0,
@@ -4011,19 +4011,19 @@
       "target": "ts-outline",
       "phase": "check",
       "cold": {
-        "wallMs": 40160,
-        "maxRssBytes": 2343796736,
+        "wallMs": 30898,
+        "maxRssBytes": 2263203840,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 1307,
+        "medianMs": 1012,
         "runsMs": [
-          1307,
-          1253,
-          1398
+          886,
+          1054,
+          1012
         ],
-        "maxRssBytes": 822935552,
+        "maxRssBytes": 669483008,
         "exits": [
           1,
           1,
@@ -4037,19 +4037,19 @@
       "target": "py-fastapi-template",
       "phase": "check",
       "cold": {
-        "wallMs": 2940,
-        "maxRssBytes": 663142400,
+        "wallMs": 1919,
+        "maxRssBytes": 625606656,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 406,
+        "medianMs": 249,
         "runsMs": [
-          406,
-          391,
-          407
+          250,
+          249,
+          248
         ],
-        "maxRssBytes": 314097664,
+        "maxRssBytes": 337707008,
         "exits": [
           1,
           1,
@@ -4063,19 +4063,19 @@
       "target": "go-gin-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 1367,
-        "maxRssBytes": 585138176,
+        "wallMs": 1129,
+        "maxRssBytes": 607862784,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 343,
+        "medianMs": 205,
         "runsMs": [
-          333,
-          343,
-          348
+          206,
+          202,
+          205
         ],
-        "maxRssBytes": 318177280,
+        "maxRssBytes": 332496896,
         "exits": [
           0,
           0,
@@ -4089,19 +4089,19 @@
       "target": "java-petclinic",
       "phase": "check",
       "cold": {
-        "wallMs": 830,
-        "maxRssBytes": 514080768,
+        "wallMs": 708,
+        "maxRssBytes": 518144000,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 311,
+        "medianMs": 221,
         "runsMs": [
-          316,
-          311,
-          306
+          203,
+          221,
+          256
         ],
-        "maxRssBytes": 298893312,
+        "maxRssBytes": 312737792,
         "exits": [
           0,
           0,
@@ -4115,19 +4115,19 @@
       "target": "java-owasp-benchmark",
       "phase": "check",
       "cold": {
-        "wallMs": 44025,
-        "maxRssBytes": 1309622272,
+        "wallMs": 43471,
+        "maxRssBytes": 1355972608,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 2081,
+        "medianMs": 1433,
         "runsMs": [
-          2505,
-          2060,
-          2081
+          1638,
+          1433,
+          1430
         ],
-        "maxRssBytes": 890191872,
+        "maxRssBytes": 815382528,
         "exits": [
           1,
           1,
@@ -4271,64 +4271,64 @@
       "target": "corpus-callgraph-ts",
       "count": 11,
       "failed": 0,
-      "medianMs": 164,
-      "maxRssBytes": 84656128
+      "medianMs": 57,
+      "maxRssBytes": 69517312
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-py",
       "count": 11,
       "failed": 0,
-      "medianMs": 162,
-      "maxRssBytes": 97599488
+      "medianMs": 56,
+      "maxRssBytes": 67207168
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-go",
       "count": 11,
       "failed": 0,
-      "medianMs": 172,
-      "maxRssBytes": 95453184
+      "medianMs": 57,
+      "maxRssBytes": 67141632
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-java",
       "count": 11,
       "failed": 0,
-      "medianMs": 175,
-      "maxRssBytes": 96944128
+      "medianMs": 57,
+      "maxRssBytes": 67207168
     },
     {
       "tool": "skim",
       "target": "ts-outline",
       "count": 20,
       "failed": 0,
-      "medianMs": 502,
-      "maxRssBytes": 309280768
+      "medianMs": 144,
+      "maxRssBytes": 109510656
     },
     {
       "tool": "skim",
       "target": "py-fastapi-template",
       "count": 20,
       "failed": 0,
-      "medianMs": 202,
-      "maxRssBytes": 124370944
+      "medianMs": 73,
+      "maxRssBytes": 75366400
     },
     {
       "tool": "skim",
       "target": "go-gin-realworld",
       "count": 20,
       "failed": 0,
-      "medianMs": 183,
-      "maxRssBytes": 114245632
+      "medianMs": 64,
+      "maxRssBytes": 68452352
     },
     {
       "tool": "skim",
       "target": "java-petclinic",
       "count": 20,
       "failed": 0,
-      "medianMs": 177,
-      "maxRssBytes": 101597184
+      "medianMs": 70,
+      "maxRssBytes": 69255168
     }
   ],
   "repos": {
@@ -4547,7 +4547,6 @@
         },
         "skim": {
           "other/pattern:builtin/sql-string-building": 7,
-          "taint/open-redirect": 5,
           "unused/unused-export": 304,
           "other/undeclared": 60,
           "other/secrets:private-key": 6,
@@ -4560,6 +4559,7 @@
           "other/iac:docker-user-root": 1,
           "unused/unused-class-member": 211,
           "unused/unused-enum-member": 17,
+          "taint/open-redirect": 1,
           "unused/unused-file": 64,
           "unused/unused-dependency": 14
         }
@@ -4572,7 +4572,7 @@
           "b": "skim",
           "both": 0,
           "onlyA": 21,
-          "onlyB": 5,
+          "onlyB": 1,
           "jaccard": 0
         },
         {
@@ -4592,7 +4592,7 @@
           "b": "skim",
           "both": 0,
           "onlyA": 0,
-          "onlyB": 5,
+          "onlyB": 1,
           "jaccard": 0
         },
         {
@@ -6848,10 +6848,10 @@
   ],
   "errors": [],
   "skimRerun": {
-    "gitSha": "b36cfd1",
-    "generatedAt": "2026-12-12T09:29:28.215Z",
-    "durationS": 151,
-    "note": "skim re-measured at gitSha with the same harness, machine and pinned repos (bun run bench --reps 3 with only skim installed); the other tools were not re-run, so their rows are from the 488b450 run. Findings, corpus and OWASP scores equal the ac605ca run exactly, so corpus, owasp and repos (counts, agreement, call-graph samples and pairs) are unchanged; the skim callers on the 19 ts-outline call-graph samples both runs drew are identical. performance, queries and skimParity are this run. skimRuns holds the earlier skim runs by commit."
+    "gitSha": "c61fba4",
+    "generatedAt": "2026-12-12T21:52:25.954Z",
+    "durationS": 110,
+    "note": "skim re-measured at gitSha with the same harness, machine and pinned repos (bun run bench --reps 3 with only skim installed); the other tools were not re-run, so their rows are from the 488b450 run. Corpus and OWASP scores and the call-graph samples equal the b36cfd1 run (the skim callers on the 19 ts-outline samples both runs drew are identical), so pairs stay as they were. ts-outline has 1 open-redirect finding instead of 5; skim's taint rows in its agreement are updated from the counts (semgrep shared none of them). performance, queries, skimParity and counts are this run. skimRuns holds the earlier skim runs by commit."
   },
   "skimRuns": {
     "488b450": {
@@ -9816,6 +9816,998 @@
           }
         ],
         "java-owasp-benchmark": null
+      }
+    },
+    "b36cfd1": {
+      "gitSha": "b36cfd1",
+      "generatedAt": "2026-12-12T09:29:28.215Z",
+      "corpus": {
+        "rows": [
+          {
+            "tool": "skim",
+            "category": "taint",
+            "applicable": true,
+            "crossTool": true,
+            "all": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 0,
+              "tn": 16,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "inScope": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 0,
+              "tn": 16,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          },
+          {
+            "tool": "skim",
+            "category": "architecture",
+            "applicable": true,
+            "crossTool": true,
+            "all": {
+              "tp": 4,
+              "fp": 0,
+              "fn": 0,
+              "tn": 5,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "inScope": {
+              "tp": 4,
+              "fp": 0,
+              "fn": 0,
+              "tn": 5,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          },
+          {
+            "tool": "skim",
+            "category": "unused",
+            "applicable": true,
+            "crossTool": true,
+            "all": {
+              "tp": 5,
+              "fp": 0,
+              "fn": 0,
+              "tn": 10,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "inScope": {
+              "tp": 5,
+              "fp": 0,
+              "fn": 0,
+              "tn": 10,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          },
+          {
+            "tool": "skim",
+            "category": "idempotency",
+            "applicable": true,
+            "crossTool": false,
+            "all": {
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "tn": 2,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "inScope": {
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "tn": 2,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          },
+          {
+            "tool": "skim",
+            "category": "callgraph",
+            "applicable": true,
+            "crossTool": true,
+            "all": {
+              "tp": 56,
+              "fp": 0,
+              "fn": 0,
+              "tn": 24,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "inScope": {
+              "tp": 56,
+              "fp": 0,
+              "fn": 0,
+              "tn": 24,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "callees": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 12,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "callers": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 12,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          }
+        ],
+        "graphBreakdown": {
+          "skim": {
+            "kind:aliased-import": {
+              "tp": 8,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "kind:interface-dispatch": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "kind:typed-receiver": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 24,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "language:go": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 0,
+              "tn": 6,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "language:java": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 0,
+              "tn": 6,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "language:python": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 0,
+              "tn": 6,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            },
+            "language:typescript": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 0,
+              "tn": 6,
+              "precision": 1,
+              "recall": 1,
+              "f1": 1
+            }
+          }
+        },
+        "taintBreakdown": {
+          "skim": {
+            "typescript/same-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "typescript/cross-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 1,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "python/same-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "python/cross-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "go/same-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "go/cross-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "java/same-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            },
+            "java/cross-function": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "precision": null,
+              "recall": 1,
+              "f1": null
+            }
+          }
+        }
+      },
+      "performance": [
+        {
+          "tool": "skim",
+          "target": "corpus-taint-ts",
+          "phase": "check",
+          "cold": {
+            "wallMs": 1880,
+            "maxRssBytes": 421543936,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 260,
+            "runsMs": [
+              260,
+              259,
+              262
+            ],
+            "maxRssBytes": 286654464,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-taint-py",
+          "phase": "check",
+          "cold": {
+            "wallMs": 337,
+            "maxRssBytes": 310509568,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 250,
+            "runsMs": [
+              250,
+              250,
+              255
+            ],
+            "maxRssBytes": 284622848,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-taint-go",
+          "phase": "check",
+          "cold": {
+            "wallMs": 331,
+            "maxRssBytes": 316637184,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 272,
+            "runsMs": [
+              275,
+              272,
+              260
+            ],
+            "maxRssBytes": 288145408,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-taint-java",
+          "phase": "check",
+          "cold": {
+            "wallMs": 330,
+            "maxRssBytes": 310460416,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 274,
+            "runsMs": [
+              276,
+              274,
+              260
+            ],
+            "maxRssBytes": 286605312,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-architecture-ts",
+          "phase": "check",
+          "cold": {
+            "wallMs": 638,
+            "maxRssBytes": 439861248,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 271,
+            "runsMs": [
+              271,
+              274,
+              270
+            ],
+            "maxRssBytes": 290045952,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-unused-ts",
+          "phase": "check",
+          "cold": {
+            "wallMs": 613,
+            "maxRssBytes": 431489024,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 268,
+            "runsMs": [
+              266,
+              268,
+              271
+            ],
+            "maxRssBytes": 298991616,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-idempotency-ts",
+          "phase": "check",
+          "cold": {
+            "wallMs": 595,
+            "maxRssBytes": 438583296,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 515,
+            "runsMs": [
+              470,
+              515,
+              527
+            ],
+            "maxRssBytes": 446955520,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-ts",
+          "phase": "index",
+          "cold": {
+            "wallMs": 402,
+            "maxRssBytes": 225230848,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 168,
+            "runsMs": [
+              162,
+              168,
+              175
+            ],
+            "maxRssBytes": 84000768,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-py",
+          "phase": "index",
+          "cold": {
+            "wallMs": 208,
+            "maxRssBytes": 116473856,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 178,
+            "runsMs": [
+              178,
+              179,
+              176
+            ],
+            "maxRssBytes": 96681984,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-go",
+          "phase": "index",
+          "cold": {
+            "wallMs": 192,
+            "maxRssBytes": 117178368,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 176,
+            "runsMs": [
+              176,
+              176,
+              169
+            ],
+            "maxRssBytes": 95059968,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-java",
+          "phase": "index",
+          "cold": {
+            "wallMs": 278,
+            "maxRssBytes": 119570432,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 182,
+            "runsMs": [
+              187,
+              182,
+              177
+            ],
+            "maxRssBytes": 95830016,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "ts-realworld",
+          "phase": "check",
+          "cold": {
+            "wallMs": 1123,
+            "maxRssBytes": 502906880,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 340,
+            "runsMs": [
+              340,
+              336,
+              353
+            ],
+            "maxRssBytes": 297828352,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "ts-outline",
+          "phase": "check",
+          "cold": {
+            "wallMs": 40160,
+            "maxRssBytes": 2343796736,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 1307,
+            "runsMs": [
+              1307,
+              1253,
+              1398
+            ],
+            "maxRssBytes": 822935552,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "py-fastapi-template",
+          "phase": "check",
+          "cold": {
+            "wallMs": 2940,
+            "maxRssBytes": 663142400,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 406,
+            "runsMs": [
+              406,
+              391,
+              407
+            ],
+            "maxRssBytes": 314097664,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "go-gin-realworld",
+          "phase": "check",
+          "cold": {
+            "wallMs": 1367,
+            "maxRssBytes": 585138176,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 343,
+            "runsMs": [
+              333,
+              343,
+              348
+            ],
+            "maxRssBytes": 318177280,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "java-petclinic",
+          "phase": "check",
+          "cold": {
+            "wallMs": 830,
+            "maxRssBytes": 514080768,
+            "exit": 0,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 311,
+            "runsMs": [
+              316,
+              311,
+              306
+            ],
+            "maxRssBytes": 298893312,
+            "exits": [
+              0,
+              0,
+              0
+            ],
+            "timedOut": false
+          }
+        },
+        {
+          "tool": "skim",
+          "target": "java-owasp-benchmark",
+          "phase": "check",
+          "cold": {
+            "wallMs": 44025,
+            "maxRssBytes": 1309622272,
+            "exit": 1,
+            "timedOut": false
+          },
+          "warm": {
+            "medianMs": 2081,
+            "runsMs": [
+              2505,
+              2060,
+              2081
+            ],
+            "maxRssBytes": 890191872,
+            "exits": [
+              1,
+              1,
+              1
+            ],
+            "timedOut": false
+          }
+        }
+      ],
+      "queries": [
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-ts",
+          "count": 11,
+          "failed": 0,
+          "medianMs": 164,
+          "maxRssBytes": 84656128
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-py",
+          "count": 11,
+          "failed": 0,
+          "medianMs": 162,
+          "maxRssBytes": 97599488
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-go",
+          "count": 11,
+          "failed": 0,
+          "medianMs": 172,
+          "maxRssBytes": 95453184
+        },
+        {
+          "tool": "skim",
+          "target": "corpus-callgraph-java",
+          "count": 11,
+          "failed": 0,
+          "medianMs": 175,
+          "maxRssBytes": 96944128
+        },
+        {
+          "tool": "skim",
+          "target": "ts-outline",
+          "count": 20,
+          "failed": 0,
+          "medianMs": 502,
+          "maxRssBytes": 309280768
+        },
+        {
+          "tool": "skim",
+          "target": "py-fastapi-template",
+          "count": 20,
+          "failed": 0,
+          "medianMs": 202,
+          "maxRssBytes": 124370944
+        },
+        {
+          "tool": "skim",
+          "target": "go-gin-realworld",
+          "count": 20,
+          "failed": 0,
+          "medianMs": 183,
+          "maxRssBytes": 114245632
+        },
+        {
+          "tool": "skim",
+          "target": "java-petclinic",
+          "count": 20,
+          "failed": 0,
+          "medianMs": 177,
+          "maxRssBytes": 101597184
+        }
+      ],
+      "owasp": [
+        {
+          "cwe": 89,
+          "category": "sqli",
+          "tp": 272,
+          "fn": 0,
+          "fp": 0,
+          "tn": 232,
+          "tpr": 1,
+          "fpr": 0,
+          "score": 1,
+          "tool": "skim",
+          "supported": true
+        },
+        {
+          "cwe": 78,
+          "category": "cmdi",
+          "tp": 126,
+          "fn": 0,
+          "fp": 0,
+          "tn": 125,
+          "tpr": 1,
+          "fpr": 0,
+          "score": 1,
+          "tool": "skim",
+          "supported": true
+        },
+        {
+          "cwe": 79,
+          "category": "xss",
+          "tp": 246,
+          "fn": 0,
+          "fp": 0,
+          "tn": 209,
+          "tpr": 1,
+          "fpr": 0,
+          "score": 1,
+          "tool": "skim",
+          "supported": true
+        },
+        {
+          "cwe": 22,
+          "category": "pathtraver",
+          "tp": 133,
+          "fn": 0,
+          "fp": 0,
+          "tn": 135,
+          "tpr": 1,
+          "fpr": 0,
+          "score": 1,
+          "tool": "skim",
+          "supported": true
+        }
+      ],
+      "counts": {
+        "ts-realworld": {
+          "other/iac:docker-user-root": 1,
+          "architecture/circular": 1,
+          "unused/unused-dependency": 21,
+          "unused/unused-file": 3
+        },
+        "ts-outline": {
+          "other/pattern:builtin/sql-string-building": 7,
+          "taint/open-redirect": 5,
+          "unused/unused-export": 304,
+          "other/undeclared": 60,
+          "other/secrets:private-key": 6,
+          "architecture/dev-dependency": 5,
+          "other/secrets:env-file": 2,
+          "other/pattern:builtin/jwt-hardcoded-secret": 4,
+          "other/pattern:builtin/tls-verification-disabled": 3,
+          "other/secrets:generic": 15,
+          "architecture/circular": 10,
+          "other/iac:docker-user-root": 1,
+          "unused/unused-class-member": 211,
+          "unused/unused-enum-member": 17,
+          "unused/unused-file": 64,
+          "unused/unused-dependency": 14
+        },
+        "py-fastapi-template": {
+          "other/iac:compose-docker-sock": 1,
+          "other/secrets:env-file": 2,
+          "unused/unused-export": 67,
+          "other/pattern:builtin/insecure-random-token": 1,
+          "other/iac:docker-curl-pipe-sh": 1,
+          "other/iac:docker-user-root": 2,
+          "unused/unused-class-member": 6,
+          "unused/unused-dependency": 10,
+          "unused/unused-file": 13
+        },
+        "go-gin-realworld": {
+          "unused/unused-export": 38
+        },
+        "java-petclinic": {
+          "other/iac:k8s-latest-image": 1,
+          "other/iac:k8s-resource-limits": 2,
+          "other/iac:docker-user-root": 1,
+          "other/iac:k8s-run-as-non-root": 2,
+          "other/iac:k8s-privilege-escalation": 2
+        },
+        "java-owasp-benchmark": {
+          "taint/xss": 282,
+          "taint/sql-injection": 272,
+          "taint/command-injection": 126,
+          "taint/path-traversal": 133,
+          "other/iac:docker-user-root": 1,
+          "other/iac:docker-latest": 1,
+          "unused/unused-file": 3
+        }
+      },
+      "callgraph": {
+        "ts-realworld": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ],
+        "ts-outline": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": 0.482,
+            "identical": 7,
+            "compared": 19
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": 0.386,
+            "identical": 5,
+            "compared": 19
+          }
+        ],
+        "py-fastapi-template": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": 0.75,
+            "identical": 15,
+            "compared": 20
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": 0.4,
+            "identical": 8,
+            "compared": 20
+          }
+        ],
+        "go-gin-realworld": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": 0.8,
+            "identical": 16,
+            "compared": 20
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": 0.535,
+            "identical": 10,
+            "compared": 20
+          }
+        ],
+        "java-petclinic": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": 0.787,
+            "identical": 13,
+            "compared": 20
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": 0.696,
+            "identical": 11,
+            "compared": 20
+          }
+        ],
+        "java-owasp-benchmark": []
       }
     }
   }
