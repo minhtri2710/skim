@@ -257,11 +257,10 @@ function normalizePath(path: string): string | null {
 export class SyntaxProject {
   private readonly parsed = new Map<string, ParsedFile>();
   private readonly fileSet: Set<string>;
-  private readonly byDir = new Map<string, string[]>();
+  private readonly layout: PackageLayout;
   /** Files and directories by their last path segment, for suffix matches. */
   private readonly filesByBase = new Map<string, string[]>();
   private readonly dirsByBase = new Map<string, string[]>();
-  private readonly dirFiles = new Map<string, string[]>();
   private readonly packages = new Map<string, PackageIndex>();
   private readonly deps = new Map<string, readonly string[]>();
   private readonly goModules = new Map<string, { dir: string; module: string } | null>();
@@ -279,17 +278,9 @@ export class SyntaxProject {
     private readonly catalog: Catalog,
   ) {
     this.fileSet = new Set(files);
-    const push = (m: Map<string, string[]>, k: string, v: string) => {
-      const list = m.get(k);
-      if (list) list.push(v);
-      else m.set(k, [v]);
-    };
-    for (const f of [...files].sort()) {
-      const d = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "";
-      if (!this.byDir.has(d)) push(this.dirsByBase, d.slice(d.lastIndexOf("/") + 1), d);
-      push(this.byDir, d, f);
-      push(this.filesByBase, f.slice(f.lastIndexOf("/") + 1), f);
-    }
+    this.layout = new PackageLayout(files);
+    for (const d of this.layout.dirs()) push(this.dirsByBase, d.slice(d.lastIndexOf("/") + 1), d);
+    for (const f of [...files].sort()) push(this.filesByBase, f.slice(f.lastIndexOf("/") + 1), f);
   }
 
   private file(file: string): ParsedFile {
@@ -325,7 +316,7 @@ export class SyntaxProject {
   dependencies(file: string): readonly string[] {
     let deps = this.deps.get(file);
     if (!deps) {
-      deps = [...new Set([...this.importedFiles(file), ...this.siblings(file)])].sort();
+      deps = [...new Set([...this.importedFiles(file), ...this.packageSiblings({ file, lang: languageOf(file) as SyntaxLanguage })])].sort();
       this.deps.set(file, deps);
     }
     return deps;
@@ -338,10 +329,6 @@ export class SyntaxProject {
     return [...out].sort();
   }
 
-  /** Sorted files of the file's package it sees without imports (Go, Java, ...); needs no parse. */
-  siblings(file: string): readonly string[] {
-    return this.packageSiblings({ file, lang: languageOf(file) as SyntaxLanguage });
-  }
 
   facts(file: string): SyntaxFacts {
     const p = this.file(file);
@@ -871,15 +858,8 @@ export class SyntaxProject {
     return exts.map((ext) => normalizePath(`${dir}/${spec}${ext}`));
   }
 
-  /** Sorted files of a directory with an extension (the caller must not mutate the list). */
   private filesIn(dir: string, ext: string): readonly string[] {
-    const key = `${dir}\0${ext}`;
-    let out = this.dirFiles.get(key);
-    if (!out) {
-      out = (this.byDir.get(dir) ?? []).filter((f) => f.endsWith(ext));
-      this.dirFiles.set(key, out);
-    }
-    return out;
+    return this.layout.filesIn(dir, ext);
   }
 
   /** Project files whose path ends with the given relative path. */
@@ -1334,22 +1314,8 @@ export class SyntaxProject {
 
   // ------------------------------------------------------------------ scope resolution
 
-  private packageSiblings(p: { file: string; lang: SyntaxLanguage }): string[] {
-    const ext = PACKAGE_EXT[p.lang];
-    if (ext === undefined) return [];
-    return this.packageFiles(p.lang, dirOf(p.file), ext).filter((f) => isSibling(p, f));
-  }
-
-  /**
-   * Files of the package in a directory: its files of the extension, and for a JVM source set other than main
-   * (Maven/Gradle src/test/java/p) those of the same package in the module's main set, which it is compiled against.
-   */
-  private packageFiles(lang: SyntaxLanguage, dir: string, ext: string): readonly string[] {
-    const own = this.filesIn(dir, ext);
-    const set = JVM_LANGUAGES.has(lang) ? JVM_SOURCE_SET.exec(dir) : null;
-    if (set === null || set[2] === "main") return own;
-    const main = this.filesIn(`${set[1] ?? ""}src/main/${set[3]}/${set[4]}`, ext);
-    return main.length === 0 ? own : [...own, ...main].sort();
+  private packageSiblings(p: { file: string; lang: SyntaxLanguage }): readonly string[] {
+    return this.layout.siblings(p.file, p.lang);
   }
 
   /** The definitions index of the package of a file (null for languages without packages). */
@@ -1366,7 +1332,7 @@ export class SyntaxProject {
       if (list) list.push(v);
       else m.set(k, [v]);
     };
-    for (const f of this.packageFiles(p.lang, dir, ext)) {
+    for (const f of this.layout.packageFiles(p.lang, dir, ext)) {
       const q = this.file(f);
       for (const def of q.defs) {
         const ref = { file: f, def };
@@ -1911,6 +1877,60 @@ const JVM_SOURCE_SET = /^(.*\/)?src\/([^/]+)\/(java|kotlin|scala)\/(.+)$/;
 
 function dirOf(file: string): string {
   return file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+}
+
+function push(m: Map<string, string[]>, k: string, v: string): void {
+  const list = m.get(k);
+  if (list) list.push(v);
+  else m.set(k, [v]);
+}
+
+/**
+ * A project's files by directory and the package siblings each file sees without imports (Go, Java, ...). It
+ * follows from the file listing alone, so it needs no grammar or parse.
+ */
+export class PackageLayout {
+  private readonly byDir = new Map<string, string[]>();
+  private readonly dirFiles = new Map<string, string[]>();
+
+  constructor(files: readonly string[]) {
+    for (const f of [...files].sort()) push(this.byDir, dirOf(f), f);
+  }
+
+  /** Every directory holding a file, in path order. */
+  dirs(): Iterable<string> {
+    return this.byDir.keys();
+  }
+
+  /** Sorted files of a directory with an extension (the caller must not mutate the list). */
+  filesIn(dir: string, ext: string): readonly string[] {
+    const key = `${dir}\0${ext}`;
+    let out = this.dirFiles.get(key);
+    if (!out) {
+      out = (this.byDir.get(dir) ?? []).filter((f) => f.endsWith(ext));
+      this.dirFiles.set(key, out);
+    }
+    return out;
+  }
+
+  /**
+   * Files of the package in a directory: its files of the extension, and for a JVM source set other than main
+   * (Maven/Gradle src/test/java/p) those of the same package in the module's main set, which it is compiled against.
+   */
+  packageFiles(lang: SyntaxLanguage, dir: string, ext: string): readonly string[] {
+    const own = this.filesIn(dir, ext);
+    const set = JVM_LANGUAGES.has(lang) ? JVM_SOURCE_SET.exec(dir) : null;
+    if (set === null || set[2] === "main") return own;
+    const main = this.filesIn(`${set[1] ?? ""}src/main/${set[3]}/${set[4]}`, ext);
+    return main.length === 0 ? own : [...own, ...main].sort();
+  }
+
+  /** Sorted files of the file's package it sees without imports. */
+  siblings(file: string, lang: SyntaxLanguage): readonly string[] {
+    const ext = PACKAGE_EXT[lang];
+    if (ext === undefined) return [];
+    return this.packageFiles(lang, dirOf(file), ext).filter((f) => isSibling({ file, lang }, f));
+  }
 }
 
 /** True when f, a file of p's package directory, is a package sibling of p (a Go non-test file does not see _test.go files). */

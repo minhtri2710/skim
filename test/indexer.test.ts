@@ -258,6 +258,8 @@ describe("package lookups", () => {
       "calls src/p/C8.java#C8.run8",
     ]);
     expect(store.edgesFrom("src/p/C7.java#C7.helper").map((e) => e.toId)).toEqual(["src/p/Util.java#Util.twice"]);
+    // the stat cache holds imports only: siblings follow from the listing, and storing them is quadratic in package size
+    expect(store.listFileStats().every((s) => s.deps.length === 0)).toBe(true);
   });
 });
 

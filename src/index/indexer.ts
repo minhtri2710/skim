@@ -10,7 +10,7 @@ import { ModuleResolver } from "../extract/modules.ts";
 import { loadProject, type Project } from "../extract/program.ts";
 import { SymbolTable } from "../extract/symbols.ts";
 import { isSyntaxLanguage, isTypeScriptFamily, languageOf, type Language, type SyntaxLanguage } from "../lang/registry.ts";
-import { SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
+import { PackageLayout, SyntaxProject, syntaxSaltInputs } from "../lang/syntax.ts";
 import { compileCatalog, type Catalog } from "../lang/catalog.ts";
 import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
 import { sha256, type EdgeFact, type EffectFact, type EntryPointFact, type RefFact, type SymbolFact } from "../model.ts";
@@ -23,7 +23,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 12;
+const EXTRACTOR_VERSION = 13;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 /**
  * A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much
@@ -148,6 +148,7 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
   // built, with its grammars, only once a syntax file needs import resolution or extraction
   let syntax: SyntaxProject | null = null;
   const syntaxProject = async () => (syntax ??= new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog));
+  const layout = new PackageLayout(all);
   const manifests = new ManifestIndex(ws);
   const resolver = new ModuleResolver(project, manifests, ws.config.exoticRequireStrings);
   const salt = globalSalt(project, all, ws, manifests);
@@ -172,16 +173,15 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
       read.push(file);
     }
     contentHashes.set(file, hash);
-    // resolved imports, and for a syntax file also the same-package files, which follow from the listing (in depsKey)
+    // the cache holds resolved imports only: a syntax file's same-package files follow from the listing, and storing
+    // them would make the cache quadratic in package size (5,700 files of one Java package)
     const lang = languages.get(file)!;
     let deps: readonly string[];
     if (prev !== undefined && hash === prevHash && prev.depsKey === depsKey) deps = prev.deps;
     else if (isTypeScriptFamily(lang)) deps = resolver.importedFiles(file, (text ??= readFileSync(project.absPath(file), "utf8")));
-    else if (isSyntaxLanguage(lang)) {
-      const sp = await syntaxProject();
-      deps = mergeSorted(sp.importedFiles(file), sp.siblings(file));
-    } else deps = [];
-    imports.set(file, deps);
+    else if (isSyntaxLanguage(lang)) deps = (await syntaxProject()).importedFiles(file);
+    else deps = [];
+    imports.set(file, isSyntaxLanguage(lang) ? mergeSorted(deps, layout.siblings(file, lang)) : deps);
     stats.set(file, { path: file, size: st.size, mtimeMs: st.mtimeMs, checkedMs: trusted ? prev.checkedMs : checkedMs, depsKey, deps: [...deps] });
   }
   const merkle = merkleHashes({ contentHashes, imports, salt });
