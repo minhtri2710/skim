@@ -99,6 +99,18 @@ interface FileStatRow {
   deps: string;
 }
 
+/** A reference or a non-import edge reduced to what a use of its target needs (see Store.listUses). */
+export interface Use {
+  source: "ref" | "edge";
+  fromId: string;
+  toId: string;
+  /** RefKind for a reference, EdgeKind for an edge. */
+  kind: string;
+  /** The file the use is in. */
+  file: string;
+  detail: string;
+}
+
 /** Check phases whose per-file results are cached (see check_cache in schema.ts). */
 export type CheckPhase = "taint" | "pattern" | "scan";
 
@@ -428,6 +440,19 @@ export class Store {
 
   listRefs(): RefFact[] {
     return this.db.query<RefRow, []>(`SELECT * FROM refs ${REF_ORDER}`).all().map(toRef);
+  }
+
+  /**
+   * Every reference and every edge other than imports as a use of its target: the few columns the unused rules
+   * read, without building full facts (the two largest tables). Unordered: callers collect them into sets.
+   */
+  listUses(): Use[] {
+    return this.db
+      .query<Use, []>(
+        `SELECT 'ref' AS source, from_id AS fromId, to_id AS toId, kind, prov_file AS file, prov_detail AS detail FROM refs
+         UNION ALL SELECT 'edge', from_id, to_id, kind, prov_file, prov_detail FROM edges WHERE kind <> 'imports'`,
+      )
+      .all();
   }
 
   upsertEffect(e: EffectFact): void {

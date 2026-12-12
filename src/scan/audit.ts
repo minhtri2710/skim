@@ -54,7 +54,7 @@ function reachedFiles(graph: CallGraph): Set<string> {
 
 function reachability(store: Store, pkg: LockedPackage, reached: () => Set<string>): { state: Reachability; importers: string[] } {
   const matches = importMatcher(pkg.ecosystem, pkg.name);
-  const importers = [...new Set(importEdges(store).filter((e) => e.toPackage !== undefined && matches(e.toPackage)).map((e) => e.from))].sort();
+  const importers = [...new Set(importEdges(store.listEdges("imports")).filter((e) => e.toPackage !== undefined && matches(e.toPackage)).map((e) => e.from))].sort();
   if (importers.length === 0) return { state: "not-imported", importers };
   const files = reached();
   return { state: importers.some((f) => files.has(f)) ? "reachable" : "imported", importers };

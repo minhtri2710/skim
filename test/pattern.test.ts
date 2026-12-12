@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { stringify } from "yaml";
 import type { FindingFact } from "../src/model.ts";
-import { patternFindings } from "../src/rules/pattern.ts";
+import { compilePatternRule, patternFindings, satisfies, type Need } from "../src/rules/pattern.ts";
+import { builtinPatternRule } from "../src/rules/config.ts";
+import { loadGrammars } from "../src/lang/treesitter.ts";
 import { loadStatementGrammars, SourceView } from "../src/slice/source.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
@@ -241,5 +243,63 @@ describe("built-in pattern pack", () => {
 
   test("builtinPatterns: false turns the pack off", async () => {
     expect(await run({ "sh.py": "import subprocess\nsubprocess.run('ls', shell=True)\n" }, { builtinPatterns: false })).toEqual([]);
+  });
+});
+
+describe("required words", () => {
+  const show = (n: Need): string => (n === true ? "*" : n.k === "word" ? n.w : `(${n.of.map(show).join(n.k === "and" ? " & " : " | ")})`);
+  const need = async (rule: object) => {
+    const r = builtinPatternRule.parse({ id: "builtin/t", severity: "error", message: "m", ...rule });
+    return compilePatternRule(r, await loadGrammars(r.language === "python" ? ["python"] : [])).need;
+  };
+
+  test("identifiers of a pattern are required; metavariables, literals and string metavariables are not", async () => {
+    expect(show(await need({ language: "typescript", pattern: "$DB.query(`$$$`, $X)" }))).toBe("query");
+    expect(show(await need({ language: "typescript", pattern: "jwt.sign($P, \"$S\")" }))).toBe("(jwt & sign)");
+    expect(show(await need({ language: "python", pattern: "cursor.execute(f\"$$$Q\")" }))).toBe("(cursor & execute)");
+  });
+
+  test("any takes one branch's words, and none when a branch needs none; all joins its positives and ignores not", async () => {
+    expect(show(await need({ language: "python", any: ["os.system($X)", "subprocess.call($X)"] }))).toBe("((os & system) | (call & subprocess))");
+    expect(show(await need({ language: "python", any: ["os.system($X)", "$F($X)"] }))).toBe("*");
+    expect(show(await need({ language: "python", all: ["$F($X)", "eval($X)", { not: "safe($X)" }] }))).toBe("eval");
+    expect(show(await need({ language: "python", pattern: "$F($X)", inside: "def handler($$$):\n    $$$" }))).toBe("(def & handler)");
+  });
+
+  test("a where regex naming whole words requires one of them; other regexes require nothing", async () => {
+    expect(show(await need({ language: "typescript", pattern: "$DB.$M($Q)", where: { M: { regex: "^(query|\\$queryRawUnsafe)$" } } }))).toBe("(query | $queryRawUnsafe)");
+    expect(show(await need({ language: "typescript", pattern: "$DB.$M($Q)", where: { M: { regex: "^exec" } } }))).toBe("*");
+    expect(show(await need({ language: "typescript", pattern: "$DB.$M($Q)", where: { M: { regex: "(?i)^(query)$" } } }))).toBe("*");
+  });
+
+  test("words are checked as substrings of the file text", () => {
+    const n: Need = { k: "and", of: [{ k: "word", w: "jwt" }, { k: "or", of: [{ k: "word", w: "sign" }, { k: "word", w: "verify" }] }] };
+    expect(satisfies(n, "import jwt\njwt.verify(t)")).toBe(true);
+    expect(satisfies(n, "import jwt\n")).toBe(false);
+    expect(satisfies(true, "")).toBe(true);
+  });
+
+  test("a file without a rule's words is not parsed: a typed rule loads no compiler project for it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "skim-pattern-"));
+    tmps.push(root);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), "class Log { run(q: string) {} }\nexport const log = new Log();\nlog.run('x');\n");
+    writeFileSync(join(root, "src/b.ts"), "export const n = 1;\n");
+    cpSync(join(import.meta.dir, "fixtures", "app", "tsconfig.json"), join(root, "tsconfig.json"));
+    const typed = (word: string) => custom({ language: "typescript", pattern: `$R.${word}($S)`, where: { R: { type: "^Log$" } } });
+    const loads = async (word: string) => {
+      writeFileSync(join(root, ".skim-rules.yaml"), stringify(typed(word)));
+      const store = openDatabase(":memory:");
+      await indexAt(root, store);
+      const ws = loadWorkspace(root);
+      const source = new SourceView(ws, await loadStatementGrammars());
+      let n = 0;
+      const loaded = source.loaded.bind(source);
+      source.loaded = (file) => (n++, loaded(file));
+      const fs = (await patternFindings(ws, store, source, ws.config)).findings;
+      return { n, found: lines(fs) };
+    };
+    expect(await loads("run")).toEqual({ n: 1, found: ["pattern:r src/a.ts:3"] });
+    expect(await loads("absent")).toEqual({ n: 0, found: [] });
   });
 });

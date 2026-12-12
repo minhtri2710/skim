@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import type { Project } from "../extract/program.ts";
 import { languageOf } from "../lang/registry.ts";
 import { GRAMMAR_VERSION, loadGrammars } from "../lang/treesitter.ts";
-import { findingId, type EdgeFact, type FindingFact, type SymbolFact } from "../model.ts";
+import { findingId, type EdgeFact, type FileFact, type FindingFact, type SymbolFact } from "../model.ts";
 import { isStatementLanguage } from "../slice/syntax-lang.ts";
 import type { CompiledTaint, TaintHit } from "../slice/taint-model.ts";
 import { SyntaxTaintAnalyzer, type CallSites } from "../slice/taint-syntax.ts";
@@ -79,21 +78,42 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
   };
   for (const wp of ws.projects) {
     const own = files.filter((f) => ws.projectOf(f.path)?.name === wp.name);
-    let project: Project | undefined;
-    for (const f of own) {
-      if (f.language !== "typescript" && f.language !== "javascript") continue;
+    const tsFiles = own.filter((f) => f.language === "typescript" || f.language === "javascript");
+    // one result list per file, TS/JS first, filled in any order: the merged findings keep this order
+    const slots = new Map<string, FindingFact[]>();
+    for (const f of [...tsFiles, ...own.filter((o) => isStatementLanguage(o.language))]) {
+      const list: FindingFact[] = [];
+      perFile.push(list);
+      slots.set(f.path, list);
+    }
+    // TS/JS one tsconfig program at a time, each released when its files are done
+    const pending: FileFact[] = [];
+    for (const f of tsFiles) {
       const cached = cache.get(f.path, f.merkleHash);
-      if (cached) {
-        perFile.push(cached);
-        continue;
+      if (cached) slots.get(f.path)!.push(...cached);
+      else pending.push(f);
+    }
+    if (pending.length > 0) {
+      const project = source.loaded(pending[0]!.path);
+      const groups = new Map<number, FileFact[]>();
+      for (const f of pending) {
+        const i = project.programIndex(f.path);
+        const g = groups.get(i);
+        if (g) g.push(f);
+        else groups.set(i, [f]);
       }
-      project ??= source.loaded(f.path);
-      const hits: TaintHit[] = [];
-      const analyzer = new TsTaintAnalyzer(cfg, project, project.checker(f.path), hits);
-      for (const fn of roots(project.sourceFile(f.path))) analyzer.analyze(fn, f.path, [], []);
-      const found = toFindings(hits, cfg, symbols);
-      cache.set(f.path, f.merkleHash, found);
-      perFile.push(found);
+      for (const i of [...groups.keys()].sort((a, b) => a - b)) {
+        const group = groups.get(i)!;
+        for (const f of group) {
+          const hits: TaintHit[] = [];
+          const analyzer = new TsTaintAnalyzer(cfg, project, project.checker(f.path), hits);
+          for (const fn of roots(project.sourceFile(f.path))) analyzer.analyze(fn, f.path, [], []);
+          const found = toFindings(hits, cfg, symbols);
+          cache.set(f.path, f.merkleHash, found);
+          slots.get(f.path)!.push(...found);
+        }
+        project.releaseProgram(group[0]!.path);
+      }
     }
     let analyzer: SyntaxTaintAnalyzer | undefined;
     try {
@@ -101,7 +121,7 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
         if (!isStatementLanguage(f.language)) continue;
         const cached = cache.get(f.path, f.merkleHash);
         if (cached) {
-          perFile.push(cached);
+          slots.get(f.path)!.push(...cached);
           continue;
         }
         if (!analyzer) {
@@ -111,7 +131,7 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
         }
         const found = toFindings(analyzer.analyzeFile(f.path, f.language), cfg, symbols);
         cache.set(f.path, f.merkleHash, found);
-        perFile.push(found);
+        slots.get(f.path)!.push(...found);
       }
     } finally {
       analyzer?.dispose();

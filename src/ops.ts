@@ -481,7 +481,7 @@ interface PathStep {
  */
 export async function check(session: Session, opts: CheckOptions): Promise<Packet<CheckData>> {
   const { decision } = session.workspace.config;
-  const current = await runChecks(session.workspace, session.store);
+  const current = await runChecks(session.workspace, session.store, session.workspace.root, session.graph);
   const since = opts.newSince === undefined ? undefined : revParse(session.root, opts.newSince);
   const scoped = since === undefined ? current : diffFindings(await baseFindings(session, since), current).introduced;
   const all = scoped.filter((f) => matchesRule(f, opts.rule));
@@ -530,7 +530,7 @@ export async function check(session: Session, opts: CheckOptions): Promise<Packe
   if (shown.some((f) => f.ruleId.startsWith("iac:tf-"))) caveats.push(TERRAFORM_CAVEAT);
   if (shown.some((f) => f.ruleId.startsWith("secrets:"))) caveats.push("secret values are redacted to their first 4 characters and length");
   const { unusedClassMember, unusedEnumMember } = session.workspace.config;
-  const dynamic = unusedClassMember || unusedEnumMember ? dynamicMemberTargets(session.store) : [];
+  const dynamic = unusedClassMember || unusedEnumMember ? dynamicMemberTargets(session.store.listUses()) : [];
   if (dynamic.length > 0) caveats.push(`unused members not checked in ${dynamic.length} class(es) or enum(s) read by a computed member name: ${dynamic.map(displayTarget).join(", ")}`);
   if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
   return {
@@ -562,7 +562,7 @@ export async function triage(session: Session, opts: { prefix: string; status: s
   }
   const entries = loadTriage(session.root);
   const prefix = opts.prefix.toLowerCase();
-  const current = await runChecks(session.workspace, session.store);
+  const current = await runChecks(session.workspace, session.store, session.workspace.root, session.graph);
   // triaged findings that no longer exist can still be reopened
   const ids = [...new Set([...current.map((f) => f.id), ...entries.keys()])].filter((id) => id.startsWith(prefix));
   if (prefix.length < 4 || ids.length !== 1) {
@@ -602,7 +602,7 @@ interface AuditData {
  */
 export async function audit(session: Session, refresh: boolean): Promise<Packet<AuditData>> {
   const run = await runAudit(session.workspace, refresh);
-  const all = await runChecks(session.workspace, session.store);
+  const all = await runChecks(session.workspace, session.store, session.workspace.root, session.graph);
   const findings = all.filter((f) => f.ruleId.startsWith("vuln:")).sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const reach = (f: FindingFact) => (f.evidence as { reachability: string }).reachability;
   const lockfiles = [...new Set(run.packages.map((p) => p.file))].sort();

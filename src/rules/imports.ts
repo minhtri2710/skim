@@ -1,5 +1,4 @@
 import { MODULE_NAME, type DependencyType, type EdgeFact } from "../model.ts";
-import type { Store } from "../store/db.ts";
 
 export interface ImportEdge {
   from: string;
@@ -20,9 +19,10 @@ function fileOf(moduleId: string): string | undefined {
   return moduleId.endsWith(suffix) && !moduleId.startsWith("ext:") && !moduleId.startsWith(UNRESOLVED) ? moduleId.slice(0, -suffix.length) : undefined;
 }
 
-/** Import edges whose importer is a project module, toward a project file, an external package or an unresolved specifier. */
-export function importEdges(store: Store): ImportEdge[] {
-  return store.listEdges("imports").flatMap((edge): ImportEdge[] => {
+/** Import edges whose importer is a project module, toward a project file, an external package or an unresolved specifier; other edge kinds are skipped. */
+export function importEdges(edges: readonly EdgeFact[]): ImportEdge[] {
+  const all = edges.filter((e) => e.kind === "imports");
+  return all.flatMap((edge): ImportEdge[] => {
     const from = fileOf(edge.fromId);
     if (!from) return [];
     if (edge.toId.startsWith(UNRESOLVED)) return [{ from, toUnresolved: edge.toId.slice(UNRESOLVED.length), edge }];

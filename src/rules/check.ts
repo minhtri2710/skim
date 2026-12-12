@@ -16,10 +16,10 @@ import { serviceFindings } from "./services.ts";
 /**
  * Evaluates every rule on the current index and replaces the stored findings in one transaction. Vulnerability
  * findings come from the OSV cache under cacheRoot (the workspace's own .skim; skim audit fills it), never the network.
+ * graph is the call graph of the store's current facts (a session passes the one it keeps).
  */
-export async function runChecks(ws: Workspace, store: Store, cacheRoot: string = ws.root): Promise<FindingFact[]> {
+export async function runChecks(ws: Workspace, store: Store, cacheRoot: string = ws.root, graph: CallGraph = new CallGraph(store)): Promise<FindingFact[]> {
   const config = ws.config;
-  const graph = new CallGraph(store);
   const source = new SourceView(ws, await loadStatementGrammars());
   const taint = await taintFindings(ws, store, source, config);
   const idempotency = idempotencyFindings(graph, source, config);

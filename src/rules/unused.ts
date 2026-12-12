@@ -3,10 +3,10 @@ import { dirname, join } from "node:path";
 import ts from "typescript";
 import { LIFECYCLE_MEMBERS } from "../lang/catalog.ts";
 import { isTypeScriptFamily, type Language } from "../lang/registry.ts";
-import { DYNAMIC_MEMBER_ACCESS, findingId, MODULE_NAME, type FindingFact, type SymbolFact } from "../model.ts";
+import { DYNAMIC_MEMBER_ACCESS, findingId, MODULE_NAME, type EntryPointFact, type FileFact, type FindingFact, type SymbolFact } from "../model.ts";
 import { readText, workspaceFiles } from "../nav/files.ts";
 import { displayTarget } from "../slice/target.ts";
-import type { Store } from "../store/db.ts";
+import type { Store, Use } from "../store/db.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import type { RulesConfig } from "./config.ts";
 import { importEdges } from "./imports.ts";
@@ -181,8 +181,18 @@ function parentId(s: SymbolFact): string | null {
 }
 
 /** Classes and enums whose members some code reads by a computed name (this[key], getattr(self, name), Object.values(E)), sorted. */
-export function dynamicMemberTargets(store: Store): string[] {
-  return [...new Set(store.listRefs().filter((r) => r.provenance.detail === DYNAMIC_MEMBER_ACCESS).map((r) => r.toId))].sort();
+export function dynamicMemberTargets(uses: readonly Use[]): string[] {
+  return [...new Set(uses.filter((u) => u.source === "ref" && u.detail === DYNAMIC_MEMBER_ACCESS).map((u) => u.toId))].sort();
+}
+
+/** The index tables the unused rules read, each read once per run. */
+interface Facts {
+  files: readonly FileFact[];
+  languages: ReadonlyMap<string, Language>;
+  symbols: readonly SymbolFact[];
+  /** References and non-import edges. */
+  uses: readonly Use[];
+  entryPoints: readonly EntryPointFact[];
 }
 
 /**
@@ -197,7 +207,7 @@ function publicEntries(m: Manifest, known: ReadonlySet<string>): string[] {
 
 interface MemberContext {
   ws: Workspace;
-  store: Store;
+  facts: Facts;
   config: RulesConfig;
   languages: ReadonlyMap<string, Language>;
   pkgs: readonly Manifest[];
@@ -221,29 +231,28 @@ interface Candidate {
  * the language, since a use the scope resolver cannot bind leaves no fact.
  */
 function memberFindings(ctx: MemberContext): FindingFact[] {
-  const { store, config } = ctx;
+  const { facts, config } = ctx;
   const classRule = config.unusedClassMember;
   const enumRule = config.unusedEnumMember;
   if (!classRule && !enumRule) return [];
-  const symbols = store.listSymbols();
+  const symbols = facts.symbols;
   const byId = new Map(symbols.map((s) => [s.id, s]));
-  const dynamic = new Set(dynamicMemberTargets(store));
+  const dynamic = new Set(dynamicMemberTargets(facts.uses));
   const inside = (fromId: string, id: string) => fromId === id || fromId.startsWith(`${id}.`);
   const used = new Set<string>();
-  for (const r of store.listRefs()) if (!inside(r.fromId, r.toId)) used.add(r.toId);
   const overriding = new Set<string>();
-  for (const e of store.listEdges()) {
-    if (e.kind === "overrides") {
-      overriding.add(e.fromId);
-      overriding.add(e.toId);
-    } else if (e.kind !== "imports" && !inside(e.fromId, e.toId)) used.add(e.toId);
+  for (const u of facts.uses) {
+    if (u.source === "edge" && u.kind === "overrides") {
+      overriding.add(u.fromId);
+      overriding.add(u.toId);
+    } else if (!inside(u.fromId, u.toId)) used.add(u.toId);
   }
-  for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
+  for (const ep of facts.entryPoints) used.add(ep.symbolId);
   const publicFiles = new Set(ctx.pkgs.flatMap((m) => publicEntries(m, ctx.known)));
   // an exported class is public API when a public entry declares or re-exports it
   const publicApi = new Set<string>();
   for (const s of symbols) if (s.exported && publicFiles.has(s.file)) publicApi.add(s.id);
-  for (const r of store.listRefs()) if (r.kind === "import" && publicFiles.has(r.provenance.file)) publicApi.add(r.toId);
+  for (const u of facts.uses) if (u.source === "ref" && u.kind === "import" && publicFiles.has(u.file)) publicApi.add(u.toId);
 
   const candidates: Candidate[] = [];
   for (const s of symbols) {
@@ -314,8 +323,8 @@ function dirOf(file: string): string {
  * (no leading underscore, no decorator, not in __all__) that no other file references and whose name no other Python
  * file or config file mentions; entry files and files no entry reaches are skipped.
  */
-function syntaxExports(ws: Workspace, store: Store, severity: FindingFact["severity"], skip: ReadonlySet<string>, all: readonly string[]): FindingFact[] {
-  const languages = new Map(store.listFiles().map((f) => [f.path, f.language]));
+function syntaxExports(ws: Workspace, facts: Facts, severity: FindingFact["severity"], skip: ReadonlySet<string>, all: readonly string[]): FindingFact[] {
+  const languages = facts.languages;
   const text = new Map<string, string>();
   const read = (f: string) => {
     let t = text.get(f);
@@ -337,8 +346,7 @@ function syntaxExports(ws: Workspace, store: Store, severity: FindingFact["sever
   };
   const scopeOf = (f: string) => (languages.get(f) === "go" ? dirOf(f) : f);
 
-  const symbols = store.listSymbols();
-  const candidates = symbols.filter((s) => {
+  const candidates = facts.symbols.filter((s) => {
     if (!s.exported || !SYNTAX_EXPORT_KINDS.has(s.kind) || s.id.slice(s.file.length + 1).includes(".") || skip.has(s.file)) return false;
     const lang = languages.get(s.file);
     if (lang === "go") return !GO_RESERVED.test(s.name) && goChecked(s.file);
@@ -353,9 +361,8 @@ function syntaxExports(ws: Workspace, store: Store, severity: FindingFact["sever
     const s = byId.get(toId);
     if (s && scopeOf(file) !== scopeOf(s.file)) used.add(toId);
   };
-  for (const r of store.listRefs()) use(r.toId, r.provenance.file);
-  for (const e of store.listEdges()) if (e.kind !== "imports") use(e.toId, e.provenance.file);
-  for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
+  for (const u of facts.uses) use(u.toId, u.file);
+  for (const ep of facts.entryPoints) used.add(ep.symbolId);
 
   // a use the resolver cannot bind leaves no fact: a mention of the name where a use would be counts as one
   const names = new Set(candidates.filter((s) => !used.has(s.id)).map((s) => s.name));
@@ -425,12 +432,20 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
   const tests = new RegExp(config.testFiles);
   const extra = config.entries.map((r) => new RegExp(r));
   const pkgs = manifests(ws, all);
-  const edges = importEdges(store);
-  const analyzed = new Set(store.listSymbols().filter((s) => s.kind === "module").map((s) => s.file));
-  const files = store.listFiles().filter((f) => analyzed.has(f.path) && (isTypeScriptFamily(f.language) || f.language === "python"));
+  const indexed = store.listFiles();
+  const facts: Facts = {
+    files: indexed,
+    languages: new Map(indexed.map((f) => [f.path, f.language])),
+    symbols: store.listSymbols(),
+    uses: store.listUses(),
+    entryPoints: store.listEntryPoints(),
+  };
+  const edges = importEdges(store.listEdges("imports"));
+  const analyzed = new Set(facts.symbols.filter((s) => s.kind === "module").map((s) => s.file));
+  const files = indexed.filter((f) => analyzed.has(f.path) && (isTypeScriptFamily(f.language) || f.language === "python"));
 
   const entries = new Set<string>([...pkgs.flatMap((m) => manifestEntries(m, known)), ...pyprojectEntries(ws, all, known)]);
-  for (const ep of store.listEntryPoints()) entries.add(ep.symbolId.slice(0, ep.symbolId.indexOf("#")));
+  for (const ep of facts.entryPoints) entries.add(ep.symbolId.slice(0, ep.symbolId.indexOf("#")));
   for (const f of files) {
     const script = f.language === "python" && MAIN_GUARD.test(readText(ws, f.path) ?? "");
     if (script || tests.test(f.path) || DEFAULT_ENTRIES.test(f.path) || extra.some((re) => re.test(f.path))) entries.add(f.path);
@@ -465,16 +480,16 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
   }
 
   if (unusedExport) {
-    const fileOf = new Map(store.listSymbols().map((s) => [s.id, s.file]));
+    const fileOf = new Map(facts.symbols.map((s) => [s.id, s.file]));
     const used = new Set<string>();
-    for (const r of store.listRefs()) if (r.provenance.file !== fileOf.get(r.toId)) used.add(r.toId);
-    for (const e of store.listEdges()) if (e.kind !== "imports" && e.provenance.file !== fileOf.get(e.toId)) used.add(e.toId);
-    for (const ep of store.listEntryPoints()) used.add(ep.symbolId);
+    for (const u of facts.uses) if (u.file !== fileOf.get(u.toId)) used.add(u.toId);
+    for (const ep of facts.entryPoints) used.add(ep.symbolId);
     const skip = new Set([...entries, ...unreachable]);
-    out.push(...syntaxExports(ws, store, unusedExport.severity, skip, all));
-    for (const s of store.listSymbols()) {
+    out.push(...syntaxExports(ws, facts, unusedExport.severity, skip, all));
+    const reportable = new Set(files.filter((f) => isTypeScriptFamily(f.language)).map((f) => f.path));
+    for (const s of facts.symbols) {
       if (!s.exported || !EXPORT_KINDS.has(s.kind) || s.id.slice(s.file.length + 1).includes(".")) continue;
-      if (!isTypeScriptFamily(files.find((f) => f.path === s.file)?.language ?? null) || skip.has(s.file) || DECLARATION.test(s.file) || used.has(s.id)) continue;
+      if (!reportable.has(s.file) || skip.has(s.file) || DECLARATION.test(s.file) || used.has(s.id)) continue;
       const loc = { file: s.file, startLine: s.range.startLine, endLine: s.range.startLine };
       out.push({
         id: findingId("unused:export", loc, [s.id]),
@@ -537,6 +552,6 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
       }
     }
   }
-  out.push(...memberFindings({ ws, store, config, languages: new Map(store.listFiles().map((f) => [f.path, f.language])), pkgs, known, unreachable: new Set(unreachable) }));
+  out.push(...memberFindings({ ws, facts, config, languages: facts.languages, pkgs, known, unreachable: new Set(unreachable) }));
   return out;
 }

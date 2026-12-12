@@ -58,7 +58,7 @@ export function packageFindings(store: Store, ws: Workspace, config: RulesConfig
   const tests = new RegExp(config.testFiles);
   const languages = new Map(store.listFiles().map((f) => [f.path, f.language]));
   const out: FindingFact[] = [];
-  for (const e of importEdges(store)) {
+  for (const e of importEdges(store.listEdges("imports"))) {
     const pkg = e.toPackage;
     const types = e.edge.dependencyTypes ?? [];
     // "global" is TypeScript's pseudo-package of lib declarations

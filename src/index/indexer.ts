@@ -18,6 +18,7 @@ import type { FileStat, Store } from "../store/db.ts";
 import { SCHEMA_VERSION } from "../store/schema.ts";
 import { discoverFiles, type Workspace, type WorkspaceProject } from "../workspace/workspace.ts";
 import { buildLinks, type Links } from "../link/link.ts";
+import { sortBy } from "../sort.ts";
 import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
@@ -241,11 +242,14 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
   const calls = new CallExtractor(p.project, symbols);
   const refs = new RefExtractor(p.project, symbols);
   const out = new Map<string, FileFacts>();
-  for (const file of p.changed) {
+  // TS/JS files one tsconfig program at a time, each program released after its last file (facts go by file, so
+  // the order does not change them); a declaration in a released program's file loads that program again
+  const program = (file: string) => (isTypeScriptFamily(p.languages.get(file)!) ? p.project.programIndex(file) : -1);
+  const order = sortBy(p.changed, (f) => [program(f), f]);
+  for (const [i, file] of order.entries()) {
     const lang = p.languages.get(file)!;
     if (isSyntaxLanguage(lang)) {
-      const f = p.syntax.facts(file);
-      out.set(file, f);
+      out.set(file, p.syntax.facts(file));
       continue;
     }
     if (!isTypeScriptFamily(lang)) {
@@ -261,6 +265,8 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
       effects: extractEffects(p.project, file, fileCalls, calls, p.catalog),
       entryPoints: entry.entryPoints,
     });
+    const next = order[i + 1];
+    if (next === undefined || program(next) !== program(file)) p.project.releaseProgram(file);
   }
   return out;
 }

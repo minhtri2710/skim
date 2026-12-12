@@ -27,6 +27,14 @@ export interface Project {
   sourceFile(file: string): ts.SourceFile;
   checker(file: string): ts.TypeChecker;
   program(file: string): ts.Program;
+  /** Position of the config owning a project file among the programs; files of one program share it. */
+  programIndex(file: string): number;
+  /**
+   * Drops the program owning a file and its checker (the next use creates them again), so a caller going through the
+   * files program by program holds one checker at a time. The parsed source files stay shared: a file another program
+   * reaches is not parsed again.
+   */
+  releaseProgram(file: string): void;
   /** Logical path of an absolute file name, or null when it lies outside the project. */
   relPath(fileName: string): string | null;
   /** Absolute path of a logical path of this project. */
@@ -173,6 +181,7 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
     return program;
   };
   const checkers = new Map<ts.Program, ts.TypeChecker>();
+  const indexOf = new Map(parsedConfigs.map((p, i) => [p, i]));
 
   return {
     root,
@@ -187,6 +196,18 @@ export function loadProject(project: WorkspaceProject, discovered: readonly stri
       return parsed.options;
     },
     program: programOf,
+    programIndex(file) {
+      const parsed = owner.get(file);
+      if (!parsed) throw new Error(`not a project file: ${file}`);
+      return indexOf.get(parsed)!;
+    },
+    releaseProgram(file) {
+      const parsed = owner.get(file);
+      const program = parsed && programs.get(parsed);
+      if (!program) return;
+      programs.delete(parsed!);
+      checkers.delete(program);
+    },
     sourceFile(file) {
       const sf = programOf(file).getSourceFile(absPath(file));
       if (!sf) throw new Error(`source file missing from program: ${file}`);

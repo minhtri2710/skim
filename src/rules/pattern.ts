@@ -331,6 +331,59 @@ function formulaNames(f: PatternFormula, out: Set<string>): void {
   else for (const x of f.all) formulaNames(typeof x === "object" && "not" in x ? x.not : x, out);
 }
 
+// --- required words --------------------------------------------------------------------------------------------
+
+/**
+ * Words a file must contain for a formula to match in it: a pattern's leaves match target leaves of equal text, and
+ * a target leaf's text is a slice of the file, so every identifier-shaped leaf of a pattern (not a metavariable) occurs
+ * in any file it matches. true: no word is required.
+ */
+export type Need = true | { k: "word"; w: string } | { k: "and" | "or"; of: Need[] };
+
+const WORD_LEAF = /^[A-Za-z_$][\w$]*$/;
+
+function patNeed(p: Pat): Need {
+  const words = new Set<string>();
+  const visit = (q: Pat): void => {
+    if (q.mv || q.lit) return;
+    const t = text(q.node);
+    if (q.node.leaf && WORD_LEAF.test(t) && !t.startsWith("__mv")) words.add(t);
+    for (const k of q.kids) visit(k);
+  };
+  visit(p);
+  return and([...words].sort().map((w) => ({ k: "word", w })));
+}
+
+function and(of: Need[]): Need {
+  const real = of.filter((n): n is Exclude<Need, true> => n !== true);
+  return real.length === 0 ? true : real.length === 1 ? real[0]! : { k: "and", of: real };
+}
+
+function formulaNeed(f: Formula): Need {
+  if (f.k === "pat") return patNeed(f.pat);
+  if (f.k === "all") return and(f.pos.map(formulaNeed));
+  const of = f.of.map(formulaNeed);
+  if (of.some((n) => n === true)) return true;
+  return of.length === 1 ? of[0]! : { k: "or", of };
+}
+
+/**
+ * Words a where regex of the form ^word$ or ^(word|word|...)$ requires: the bound code is one of them, and bound code
+ * is a slice of the file. true for any other regex (and for case-insensitive ones).
+ */
+function whereNeed(source: string): Need {
+  const m = /^\^(?:\(((?:[\w]|\\\$)+(?:\|(?:[\w]|\\\$)+)*)\)|((?:[\w]|\\\$)+))\$$/.exec(source);
+  if (!m) return true;
+  const words = (m[1] ?? m[2]!).split("|").map((w) => w.replace(/\\\$/g, "$"));
+  return words.length === 1 ? { k: "word", w: words[0]! } : { k: "or", of: words.map((w) => ({ k: "word", w })) };
+}
+
+export function satisfies(need: Need, src: string): boolean {
+  if (need === true) return true;
+  if (need.k === "word") return src.includes(need.w);
+  return need.k === "and" ? need.of.every((n) => satisfies(n, src)) : need.of.some((n) => satisfies(n, src));
+}
+
 // --- matching ---------------------------------------------------------------------------------------------------
 
 type Binds = ReadonlyMap<string, readonly GNode[]>;
@@ -418,7 +471,7 @@ interface Where {
   type: RegExp | null;
 }
 
-interface CompiledRule {
+export interface CompiledRule {
   rule: PatternRule;
   formula: Formula;
   kinds: Set<string> | null;
@@ -426,11 +479,13 @@ interface CompiledRule {
   notInside: Formula | null;
   where: Where[];
   redact: Set<string>;
+  /** Words a file must contain to hold a match: the main formula's and the inside formula's. */
+  need: Need;
 }
 
 const bare = (name: string): string => name.replace(/^\$/, "");
 
-function compilePatternRule(rule: PatternRule, grammars: Grammars): CompiledRule {
+export function compilePatternRule(rule: PatternRule, grammars: Grammars): CompiledRule {
   const where = `pattern rule ${rule.id} (${rule.language})`;
   const main: PatternFormula = rule.pattern ?? (rule.any ? { any: rule.any } : { all: rule.all! });
   const names = new Set<string>();
@@ -440,11 +495,14 @@ function compilePatternRule(rule: PatternRule, grammars: Grammars): CompiledRule
     if (!names.has(bare(n))) throw new Error(`${where}: ${n} is not a metavariable of pattern or inside`);
   }
   const formula = compileFormula(main, rule.language, grammars, where);
+  const inside = rule.inside === undefined ? null : compileFormula(rule.inside, rule.language, grammars, where);
   return {
     rule,
     formula,
     kinds: rootKinds(formula),
-    inside: rule.inside === undefined ? null : compileFormula(rule.inside, rule.language, grammars, where),
+    inside,
+    // a where clause holds for every match, so the words its regex names are needed too
+    need: and([formulaNeed(formula), inside === null ? true : formulaNeed(inside), ...Object.values(rule.where).map((w) => (w.regex === undefined ? true : whereNeed(w.regex)))]),
     notInside: rule.notInside === undefined ? null : compileFormula(rule.notInside, rule.language, grammars, where),
     // regexes first: they are cheap and rule out most candidates before a type lookup
     where: Object.entries(rule.where)
@@ -544,13 +602,21 @@ export async function patternFindings(ws: Workspace, store: Store, source: Sourc
       continue;
     }
     const isTs = isTypeScriptFamily(f.language);
+    const path = ws.absPath(f.path);
+    const src = await Bun.file(path).text();
+    // a rule whose required words the file lacks cannot match in it: a file no rule can match is not parsed
+    const live = own.filter((c) => satisfies(c.need, src));
+    const found: FindingFact[] = [];
+    if (live.length === 0) {
+      cache.set(f.path, hash, found);
+      continue;
+    }
     let tree: Tree;
     let typeOf: TypeOf;
     if (isTs && !typed) {
       // without a type constraint the checker is not needed: a standalone parse, garbage after this file, keeps
       // the child arrays getChildren caches per node out of the long-lived program
-      const path = ws.absPath(f.path);
-      tree = fromTs(ts.createSourceFile(path, await Bun.file(path).text(), ts.ScriptTarget.Latest, true));
+      tree = fromTs(ts.createSourceFile(path, src, ts.ScriptTarget.Latest, true));
       typeOf = () => null;
     } else if (isTs) {
       const project = source.loaded(f.path);
@@ -563,11 +629,10 @@ export async function patternFindings(ws: Workspace, store: Store, source: Sourc
       };
     } else if (isSyntaxLanguage(f.language)) {
       const lang = f.language;
-      tree = parseSyntax(grammars, lang, await Bun.file(ws.absPath(f.path)).text()).tree;
+      tree = parseSyntax(grammars, lang, src).tree;
       typeOf = (nodes) => (nodes.length === 0 ? null : (syntaxProject(f.path)?.typeAt(f.path, nodes[0]!.start, nodes[nodes.length - 1]!.end) ?? null));
     } else continue;
-    const found: FindingFact[] = [];
-    for (const c of own) for (const m of matches(c, tree, typeOf)) found.push(finding(c, f.path, isTs, m));
+    for (const c of live) for (const m of matches(c, tree, typeOf)) found.push(finding(c, f.path, isTs, m));
     cache.set(f.path, hash, found);
     out.push(...found);
   }

@@ -55,11 +55,11 @@ function fullGraph(ctx: NavContext, level: GraphLevel): { nodes: Map<string, Gra
   const modules = ctx.store.listSymbols().filter((s) => s.kind === "module").map((s) => s.file);
   if (level === "module") {
     for (const f of modules) nodes.set(f, { id: f, label: f, group: projectOf(f) });
-    for (const e of importEdges(ctx.store)) if (e.toFile !== undefined && nodes.has(e.toFile)) addEdge(edges, e.from, e.toFile);
+    for (const e of importEdges(ctx.store.listEdges("imports"))) if (e.toFile !== undefined && nodes.has(e.toFile)) addEdge(edges, e.from, e.toFile);
     return { nodes, edges };
   }
   for (const p of ctx.workspace.projects) nodes.set(p.name, { id: p.name, label: p.name === "" ? "(root)" : p.name, group: p.name });
-  for (const e of importEdges(ctx.store)) if (e.toFile !== undefined) addEdge(edges, projectOf(e.from), projectOf(e.toFile));
+  for (const e of importEdges(ctx.store.listEdges("imports"))) if (e.toFile !== undefined) addEdge(edges, projectOf(e.from), projectOf(e.toFile));
   return { nodes, edges };
 }
 

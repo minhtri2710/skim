@@ -152,7 +152,7 @@ export function allowedFindings(store: Store, config: RulesConfig): FindingFact[
       const groups = r.from(e.from);
       return groups !== null && r.to(e, groups);
     });
-  return importEdges(store)
+  return importEdges(store.listEdges("imports"))
     .filter((e) => !permitted(e))
     .map((e) => {
       const loc = location(e);
@@ -170,7 +170,7 @@ export function allowedFindings(store: Store, config: RulesConfig): FindingFact[
 /** Shortest import chain from each source to each target a reachable rule forbids (a direct import counts). */
 export function reachableFindings(store: Store, config: RulesConfig): FindingFact[] {
   if (config.reachable.length === 0) return [];
-  const next = fileGraph(importEdges(store));
+  const next = fileGraph(importEdges(store.listEdges("imports")));
   const files = store.listFiles().map((f) => f.path);
   const out: FindingFact[] = [];
   for (const rule of config.reachable) {
@@ -220,7 +220,7 @@ function orphans(store: Store, edges: readonly ImportEdge[]): string[] {
  */
 export function forbiddenFindings(store: Store, config: RulesConfig): FindingFact[] {
   if (config.forbidden.length === 0) return [];
-  const edges = importEdges(store);
+  const edges = importEdges(store.listEdges("imports"));
   const next = fileGraph(edges);
   const out: FindingFact[] = [];
   let orphanFiles: string[] | undefined;
@@ -280,7 +280,7 @@ export function layerFindings(store: Store, config: RulesConfig): FindingFact[] 
   const patterns = config.layers.map((l) => ({ name: l.name, re: new RegExp(l.path) }));
   const layerOf = (file: string) => patterns.findIndex((p) => p.re.test(file));
   const out: FindingFact[] = [];
-  for (const e of importEdges(store)) {
+  for (const e of importEdges(store.listEdges("imports"))) {
     if (!e.toFile) continue;
     const from = layerOf(e.from);
     const to = layerOf(e.toFile);
@@ -303,7 +303,7 @@ export function layerFindings(store: Store, config: RulesConfig): FindingFact[] 
 export function cycleFindings(store: Store, config: RulesConfig): FindingFact[] {
   if (!config.noCircular) return [];
   const severity = config.noCircular.severity;
-  const edges = importEdges(store).filter((e) => e.toFile !== undefined);
+  const edges = importEdges(store.listEdges("imports")).filter((e) => e.toFile !== undefined);
   const files = store.listFiles().map((f) => f.path);
   const graph = new Map<string, string[]>(files.map((f) => [f, []]));
   for (const e of edges) if (graph.has(e.toFile!)) graph.get(e.from)!.push(e.toFile!);
