@@ -15,7 +15,9 @@ Those results are for 488b450. After the fixes in [skim-defects.md](../bench/res
 re-measured at c319a90 (see "Re-run after the fixes" below). It now reports every vulnerable OWASP Benchmark case
 in the four CWEs with no false positives (a result that reflects the Benchmark's small set of idioms; read the
 caveat there). The cold check on the Benchmark went from 548 s to 50 s, and ts-realworld is indexed. ts-outline's
-cold check remains 38 to 49 s at 2.6 GB.
+cold check remains 38 to 49 s at 2.6 GB. A third run at ac605ca ("Re-run after field taint, deeper languages and
+dependency rules" below) keeps those scores, finds the idempotency case without `node_modules`, and brings
+ts-outline's cold peak RSS to 2.1 GB, still the highest of all tools.
 
 ## Setup
 
@@ -304,6 +306,61 @@ Performance (skim check, cold / warm median, peak RSS cold):
 - Call-graph queries, median per query: ts-outline 0.94 -> 0.46 s (RSS 0.54 -> 0.31 GB), py-fastapi-template
   0.34 -> 0.20 s, go-gin-realworld 0.45 -> 0.17 s, java-petclinic 0.35 -> 0.19 s. The corpus query that failed on
   `Notifier.send` now succeeds.
+
+## Re-run after field taint, deeper languages and dependency rules (skim at ac605ca)
+
+skim was re-measured on 2026-12-12 with the same harness, machine, pinned repos (fresh clones at the commits
+above) and `--reps 3`, built with `bun run build` from ac605ca. The other tools were not re-run. In
+[summary.json](../bench/results/summary.json), `skimBaseline` is 488b450, `skimPrevious` is c319a90 and the
+top-level skim rows are this run (`skimRerun`). The compiled binary and `bun src/cli.ts` reported the same
+findings on every corpus target.
+
+Corpus (skim only):
+
+| category | 488b450 TP / FP / FN | c319a90 TP / FP / FN | ac605ca TP / FP / FN, F1 |
+| --- | --- | --- | --- |
+| taint | 16 / 2 / 0 | 16 / 0 / 0 | 16 / 0 / 0, 1.000 |
+| architecture | 4 / 0 / 0 | 4 / 0 / 0 | 4 / 0 / 0, 1.000 |
+| unused | 3 / 0 / 2 | 5 / 0 / 0 | 5 / 0 / 0, 1.000 |
+| idempotency | 0 / 0 / 1 | 0 / 0 / 1 | 1 / 0 / 0, 1.000 |
+| call graph | 54 / 0 / 2 | 56 / 0 / 0 | 56 / 0 / 0, 1.000 |
+
+The idempotency positive is now found without `node_modules` or `@types/express` (defect #5, fixed in 2d324b3).
+
+OWASP Benchmark 1.2: unchanged from c319a90, TPR 1.000 and FPR 0.000 on CWE 89, 78, 79 and 22 (272, 126, 246 and
+133 true positives, no false positives). The caveat in the previous section still applies.
+
+Real repositories, skim finding counts that changed from c319a90:
+
+- go-gin-realworld: 38 `unused:export` (before: no findings). Go exports are now checked. Each one is an exported
+  function or type that only its own package uses (for example `FindOneArticle`, called only in
+  `articles/routers.go`), or that only the package's tests use (`RandString`, `VerifyTokenClaims`). These are
+  true by the rule's definition: they could be unexported.
+- py-fastapi-template: `unused:export` 60 -> 67. Python is now checked, and 7 of the findings are public functions
+  and classes that only their own file uses (`get_db`, `get_current_user`, `UserBase` in `backend/app`).
+- ts-realworld: unused files 4 -> 3.
+- ts-outline, java-petclinic, java-owasp-benchmark: unchanged.
+
+Call graph, mean Jaccard against the other tools' baseline callers: unchanged from c319a90 on every repo
+(ts-outline 0.482 and 0.386 on the same 19 shared samples, py-fastapi-template 0.750 and 0.400, go-gin-realworld
+0.800 and 0.535, java-petclinic 0.787 and 0.696; skim against codegraph and srcwalk).
+
+Performance (skim check, cold / warm median, peak RSS cold):
+
+| repo | 488b450 | c319a90 | ac605ca |
+| --- | --- | --- | --- |
+| ts-realworld | 0.8 s / 0.6 s, 0.26 GB | 3.6 s / 0.8 s, 0.45 GB | 1.1 s / 0.8 s, 0.46 GB |
+| ts-outline | 43.1 s / 16.8 s, 2.84 GB | 49.4 s / 18.9 s, 2.59 GB | 47.2 s / 21.9 s, 2.11 GB |
+| py-fastapi-template | 2.5 s / 1.2 s, 0.69 GB | 4.2 s / 1.3 s, 0.66 GB | 2.5 s / 1.1 s, 0.67 GB |
+| go-gin-realworld | 1.6 s / 0.9 s, 0.59 GB | 1.2 s / 0.8 s, 0.57 GB | 1.2 s / 0.8 s, 0.60 GB |
+| java-petclinic | 1.1 s / 0.7 s, 0.52 GB | 1.0 s / 0.6 s, 0.52 GB | 1.1 s / 0.7 s, 0.53 GB |
+| java-owasp-benchmark | 548.4 s / 45.4 s, 1.87 GB | 49.7 s / 22.1 s, 1.36 GB | 46.3 s / 23.1 s, 1.45 GB |
+
+- ts-outline still costs the most memory of any tool: 2.11 GB peak on the cold run and 2.68 GB on the warm runs,
+  against 0.46 GB for semgrep. Its cold wall time is within the run-to-run noise noted above (38 to 49 s on
+  this machine).
+- Call-graph queries, median per query: ts-outline 0.43 s (0.32 GB), the other repos 0.18 to 0.19 s, and the
+  corpus 0.16 s. None failed.
 
 ## Reproducing
 

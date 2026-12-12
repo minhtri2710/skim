@@ -21,8 +21,8 @@
     "tools": {
       "skim": {
         "version": "0.1.0",
-        "gitSha": "c319a90",
-        "binary": "/var/folders/nd/1thcwjbx7lv9f0vpxzjzmm2w0000gn/T//skim-bench-J71c/tools/skim/skim",
+        "gitSha": "ac605ca",
+        "binary": "dist/skim (bun run build)",
         "note": "no --version flag; identified by package.json version + commit"
       },
       "semgrep": {
@@ -166,22 +166,22 @@
         "applicable": true,
         "crossTool": false,
         "all": {
-          "tp": 0,
+          "tp": 1,
           "fp": 0,
-          "fn": 1,
+          "fn": 0,
           "tn": 2,
-          "precision": null,
-          "recall": 0,
-          "f1": null
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
         },
         "inScope": {
-          "tp": 0,
+          "tp": 1,
           "fp": 0,
-          "fn": 1,
+          "fn": 0,
           "tn": 2,
-          "precision": null,
-          "recall": 0,
-          "f1": null
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
         }
       },
       {
@@ -994,7 +994,7 @@
             "id": "idempotency-typescript-59",
             "rule": "idempotency",
             "language": "typescript",
-            "outcome": "FN",
+            "outcome": "TP",
             "inScope": true
           },
           {
@@ -2939,448 +2939,6 @@
   },
   "performance": [
     {
-      "tool": "skim",
-      "target": "corpus-taint-ts",
-      "phase": "check",
-      "cold": {
-        "wallMs": 1930,
-        "maxRssBytes": 393854976,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 438,
-        "runsMs": [
-          486,
-          438,
-          435
-        ],
-        "maxRssBytes": 382992384,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-taint-py",
-      "phase": "check",
-      "cold": {
-        "wallMs": 287,
-        "maxRssBytes": 251805696,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 262,
-        "runsMs": [
-          255,
-          262,
-          293
-        ],
-        "maxRssBytes": 250396672,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-taint-go",
-      "phase": "check",
-      "cold": {
-        "wallMs": 323,
-        "maxRssBytes": 271908864,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 293,
-        "runsMs": [
-          414,
-          293,
-          273
-        ],
-        "maxRssBytes": 261144576,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-taint-java",
-      "phase": "check",
-      "cold": {
-        "wallMs": 302,
-        "maxRssBytes": 256638976,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 293,
-        "runsMs": [
-          303,
-          282,
-          293
-        ],
-        "maxRssBytes": 259735552,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-architecture-ts",
-      "phase": "check",
-      "cold": {
-        "wallMs": 815,
-        "maxRssBytes": 394264576,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 595,
-        "runsMs": [
-          647,
-          595,
-          528
-        ],
-        "maxRssBytes": 377225216,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-unused-ts",
-      "phase": "check",
-      "cold": {
-        "wallMs": 688,
-        "maxRssBytes": 389890048,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 937,
-        "runsMs": [
-          973,
-          937,
-          758
-        ],
-        "maxRssBytes": 378863616,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-idempotency-ts",
-      "phase": "check",
-      "cold": {
-        "wallMs": 883,
-        "maxRssBytes": 362496000,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 974,
-        "runsMs": [
-          775,
-          1568,
-          974
-        ],
-        "maxRssBytes": 387907584,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-callgraph-ts",
-      "phase": "index",
-      "cold": {
-        "wallMs": 989,
-        "maxRssBytes": 231849984,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 170,
-        "runsMs": [
-          172,
-          170,
-          168
-        ],
-        "maxRssBytes": 83099648,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-callgraph-py",
-      "phase": "index",
-      "cold": {
-        "wallMs": 333,
-        "maxRssBytes": 118063104,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 183,
-        "runsMs": [
-          183,
-          189,
-          166
-        ],
-        "maxRssBytes": 95698944,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-callgraph-go",
-      "phase": "index",
-      "cold": {
-        "wallMs": 210,
-        "maxRssBytes": 117538816,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 178,
-        "runsMs": [
-          178,
-          175,
-          201
-        ],
-        "maxRssBytes": 93618176,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "corpus-callgraph-java",
-      "phase": "index",
-      "cold": {
-        "wallMs": 217,
-        "maxRssBytes": 117538816,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 186,
-        "runsMs": [
-          183,
-          186,
-          215
-        ],
-        "maxRssBytes": 95813632,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "ts-realworld",
-      "phase": "check",
-      "cold": {
-        "wallMs": 3583,
-        "maxRssBytes": 449560576,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 816,
-        "runsMs": [
-          967,
-          816,
-          782
-        ],
-        "maxRssBytes": 444383232,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "ts-outline",
-      "phase": "check",
-      "cold": {
-        "wallMs": 49395,
-        "maxRssBytes": 2589507584,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 18913,
-        "runsMs": [
-          18913,
-          15640,
-          22530
-        ],
-        "maxRssBytes": 2801090560,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "py-fastapi-template",
-      "phase": "check",
-      "cold": {
-        "wallMs": 4184,
-        "maxRssBytes": 657571840,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 1279,
-        "runsMs": [
-          1279,
-          1313,
-          1266
-        ],
-        "maxRssBytes": 565919744,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "go-gin-realworld",
-      "phase": "check",
-      "cold": {
-        "wallMs": 1237,
-        "maxRssBytes": 574570496,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 751,
-        "runsMs": [
-          751,
-          742,
-          761
-        ],
-        "maxRssBytes": 532398080,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "java-petclinic",
-      "phase": "check",
-      "cold": {
-        "wallMs": 999,
-        "maxRssBytes": 521142272,
-        "exit": 0,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 620,
-        "runsMs": [
-          565,
-          620,
-          741
-        ],
-        "maxRssBytes": 486440960,
-        "exits": [
-          0,
-          0,
-          0
-        ],
-        "timedOut": false
-      }
-    },
-    {
-      "tool": "skim",
-      "target": "java-owasp-benchmark",
-      "phase": "check",
-      "cold": {
-        "wallMs": 49735,
-        "maxRssBytes": 1364180992,
-        "exit": 1,
-        "timedOut": false
-      },
-      "warm": {
-        "medianMs": 22133,
-        "runsMs": [
-          30906,
-          22133,
-          21488
-        ],
-        "maxRssBytes": 1472151552,
-        "exits": [
-          1,
-          1,
-          1
-        ],
-        "timedOut": false
-      }
-    },
-    {
       "tool": "semgrep",
       "target": "corpus-taint-ts",
       "phase": "scan",
@@ -4135,73 +3693,451 @@
         ],
         "timedOut": false
       }
-    }
-  ],
-  "queries": [
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 2625,
+        "maxRssBytes": 406487040,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 522,
+        "runsMs": [
+          711,
+          522,
+          488
+        ],
+        "maxRssBytes": 425672704,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-py",
+      "phase": "check",
+      "cold": {
+        "wallMs": 307,
+        "maxRssBytes": 303185920,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 323,
+        "runsMs": [
+          283,
+          397,
+          323
+        ],
+        "maxRssBytes": 304873472,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-go",
+      "phase": "check",
+      "cold": {
+        "wallMs": 338,
+        "maxRssBytes": 318586880,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 306,
+        "runsMs": [
+          304,
+          320,
+          306
+        ],
+        "maxRssBytes": 306151424,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-java",
+      "phase": "check",
+      "cold": {
+        "wallMs": 325,
+        "maxRssBytes": 300269568,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 298,
+        "runsMs": [
+          345,
+          296,
+          298
+        ],
+        "maxRssBytes": 323928064,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-architecture-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 633,
+        "maxRssBytes": 456753152,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 499,
+        "runsMs": [
+          491,
+          499,
+          531
+        ],
+        "maxRssBytes": 433405952,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-unused-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 640,
+        "maxRssBytes": 434405376,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 549,
+        "runsMs": [
+          508,
+          579,
+          549
+        ],
+        "maxRssBytes": 448102400,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-idempotency-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 633,
+        "maxRssBytes": 432783360,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 497,
+        "runsMs": [
+          532,
+          460,
+          497
+        ],
+        "maxRssBytes": 457490432,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
     {
       "tool": "skim",
       "target": "corpus-callgraph-ts",
-      "count": 11,
-      "failed": 0,
-      "medianMs": 185,
-      "maxRssBytes": 83935232
+      "phase": "index",
+      "cold": {
+        "wallMs": 393,
+        "maxRssBytes": 219365376,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 174,
+        "runsMs": [
+          169,
+          174,
+          185
+        ],
+        "maxRssBytes": 83722240,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-py",
-      "count": 11,
-      "failed": 0,
-      "medianMs": 173,
-      "maxRssBytes": 97075200
+      "phase": "index",
+      "cold": {
+        "wallMs": 206,
+        "maxRssBytes": 117948416,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 156,
+        "runsMs": [
+          156,
+          162,
+          154
+        ],
+        "maxRssBytes": 96878592,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-go",
-      "count": 11,
-      "failed": 0,
-      "medianMs": 185,
-      "maxRssBytes": 94978048
+      "phase": "index",
+      "cold": {
+        "wallMs": 186,
+        "maxRssBytes": 118423552,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 156,
+        "runsMs": [
+          158,
+          156,
+          156
+        ],
+        "maxRssBytes": 94289920,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-java",
-      "count": 11,
-      "failed": 0,
-      "medianMs": 183,
-      "maxRssBytes": 97189888
+      "phase": "index",
+      "cold": {
+        "wallMs": 192,
+        "maxRssBytes": 121700352,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 156,
+        "runsMs": [
+          156,
+          157,
+          156
+        ],
+        "maxRssBytes": 96370688,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "ts-realworld",
+      "phase": "check",
+      "cold": {
+        "wallMs": 1092,
+        "maxRssBytes": 462749696,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 769,
+        "runsMs": [
+          769,
+          819,
+          703
+        ],
+        "maxRssBytes": 496025600,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "ts-outline",
-      "count": 20,
-      "failed": 0,
-      "medianMs": 455,
-      "maxRssBytes": 312786944
+      "phase": "check",
+      "cold": {
+        "wallMs": 47216,
+        "maxRssBytes": 2111422464,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 21873,
+        "runsMs": [
+          18551,
+          21873,
+          23564
+        ],
+        "maxRssBytes": 2680537088,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "py-fastapi-template",
-      "count": 20,
-      "failed": 0,
-      "medianMs": 204,
-      "maxRssBytes": 122863616
+      "phase": "check",
+      "cold": {
+        "wallMs": 2493,
+        "maxRssBytes": 672088064,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 1144,
+        "runsMs": [
+          1131,
+          1161,
+          1144
+        ],
+        "maxRssBytes": 633520128,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "go-gin-realworld",
-      "count": 20,
-      "failed": 0,
-      "medianMs": 172,
-      "maxRssBytes": 112803840
+      "phase": "check",
+      "cold": {
+        "wallMs": 1197,
+        "maxRssBytes": 599965696,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 794,
+        "runsMs": [
+          1099,
+          791,
+          794
+        ],
+        "maxRssBytes": 607076352,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
     {
       "tool": "skim",
       "target": "java-petclinic",
-      "count": 20,
-      "failed": 0,
-      "medianMs": 187,
-      "maxRssBytes": 99991552
+      "phase": "check",
+      "cold": {
+        "wallMs": 1077,
+        "maxRssBytes": 533315584,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 674,
+        "runsMs": [
+          656,
+          674,
+          910
+        ],
+        "maxRssBytes": 550748160,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
     },
+    {
+      "tool": "skim",
+      "target": "java-owasp-benchmark",
+      "phase": "check",
+      "cold": {
+        "wallMs": 46348,
+        "maxRssBytes": 1453916160,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 23114,
+        "runsMs": [
+          23265,
+          23114,
+          22334
+        ],
+        "maxRssBytes": 1278328832,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    }
+  ],
+  "queries": [
     {
       "tool": "codegraph",
       "target": "corpus-callgraph-ts",
@@ -4329,6 +4265,70 @@
       "failed": 0,
       "medianMs": 16,
       "maxRssBytes": 15712256
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-ts",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 158,
+      "maxRssBytes": 84574208
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-py",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 155,
+      "maxRssBytes": 97009664
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-go",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 155,
+      "maxRssBytes": 95748096
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-java",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 155,
+      "maxRssBytes": 97140736
+    },
+    {
+      "tool": "skim",
+      "target": "ts-outline",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 429,
+      "maxRssBytes": 315228160
+    },
+    {
+      "tool": "skim",
+      "target": "py-fastapi-template",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 184,
+      "maxRssBytes": 123437056
+    },
+    {
+      "tool": "skim",
+      "target": "go-gin-realworld",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 186,
+      "maxRssBytes": 115605504
+    },
+    {
+      "tool": "skim",
+      "target": "java-petclinic",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 182,
+      "maxRssBytes": 100499456
     }
   ],
   "repos": {
@@ -4351,7 +4351,7 @@
           "other/iac:docker-user-root": 1,
           "architecture/circular": 1,
           "unused/unused-dependency": 21,
-          "unused/unused-file": 4
+          "unused/unused-file": 3
         }
       },
       "agreement": [
@@ -4546,6 +4546,8 @@
           "unused/unused-file": 68
         },
         "skim": {
+          "other/pattern:builtin/sql-string-building": 7,
+          "taint/open-redirect": 5,
           "unused/unused-export": 304,
           "other/undeclared": 60,
           "other/secrets:private-key": 6,
@@ -4555,11 +4557,9 @@
           "other/pattern:builtin/tls-verification-disabled": 3,
           "other/secrets:generic": 15,
           "architecture/circular": 10,
-          "other/pattern:builtin/sql-string-building": 7,
           "other/iac:docker-user-root": 1,
           "unused/unused-class-member": 211,
           "unused/unused-enum-member": 17,
-          "taint/open-redirect": 5,
           "unused/unused-file": 64,
           "unused/unused-dependency": 14
         }
@@ -5343,10 +5343,10 @@
         "skim": {
           "other/iac:compose-docker-sock": 1,
           "other/secrets:env-file": 2,
+          "unused/unused-export": 67,
           "other/pattern:builtin/insecure-random-token": 1,
           "other/iac:docker-curl-pipe-sh": 1,
           "other/iac:docker-user-root": 2,
-          "unused/unused-export": 60,
           "unused/unused-class-member": 6,
           "unused/unused-dependency": 10,
           "unused/unused-file": 13
@@ -5673,7 +5673,9 @@
           "other/yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag": 18,
           "other/go.jwt-go.security.jwt.hardcoded-jwt-key": 1
         },
-        "skim": {}
+        "skim": {
+          "unused/unused-export": 38
+        }
       },
       "agreement": [],
       "callgraph": {
@@ -6840,16 +6842,16 @@
     {
       "target": "corpus-idempotency-ts",
       "equal": true,
-      "binary": 1,
-      "source": 1
+      "binary": 2,
+      "source": 2
     }
   ],
   "errors": [],
   "skimRerun": {
-    "gitSha": "c319a90",
-    "generatedAt": "2026-12-11T16:36:18.694Z",
-    "durationS": 305,
-    "note": "skim re-measured at gitSha with the same harness, machine and pinned repos; the other tools were not re-run, so their rows are from the baseline run. Cross-tool agreement on findings involving skim is not recomputed (it needs the other tools' raw findings); call-graph pairs are recomputed on the samples both runs drew."
+    "gitSha": "ac605ca",
+    "generatedAt": "2026-12-12T05:17:59.173Z",
+    "durationS": 291,
+    "note": "skim re-measured at gitSha with the same harness, machine and pinned repos; the other tools were not re-run, so their rows are from the baseline run. skimBaseline holds 488b450 and skimPrevious c319a90. Cross-tool agreement on findings involving skim is not recomputed (it needs the other tools' raw findings); call-graph pairs are recomputed on the samples both runs drew."
   },
   "skimBaseline": {
     "gitSha": "488b45045864a96d30cedf80b5fa60381aa4c9c3",
@@ -7827,6 +7829,996 @@
           "b": "srcwalk",
           "meanJaccard": 0.511,
           "identical": 7,
+          "compared": 20
+        }
+      ],
+      "java-owasp-benchmark": null
+    }
+  },
+  "skimPrevious": {
+    "gitSha": "c319a90",
+    "generatedAt": "2026-12-11T16:36:18.694Z",
+    "corpus": {
+      "rows": [
+        {
+          "tool": "skim",
+          "category": "taint",
+          "applicable": true,
+          "crossTool": true,
+          "all": {
+            "tp": 16,
+            "fp": 0,
+            "fn": 0,
+            "tn": 16,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "inScope": {
+            "tp": 16,
+            "fp": 0,
+            "fn": 0,
+            "tn": 16,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          }
+        },
+        {
+          "tool": "skim",
+          "category": "architecture",
+          "applicable": true,
+          "crossTool": true,
+          "all": {
+            "tp": 4,
+            "fp": 0,
+            "fn": 0,
+            "tn": 5,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "inScope": {
+            "tp": 4,
+            "fp": 0,
+            "fn": 0,
+            "tn": 5,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          }
+        },
+        {
+          "tool": "skim",
+          "category": "unused",
+          "applicable": true,
+          "crossTool": true,
+          "all": {
+            "tp": 5,
+            "fp": 0,
+            "fn": 0,
+            "tn": 10,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "inScope": {
+            "tp": 5,
+            "fp": 0,
+            "fn": 0,
+            "tn": 10,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          }
+        },
+        {
+          "tool": "skim",
+          "category": "idempotency",
+          "applicable": true,
+          "crossTool": false,
+          "all": {
+            "tp": 0,
+            "fp": 0,
+            "fn": 1,
+            "tn": 2,
+            "precision": null,
+            "recall": 0,
+            "f1": null
+          },
+          "inScope": {
+            "tp": 0,
+            "fp": 0,
+            "fn": 1,
+            "tn": 2,
+            "precision": null,
+            "recall": 0,
+            "f1": null
+          }
+        },
+        {
+          "tool": "skim",
+          "category": "callgraph",
+          "applicable": true,
+          "crossTool": true,
+          "all": {
+            "tp": 56,
+            "fp": 0,
+            "fn": 0,
+            "tn": 24,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "inScope": {
+            "tp": 56,
+            "fp": 0,
+            "fn": 0,
+            "tn": 24,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "callees": {
+            "tp": 28,
+            "fp": 0,
+            "fn": 0,
+            "tn": 12,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "callers": {
+            "tp": 28,
+            "fp": 0,
+            "fn": 0,
+            "tn": 12,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          }
+        }
+      ],
+      "graphBreakdown": {
+        "skim": {
+          "kind:aliased-import": {
+            "tp": 8,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "kind:interface-dispatch": {
+            "tp": 24,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "kind:typed-receiver": {
+            "tp": 24,
+            "fp": 0,
+            "fn": 0,
+            "tn": 24,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "language:go": {
+            "tp": 14,
+            "fp": 0,
+            "fn": 0,
+            "tn": 6,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "language:java": {
+            "tp": 14,
+            "fp": 0,
+            "fn": 0,
+            "tn": 6,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "language:python": {
+            "tp": 14,
+            "fp": 0,
+            "fn": 0,
+            "tn": 6,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          },
+          "language:typescript": {
+            "tp": 14,
+            "fp": 0,
+            "fn": 0,
+            "tn": 6,
+            "precision": 1,
+            "recall": 1,
+            "f1": 1
+          }
+        }
+      },
+      "taintBreakdown": {
+        "skim": {
+          "typescript/same-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "typescript/cross-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 1,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "python/same-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "python/cross-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "go/same-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "go/cross-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "java/same-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          },
+          "java/cross-function": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "tn": 0,
+            "precision": null,
+            "recall": 1,
+            "f1": null
+          }
+        }
+      }
+    },
+    "performance": [
+      {
+        "tool": "skim",
+        "target": "corpus-taint-ts",
+        "phase": "check",
+        "cold": {
+          "wallMs": 1930,
+          "maxRssBytes": 393854976,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 438,
+          "runsMs": [
+            486,
+            438,
+            435
+          ],
+          "maxRssBytes": 382992384,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-taint-py",
+        "phase": "check",
+        "cold": {
+          "wallMs": 287,
+          "maxRssBytes": 251805696,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 262,
+          "runsMs": [
+            255,
+            262,
+            293
+          ],
+          "maxRssBytes": 250396672,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-taint-go",
+        "phase": "check",
+        "cold": {
+          "wallMs": 323,
+          "maxRssBytes": 271908864,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 293,
+          "runsMs": [
+            414,
+            293,
+            273
+          ],
+          "maxRssBytes": 261144576,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-taint-java",
+        "phase": "check",
+        "cold": {
+          "wallMs": 302,
+          "maxRssBytes": 256638976,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 293,
+          "runsMs": [
+            303,
+            282,
+            293
+          ],
+          "maxRssBytes": 259735552,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-architecture-ts",
+        "phase": "check",
+        "cold": {
+          "wallMs": 815,
+          "maxRssBytes": 394264576,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 595,
+          "runsMs": [
+            647,
+            595,
+            528
+          ],
+          "maxRssBytes": 377225216,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-unused-ts",
+        "phase": "check",
+        "cold": {
+          "wallMs": 688,
+          "maxRssBytes": 389890048,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 937,
+          "runsMs": [
+            973,
+            937,
+            758
+          ],
+          "maxRssBytes": 378863616,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-idempotency-ts",
+        "phase": "check",
+        "cold": {
+          "wallMs": 883,
+          "maxRssBytes": 362496000,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 974,
+          "runsMs": [
+            775,
+            1568,
+            974
+          ],
+          "maxRssBytes": 387907584,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-ts",
+        "phase": "index",
+        "cold": {
+          "wallMs": 989,
+          "maxRssBytes": 231849984,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 170,
+          "runsMs": [
+            172,
+            170,
+            168
+          ],
+          "maxRssBytes": 83099648,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-py",
+        "phase": "index",
+        "cold": {
+          "wallMs": 333,
+          "maxRssBytes": 118063104,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 183,
+          "runsMs": [
+            183,
+            189,
+            166
+          ],
+          "maxRssBytes": 95698944,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-go",
+        "phase": "index",
+        "cold": {
+          "wallMs": 210,
+          "maxRssBytes": 117538816,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 178,
+          "runsMs": [
+            178,
+            175,
+            201
+          ],
+          "maxRssBytes": 93618176,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-java",
+        "phase": "index",
+        "cold": {
+          "wallMs": 217,
+          "maxRssBytes": 117538816,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 186,
+          "runsMs": [
+            183,
+            186,
+            215
+          ],
+          "maxRssBytes": 95813632,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "ts-realworld",
+        "phase": "check",
+        "cold": {
+          "wallMs": 3583,
+          "maxRssBytes": 449560576,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 816,
+          "runsMs": [
+            967,
+            816,
+            782
+          ],
+          "maxRssBytes": 444383232,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "ts-outline",
+        "phase": "check",
+        "cold": {
+          "wallMs": 49395,
+          "maxRssBytes": 2589507584,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 18913,
+          "runsMs": [
+            18913,
+            15640,
+            22530
+          ],
+          "maxRssBytes": 2801090560,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "py-fastapi-template",
+        "phase": "check",
+        "cold": {
+          "wallMs": 4184,
+          "maxRssBytes": 657571840,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 1279,
+          "runsMs": [
+            1279,
+            1313,
+            1266
+          ],
+          "maxRssBytes": 565919744,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "go-gin-realworld",
+        "phase": "check",
+        "cold": {
+          "wallMs": 1237,
+          "maxRssBytes": 574570496,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 751,
+          "runsMs": [
+            751,
+            742,
+            761
+          ],
+          "maxRssBytes": 532398080,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "java-petclinic",
+        "phase": "check",
+        "cold": {
+          "wallMs": 999,
+          "maxRssBytes": 521142272,
+          "exit": 0,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 620,
+          "runsMs": [
+            565,
+            620,
+            741
+          ],
+          "maxRssBytes": 486440960,
+          "exits": [
+            0,
+            0,
+            0
+          ],
+          "timedOut": false
+        }
+      },
+      {
+        "tool": "skim",
+        "target": "java-owasp-benchmark",
+        "phase": "check",
+        "cold": {
+          "wallMs": 49735,
+          "maxRssBytes": 1364180992,
+          "exit": 1,
+          "timedOut": false
+        },
+        "warm": {
+          "medianMs": 22133,
+          "runsMs": [
+            30906,
+            22133,
+            21488
+          ],
+          "maxRssBytes": 1472151552,
+          "exits": [
+            1,
+            1,
+            1
+          ],
+          "timedOut": false
+        }
+      }
+    ],
+    "queries": [
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-ts",
+        "count": 11,
+        "failed": 0,
+        "medianMs": 185,
+        "maxRssBytes": 83935232
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-py",
+        "count": 11,
+        "failed": 0,
+        "medianMs": 173,
+        "maxRssBytes": 97075200
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-go",
+        "count": 11,
+        "failed": 0,
+        "medianMs": 185,
+        "maxRssBytes": 94978048
+      },
+      {
+        "tool": "skim",
+        "target": "corpus-callgraph-java",
+        "count": 11,
+        "failed": 0,
+        "medianMs": 183,
+        "maxRssBytes": 97189888
+      },
+      {
+        "tool": "skim",
+        "target": "ts-outline",
+        "count": 20,
+        "failed": 0,
+        "medianMs": 455,
+        "maxRssBytes": 312786944
+      },
+      {
+        "tool": "skim",
+        "target": "py-fastapi-template",
+        "count": 20,
+        "failed": 0,
+        "medianMs": 204,
+        "maxRssBytes": 122863616
+      },
+      {
+        "tool": "skim",
+        "target": "go-gin-realworld",
+        "count": 20,
+        "failed": 0,
+        "medianMs": 172,
+        "maxRssBytes": 112803840
+      },
+      {
+        "tool": "skim",
+        "target": "java-petclinic",
+        "count": 20,
+        "failed": 0,
+        "medianMs": 187,
+        "maxRssBytes": 99991552
+      }
+    ],
+    "owasp": [
+      {
+        "cwe": 89,
+        "category": "sqli",
+        "tp": 272,
+        "fn": 0,
+        "fp": 0,
+        "tn": 232,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 78,
+        "category": "cmdi",
+        "tp": 126,
+        "fn": 0,
+        "fp": 0,
+        "tn": 125,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 79,
+        "category": "xss",
+        "tp": 246,
+        "fn": 0,
+        "fp": 0,
+        "tn": 209,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 22,
+        "category": "pathtraver",
+        "tp": 133,
+        "fn": 0,
+        "fp": 0,
+        "tn": 135,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      }
+    ],
+    "counts": {
+      "ts-realworld": {
+        "other/iac:docker-user-root": 1,
+        "architecture/circular": 1,
+        "unused/unused-dependency": 21,
+        "unused/unused-file": 4
+      },
+      "ts-outline": {
+        "unused/unused-export": 304,
+        "other/undeclared": 60,
+        "other/secrets:private-key": 6,
+        "architecture/dev-dependency": 5,
+        "other/secrets:env-file": 2,
+        "other/pattern:builtin/jwt-hardcoded-secret": 4,
+        "other/pattern:builtin/tls-verification-disabled": 3,
+        "other/secrets:generic": 15,
+        "architecture/circular": 10,
+        "other/pattern:builtin/sql-string-building": 7,
+        "other/iac:docker-user-root": 1,
+        "unused/unused-class-member": 211,
+        "unused/unused-enum-member": 17,
+        "taint/open-redirect": 5,
+        "unused/unused-file": 64,
+        "unused/unused-dependency": 14
+      },
+      "py-fastapi-template": {
+        "other/iac:compose-docker-sock": 1,
+        "other/secrets:env-file": 2,
+        "other/pattern:builtin/insecure-random-token": 1,
+        "other/iac:docker-curl-pipe-sh": 1,
+        "other/iac:docker-user-root": 2,
+        "unused/unused-export": 60,
+        "unused/unused-class-member": 6,
+        "unused/unused-dependency": 10,
+        "unused/unused-file": 13
+      },
+      "go-gin-realworld": {},
+      "java-petclinic": {
+        "other/iac:k8s-latest-image": 1,
+        "other/iac:k8s-resource-limits": 2,
+        "other/iac:docker-user-root": 1,
+        "other/iac:k8s-run-as-non-root": 2,
+        "other/iac:k8s-privilege-escalation": 2
+      },
+      "java-owasp-benchmark": {
+        "taint/xss": 282,
+        "taint/sql-injection": 272,
+        "taint/command-injection": 126,
+        "taint/path-traversal": 133,
+        "other/iac:docker-user-root": 1,
+        "other/iac:docker-latest": 1,
+        "unused/unused-file": 3
+      }
+    },
+    "callgraph": {
+      "ts-realworld": [
+        {
+          "a": "skim",
+          "b": "codegraph",
+          "meanJaccard": null,
+          "identical": 0,
+          "compared": 0
+        },
+        {
+          "a": "skim",
+          "b": "srcwalk",
+          "meanJaccard": null,
+          "identical": 0,
+          "compared": 0
+        }
+      ],
+      "ts-outline": [
+        {
+          "a": "skim",
+          "b": "codegraph",
+          "meanJaccard": 0.482,
+          "identical": 7,
+          "compared": 19
+        },
+        {
+          "a": "skim",
+          "b": "srcwalk",
+          "meanJaccard": 0.386,
+          "identical": 5,
+          "compared": 19
+        }
+      ],
+      "py-fastapi-template": [
+        {
+          "a": "skim",
+          "b": "codegraph",
+          "meanJaccard": 0.75,
+          "identical": 15,
+          "compared": 20
+        },
+        {
+          "a": "skim",
+          "b": "srcwalk",
+          "meanJaccard": 0.4,
+          "identical": 8,
+          "compared": 20
+        }
+      ],
+      "go-gin-realworld": [
+        {
+          "a": "skim",
+          "b": "codegraph",
+          "meanJaccard": 0.8,
+          "identical": 16,
+          "compared": 20
+        },
+        {
+          "a": "skim",
+          "b": "srcwalk",
+          "meanJaccard": 0.535,
+          "identical": 10,
+          "compared": 20
+        }
+      ],
+      "java-petclinic": [
+        {
+          "a": "skim",
+          "b": "codegraph",
+          "meanJaccard": 0.787,
+          "identical": 13,
+          "compared": 20
+        },
+        {
+          "a": "skim",
+          "b": "srcwalk",
+          "meanJaccard": 0.696,
+          "identical": 11,
           "compared": 20
         }
       ],
