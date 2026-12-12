@@ -222,6 +222,12 @@ const SANITIZERS: SanitizerMatcher[] = [
   clean(TS, ALL, { module: /^zod$/, member: /^(parse|safeParse|parseAsync|safeParseAsync)$/ }),
   clean(TS, ["sql-injection"], { module: /^(mysql2?|pg-format|sqlstring)$/, member: /^(escape|escapeId|format)$/ }),
   clean(TS, ["command-injection"], { module: /^shell-quote$/, member: /^quote$/ }),
+  // an ORM lookup returns stored records the arguments only select (Share.findOne({ where: { id } })), not the
+  // input; a function of the project reached by a relative import (module "") is analyzed instead
+  clean(TS, ALL, {
+    module: /./,
+    member: /^(findOne|findOneBy|findOneOrFail|findOneByOrFail|findByPk|findById|findAll|findAndCountAll|findUnique|findUniqueOrThrow|findFirst|findFirstOrThrow|findMany)$/,
+  }),
   clean(PY, ALL, { pattern: /^(int|float|bool|len|uuid\.UUID)$/ }),
   clean(PY, ["path-traversal"], { pattern: /^(os\.path\.basename|secure_filename|werkzeug\.utils\.secure_filename)$/ }),
   clean(PY, ["command-injection"], { pattern: /^(shlex\.quote|pipes\.quote)$/ }),

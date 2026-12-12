@@ -6,7 +6,7 @@ import { findingId, type EdgeFact, type FileFact, type FindingFact, type SymbolF
 import { isStatementLanguage } from "../slice/syntax-lang.ts";
 import type { CompiledTaint, TaintHit } from "../slice/taint-model.ts";
 import { SyntaxTaintAnalyzer, type CallSites } from "../slice/taint-syntax.ts";
-import { hasBody, TsTaintAnalyzer } from "../slice/taint-ts.ts";
+import { hasBody, sourceLines, TsTaintAnalyzer } from "../slice/taint-ts.ts";
 import type { SourceView } from "../slice/source.ts";
 import { displayTarget } from "../slice/target.ts";
 import type { Store } from "../store/db.ts";
@@ -28,6 +28,80 @@ function callSites(store: Store): CallSites {
   }
   const symbols = new Map(store.listSymbols().map((s) => [s.id, s]));
   return { at: (file, line) => byLine.get(`${file}:${line}`) ?? [], symbol: (id) => symbols.get(id) };
+}
+
+/**
+ * The top-level functions of TS/JS files that may run a taint source, by index in roots(). Source lines come from
+ * each file's syntax (sourceLines); a symbol holding one may run a source, and so (to a fixpoint) does a symbol
+ * holding a call or construction the index resolved to such a symbol. A function runs a source when one of those
+ * lines lies in it; a function that runs none yields no finding. Only the files the wanted ones reach through calls
+ * are parsed, and no compiler program is loaded.
+ */
+function sourceRoots(ws: Workspace, store: Store, files: readonly FileFact[], wanted: ReadonlySet<string>, cfg: CompiledTaint): Map<string, number[]> {
+  const edges = [...store.listEdges("calls"), ...store.listEdges("instantiates")];
+  const known = new Set(files.map((f) => f.path));
+  const calleeFiles = new Map<string, Set<string>>();
+  for (const e of edges) {
+    const to = e.toId.slice(0, e.toId.indexOf("#"));
+    if (!known.has(to) || to === e.provenance.file) continue;
+    const set = calleeFiles.get(e.provenance.file);
+    if (set) set.add(to);
+    else calleeFiles.set(e.provenance.file, new Set([to]));
+  }
+  const scope = new Set(wanted);
+  const pending = [...wanted];
+  while (pending.length > 0) {
+    for (const to of calleeFiles.get(pending.pop()!) ?? []) {
+      if (scope.has(to)) continue;
+      scope.add(to);
+      pending.push(to);
+    }
+  }
+  const symbols = new Map<string, SymbolFact[]>();
+  for (const s of store.listSymbols()) {
+    const list = symbols.get(s.file);
+    if (list) list.push(s);
+    else symbols.set(s.file, [s]);
+  }
+  const spans = new Map<string, [number, number][]>();
+  const lines = new Map<string, number[]>();
+  const reached = new Set<string>();
+  const queue: string[] = [];
+  const mark = (file: string, line: number): void => {
+    const list = lines.get(file);
+    if (list) list.push(line);
+    else lines.set(file, [line]);
+    for (const s of symbols.get(file) ?? []) {
+      if (s.range.startLine > line || line > s.range.endLine) continue;
+      if (reached.has(s.id)) continue;
+      reached.add(s.id);
+      queue.push(s.id);
+    }
+  };
+  for (const f of files) {
+    if (!scope.has(f.path)) continue;
+    const sf = ts.createSourceFile(f.path, readFileSync(ws.absPath(f.path), "utf8"), ts.ScriptTarget.Latest, true);
+    if (wanted.has(f.path)) spans.set(f.path, roots(sf).map((fn) => [lineOf(sf, fn.getStart(sf)), lineOf(sf, fn.end)]));
+    for (const line of sourceLines(sf, f.path, cfg)) mark(f.path, line);
+  }
+  const callers = new Map<string, EdgeFact[]>();
+  for (const e of edges) {
+    if (!scope.has(e.provenance.file)) continue;
+    const list = callers.get(e.toId);
+    if (list) list.push(e);
+    else callers.set(e.toId, [e]);
+  }
+  while (queue.length > 0) for (const e of callers.get(queue.pop()!) ?? []) mark(e.provenance.file, e.provenance.startLine);
+  const out = new Map<string, number[]>();
+  for (const [file, list] of spans) {
+    const marked = lines.get(file) ?? [];
+    out.set(file, list.flatMap(([start, end], i) => (marked.some((l) => start <= l && l <= end) ? [i] : [])));
+  }
+  return out;
+}
+
+function lineOf(sf: ts.SourceFile, offset: number): number {
+  return sf.getLineAndCharacterOfPosition(offset).line + 1;
 }
 
 /** Function-likes with a body that are not nested in another function: each is analyzed once with its closures. */
@@ -93,10 +167,17 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
       if (cached) slots.get(f.path)!.push(...cached);
       else pending.push(f);
     }
-    if (pending.length > 0) {
-      const project = source.loaded(pending[0]!.path);
+    // a function that cannot run a source yields no finding; a file without any other needs no compiler program
+    const candidates = pending.length > 0 ? sourceRoots(ws, store, tsFiles, new Set(pending.map((f) => f.path)), cfg) : new Map<string, number[]>();
+    const analyzing: FileFact[] = [];
+    for (const f of pending) {
+      if (candidates.get(f.path)!.length > 0) analyzing.push(f);
+      else cache.set(f.path, f.merkleHash, []);
+    }
+    if (analyzing.length > 0) {
+      const project = source.loaded(analyzing[0]!.path);
       const groups = new Map<number, FileFact[]>();
-      for (const f of pending) {
+      for (const f of analyzing) {
         const i = project.programIndex(f.path);
         const g = groups.get(i);
         if (g) g.push(f);
@@ -107,7 +188,8 @@ export async function taintFindings(ws: Workspace, store: Store, source: SourceV
         for (const f of group) {
           const hits: TaintHit[] = [];
           const analyzer = new TsTaintAnalyzer(cfg, project, project.checker(f.path), hits);
-          for (const fn of roots(project.sourceFile(f.path))) analyzer.analyze(fn, f.path, [], []);
+          const all = roots(project.sourceFile(f.path));
+          for (const i of candidates.get(f.path)!) analyzer.analyze(all[i]!, f.path, [], []);
           const found = toFindings(hits, cfg, symbols);
           cache.set(f.path, f.merkleHash, found);
           slots.get(f.path)!.push(...found);

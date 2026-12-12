@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import type { FindingFact } from "../src/model.ts";
 import { runChecks } from "../src/rules/check.ts";
+import { taintFindings } from "../src/rules/taint.ts";
+import { loadStatementGrammars, SourceView } from "../src/slice/source.ts";
 import { loadRulesConfig } from "../src/rules/config.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { loadWorkspace } from "../src/workspace/workspace.ts";
@@ -614,3 +616,92 @@ describe("taint per field and property", () => {
     expect(marked(/(\/\/|#) SAFE$/).filter((s) => got.includes(s))).toEqual([]);
   });
 });
+
+describe("taint prefilter: only functions that may run a source are analyzed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-taint-reach-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (base: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(base, file)), { recursive: true });
+      writeFileSync(join(base, file), text);
+    }
+  };
+  const run = 'import { exec } from "child_process";\nexport function run(cmd: string) {\n  exec(cmd);\n}\n';
+
+  test("a source passed A -> B -> C, and a source read in a callee of another file, still reach the sink", async () => {
+    const root = join(dir, "flow");
+    put(root, {
+      "package.json": '{"name":"r","private":true,"dependencies":{"express":"4"}}',
+      "src/a.ts": 'import express from "express";\nimport { forward } from "./b";\nconst app = express();\napp.post("/a", (req, res) => {\n  forward(req.body.cmd);\n  res.send("ok");\n});\n',
+      "src/b.ts": 'import { run } from "./c";\nexport function forward(x: string) {\n  run(x);\n}\n',
+      "src/c.ts": run,
+      "src/d.ts": 'import express from "express";\nimport { run } from "./c";\nimport { readCmd } from "./e";\nconst app = express();\napp.post("/d", (req, res) => {\n  run(readCmd(req));\n  res.send("ok");\n});\n',
+      "src/e.ts": 'export function readCmd(req: { body: { cmd: string } }) {\n  return req.body.cmd;\n}\n',
+    });
+    const store = openDatabase(":memory:");
+    await indexAt(root, store);
+    const got = (await runChecks(loadWorkspace(root), store)).filter((f) => f.ruleId === "taint:command-injection");
+    expect(got.map((f) => [`${f.location.file}:${f.location.startLine}`, (f.evidence as { source: { at: string } }).source.at]).sort()).toEqual([
+      ["src/c.ts:3", "src/a.ts:5"],
+      ["src/c.ts:3", "src/e.ts:2"],
+    ]);
+  });
+
+  test("files no source reaches are settled without a compiler program", async () => {
+    const root = join(dir, "none");
+    put(root, { "src/c.ts": run, "src/f.ts": 'import { run } from "./c";\nexport function idle(cmd: string) {\n  run(cmd);\n}\n' });
+    const store = openDatabase(":memory:");
+    await indexAt(root, store);
+    const ws = loadWorkspace(root);
+    const source = new SourceView(ws, await loadStatementGrammars());
+    let loads = 0;
+    const loaded = source.loaded.bind(source);
+    source.loaded = (file) => {
+      loads++;
+      return loaded(file);
+    };
+    const result = await taintFindings(ws, store, source, ws.config);
+    expect([result.findings.length, [...result.analyzed].sort(), loads]).toEqual([0, ["src/c.ts", "src/f.ts"], 0]);
+  });
+});
+
+describe("open redirect", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-taint-redirect-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  // FLAG: the request picks the target's origin; SAFE: a path of this app, a host pinned to a constant, or a stored record
+  const app = [
+    'import express from "express";',
+    'import { Share } from "orm-lite";',
+    "const app = express();",
+    'app.get("/r", (req, res) => {',
+    "  const id = req.query.id as string;",
+    '  res.redirect("/items/" + id); // SAFE',
+    "  res.redirect(`/s/${id}`); // SAFE",
+    "  res.redirect(req.query.next as string); // FLAG",
+    '  res.redirect("//" + id); // FLAG',
+    '  res.redirect("/" + id); // FLAG',
+    "  res.redirect(`https://${req.headers.host}/x`); // FLAG",
+    '  if (req.headers.host === "example.com") {',
+    "    res.redirect(`https://www.${req.headers.host}/`); // SAFE",
+    "  }",
+    '  if (id !== "home") return;',
+    '  res.redirect("https:" + id); // SAFE',
+    "});",
+    'app.get("/s/:id", async (req, res) => {',
+    "  const share = await Share.findOne({ where: { id: req.params.id } });",
+    "  res.redirect(share.url); // SAFE",
+    "});",
+  ].join("\n");
+
+  test("flags request-chosen targets; same-app paths, pinned hosts and looked-up records stay clean", async () => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), '{"name":"o","private":true,"dependencies":{"express":"4","orm-lite":"1"}}');
+    writeFileSync(join(dir, "src/app.ts"), app);
+    const store = openDatabase(":memory:");
+    await indexAt(dir, store);
+    const got = (await runChecks(loadWorkspace(dir), store)).filter((f) => f.ruleId === "taint:open-redirect").map((f) => f.location.startLine).sort((a, b) => a - b);
+    const marked = (m: string) => app.split("\n").flatMap((l, i) => (l.endsWith(m) ? [i + 1] : []));
+    expect(got).toEqual(marked("// FLAG"));
+  });
+});
+

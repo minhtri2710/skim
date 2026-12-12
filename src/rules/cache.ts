@@ -2,7 +2,7 @@ import { sha256, type FindingFact } from "../model.ts";
 import type { CheckPhase, Store } from "../store/db.ts";
 
 /** Bump when a cached phase's output changes for unchanged input, so every file is analyzed again once. */
-const CHECK_CACHE_VERSION = 1;
+const CHECK_CACHE_VERSION = 2;
 
 /** Findings of a per-file phase, and the files it analyzed because their results were not cached. */
 export interface PhaseFindings {

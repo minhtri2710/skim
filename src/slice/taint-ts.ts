@@ -21,6 +21,7 @@ import {
   type CallInfo,
   type CompiledTaint,
   type Frame,
+  type SourceMatcher,
   type Taint,
   type TaintHit,
   type Val,
@@ -42,6 +43,8 @@ interface Ctx {
   self: Val;
   frames: Frame[];
   ret: Val;
+  /** Access chains an equality check holds to a constant here (ctx.headers.host === "a.com"): clean to read. */
+  pinned: Set<string>;
 }
 
 /** What a run of a function yields: its return value, and its receiver afterwards (a constructor's new object). */
@@ -111,6 +114,62 @@ function exits(s: ts.Statement): boolean {
   return false;
 }
 
+/** The pattern-only source an access chain is (req.query.id); call sources are matched on the call. */
+function chainSource(cfg: CompiledTaint, chain: string, lang: Language): SourceMatcher | undefined {
+  return cfg.sources.find((s) => s.pattern !== undefined && s.module === undefined && s.member === undefined && applies(s, lang) && s.pattern.test(chain));
+}
+
+/** The source a call is: a module or member matcher first, then a pattern over its chain. */
+function callSource(cfg: CompiledTaint, info: CallInfo, lang: Language): SourceMatcher | undefined {
+  return (
+    cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ??
+    cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.pattern.test(info.chain))
+  );
+}
+
+/** The decorator source of a parameter (NestJS @Body()). */
+function paramSource(cfg: CompiledTaint, p: ts.ParameterDeclaration, lang: Language): readonly string[] | undefined {
+  for (const d of ts.getDecorators(p) ?? []) {
+    const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
+    const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+    const m = cfg.paramSources.find((s) => s.languages.has(lang) && s.decorator.test(name));
+    if (m) return m.rules;
+  }
+  return undefined;
+}
+
+function languageOfFile(file: string): Language {
+  return /\.[cm]?jsx?$/.test(file) ? "javascript" : "typescript";
+}
+
+function callChain(call: ts.CallExpression | ts.NewExpression): { chain: string; member: string } {
+  const chain = chainOf(call.expression) ?? "";
+  return { chain, member: chain.slice(chain.lastIndexOf(".") + 1) };
+}
+
+/**
+ * Lines of a file where the analyzer may take a source, from syntax alone: source access chains, calls a source
+ * matcher may match (its module, which needs the checker, assumed to match) and parameters with a source
+ * decorator. A function whose own lines and callees hold none of them yields no finding.
+ */
+export function sourceLines(sf: ts.SourceFile, file: string, cfg: CompiledTaint): number[] {
+  const lang = languageOfFile(file);
+  const lines = new Set<number>();
+  const add = (n: ts.Node) => lines.add(sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1);
+  const visit = (n: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
+      const chain = chainOf(n);
+      if (chain !== undefined && chainSource(cfg, chain, lang)) add(n);
+    } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      const { chain, member } = callChain(n);
+      if (cfg.sources.some((s) => applies(s, lang) && (s.pattern === undefined || s.pattern.test(chain)) && (s.member === undefined || s.member.test(member)))) add(n);
+    } else if (ts.isParameter(n) && paramSource(cfg, n, lang)) add(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return [...lines].sort((a, b) => a - b);
+}
+
 /** Leading static text of a string expression: literal, template head, or the left end of a + chain. */
 function staticPrefix(e: ts.Expression): string {
   const x = unwrap(e);
@@ -143,7 +202,7 @@ export class TsTaintAnalyzer {
   }
 
   private lang(file: string): Language {
-    return /\.[cm]?jsx?$/.test(file) ? "javascript" : "typescript";
+    return languageOfFile(file);
   }
 
   private sourceTaint(rules: readonly string[], n: ts.Node, file: string): Taint {
@@ -162,7 +221,7 @@ export class TsTaintAnalyzer {
     // a recursive or too deep call is not followed: it leaves its receiver as it was
     if (this.active.has(key) || frames.length >= MAX_DEPTH) return { ret: CLEAN, self };
     this.active.add(key);
-    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), self, frames: [...frames], ret: CLEAN };
+    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), self, frames: [...frames], ret: CLEAN, pinned: new Set() };
     fn.parameters.forEach((p, i) => {
       const source = this.paramSource(p, file);
       const v = source.size > 0 ? joinVals(params[i], val(source)) : (params[i] ?? CLEAN);
@@ -181,13 +240,8 @@ export class TsTaintAnalyzer {
   }
 
   private paramSource(p: ts.ParameterDeclaration, file: string): Taint {
-    for (const d of ts.getDecorators(p) ?? []) {
-      const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
-      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
-      const m = this.cfg.paramSources.find((s) => s.languages.has(this.lang(file)) && s.decorator.test(name));
-      if (m) return this.sourceTaint(m.rules, p, file);
-    }
-    return EMPTY;
+    const rules = paramSource(this.cfg, p, this.lang(file));
+    return rules ? this.sourceTaint(rules, p, file) : EMPTY;
   }
 
   private symbolOf(id: ts.Identifier): ts.Symbol | undefined {
@@ -262,6 +316,7 @@ export class TsTaintAnalyzer {
     }
     if (e.kind === ts.SyntaxKind.ThisKeyword) return ctx.self;
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      if (ctx.pinned.size > 0 && ctx.pinned.has(chainOf(e) ?? "")) return CLEAN;
       const src = this.chainSource(e, ctx.file);
       if (src) return val(src);
       const a = accessOf(e);
@@ -313,16 +368,12 @@ export class TsTaintAnalyzer {
 
   private chainSource(e: ts.Expression, file: string): Taint | undefined {
     const chain = chainOf(e);
-    if (chain === undefined) return undefined;
-    const lang = this.lang(file);
-    const m = this.cfg.sources.find((s) => s.pattern !== undefined && s.module === undefined && s.member === undefined && applies(s, lang) && s.pattern.test(chain));
+    const m = chain === undefined ? undefined : chainSource(this.cfg, chain, this.lang(file));
     return m ? this.sourceTaint(m.rules, e, file) : undefined;
   }
 
   callInfo(call: ts.CallExpression | ts.NewExpression): CallInfo {
-    const chain = chainOf(call.expression) ?? "";
-    const member = chain.slice(chain.lastIndexOf(".") + 1);
-    return { chain, member, module: this.moduleOf(call.expression) };
+    return { ...callChain(call), module: this.moduleOf(call.expression) };
   }
 
   /** Package of the callee: the import its root name comes from, else the package of the member's declaration; "" for project code, "?" when unknown. */
@@ -366,10 +417,8 @@ export class TsTaintAnalyzer {
     const lang = this.lang(ctx.file);
     const values = (call.arguments ?? []).map((a) => this.value(a, ctx));
     const args = values.map(whole);
-    const callSource =
-      this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ??
-      this.cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.pattern.test(info.chain));
-    if (callSource) return val(this.sourceTaint(callSource.rules, call, ctx.file));
+    const source = callSource(this.cfg, info, lang);
+    if (source) return val(this.sourceTaint(source.rules, call, ctx.file));
     const x = unwrap(call.expression);
     if (x.kind === ts.SyntaxKind.SuperKeyword) {
       ctx.self = { taint: union(ctx.self.taint, ...args), fields: ctx.self.fields };
@@ -442,7 +491,10 @@ export class TsTaintAnalyzer {
     }
   }
 
-  /** Allowlist checks (includes/has/test) and prefix checks (startsWith) on a variable cut the matching rules. */
+  /**
+   * Allowlist checks (includes/has/test) and prefix checks (startsWith) on a variable cut the matching rules; an
+   * equality check against a string literal (host === "a.com") makes the variable or access chain that constant.
+   */
   private walkIf(n: ts.IfStatement, ctx: Ctx): void {
     this.walk(n.expression, ctx);
     let cond = unwrap(n.expression);
@@ -450,6 +502,19 @@ export class TsTaintAnalyzer {
     while (ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken) {
       negated = !negated;
       cond = unwrap(cond.operand);
+    }
+    const pinned = this.constantCheck(cond);
+    if (pinned) {
+      const equal = pinned.equal !== negated;
+      const pin = () => this.pin(pinned.subject, ctx);
+      if (equal) this.withRestore(ctx, pin, () => this.walk(n.thenStatement, ctx));
+      else this.walk(n.thenStatement, ctx);
+      if (n.elseStatement) {
+        if (equal) this.walk(n.elseStatement, ctx);
+        else this.withRestore(ctx, pin, () => this.walk(n.elseStatement!, ctx));
+      }
+      if (!equal && !n.elseStatement && exits(n.thenStatement)) pin();
+      return;
     }
     const guards: { symbol: ts.Symbol; rules: readonly string[] }[] = [];
     const cutVal = (v: Val, rules: readonly string[]) => mapVal(v, (t) => without(t, rules));
@@ -480,6 +545,43 @@ export class TsTaintAnalyzer {
     } else this.walk(n.thenStatement, ctx);
     if (n.elseStatement) this.walk(n.elseStatement, ctx);
     if (negated && !n.elseStatement && exits(n.thenStatement)) cut();
+  }
+
+  /** The subject of x === "lit" or "lit" !== x (either side), and whether the check is an equality. */
+  private constantCheck(cond: ts.Expression): { subject: ts.Expression; equal: boolean } | undefined {
+    if (!ts.isBinaryExpression(cond)) return undefined;
+    const k = cond.operatorToken.kind;
+    const equal = k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.EqualsEqualsToken;
+    if (!equal && k !== ts.SyntaxKind.ExclamationEqualsEqualsToken && k !== ts.SyntaxKind.ExclamationEqualsToken) return undefined;
+    const left = unwrap(cond.left);
+    const right = unwrap(cond.right);
+    if (ts.isStringLiteralLike(right)) return { subject: left, equal };
+    if (ts.isStringLiteralLike(left)) return { subject: right, equal };
+    return undefined;
+  }
+
+  /** Makes a variable or access chain hold a constant: no rule's taint. */
+  private pin(subject: ts.Expression, ctx: Ctx): void {
+    const x = unwrap(subject);
+    if (ts.isIdentifier(x)) {
+      const s = this.symbolOf(x);
+      if (s && ctx.env.has(s)) ctx.env.set(s, CLEAN);
+      return;
+    }
+    const chain = chainOf(x);
+    if (chain !== undefined) ctx.pinned.add(chain);
+  }
+
+  /** Runs body after setup, then restores the variables and pinned chains setup changed. */
+  private withRestore(ctx: Ctx, setup: () => void, body: () => void): void {
+    const env = new Map(ctx.env);
+    const pinned = new Set(ctx.pinned);
+    setup();
+    const changed = [...ctx.env].filter(([s, v]) => env.get(s) !== v).map(([s]) => s);
+    const added = [...ctx.pinned].filter((c) => !pinned.has(c));
+    body();
+    for (const s of changed) ctx.env.set(s, env.get(s)!);
+    for (const c of added) ctx.pinned.delete(c);
   }
 
   private callSinks(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): void {

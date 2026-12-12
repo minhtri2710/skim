@@ -189,9 +189,12 @@ export class CallExtractor {
   }
 
   private resolveTargets(call: ts.CallExpression | ts.NewExpression, checker: ts.TypeChecker, fromId: string): CallTarget[] {
-    const signatureDecl = checker.getResolvedSignature(call)?.declaration;
     const calleeSymbol = resolveAlias(checker, checker.getSymbolAtLocation(calleeNameNode(call.expression)));
     const calleeDecl = calleeSymbol?.valueDeclaration ?? calleeSymbol?.declarations?.[0];
+    // a call of a function or method declared once runs that declaration: there is no overload to resolve
+    const single = ts.isCallExpression(call) && calleeDecl !== undefined && calleeSymbol!.declarations!.length === 1 &&
+      (ts.isFunctionDeclaration(calleeDecl) || ts.isMethodDeclaration(calleeDecl) || ts.isMethodSignature(calleeDecl));
+    const signatureDecl = single ? calleeDecl : checker.getResolvedSignature(call)?.declaration;
     const named = signatureDecl && !ts.isJSDocSignature(signatureDecl) && memberName(signatureDecl) !== undefined;
     const decl: ts.Node | undefined =
       (named || ts.isConstructorDeclaration(signatureDecl ?? call) ? signatureDecl : undefined) ?? calleeDecl ?? signatureDecl;
