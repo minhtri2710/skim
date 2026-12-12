@@ -17,7 +17,10 @@ in the four CWEs with no false positives (a result that reflects the Benchmark's
 caveat there). The cold check on the Benchmark went from 548 s to 50 s, and ts-realworld is indexed. ts-outline's
 cold check remains 38 to 49 s at 2.6 GB. A third run at ac605ca ("Re-run after field taint, deeper languages and
 dependency rules" below) keeps those scores, finds the idempotency case without `node_modules`, and brings
-ts-outline's cold peak RSS to 2.1 GB, still the highest of all tools.
+ts-outline's cold peak RSS to 2.1 GB, still the highest of all tools. A fourth run at b36cfd1 ("Re-run after the
+check cache" below) reports the same findings and scores; warm checks fall to 0.3 to 2.1 s and at most 0.89 GB
+(ts-outline 21.9 s to 1.3 s, 2.68 to 0.82 GB). Cold checks are unchanged in kind: ts-outline still takes 40 s and
+2.3 GB.
 
 ## Setup
 
@@ -224,16 +227,17 @@ At 488b450 (the items marked fixed were re-measured at c319a90):
 - Call-graph recall against codegraph on Java tests, JSX through HOC wrappers, inherited members and overloads.
   Fixed for the cases in skim-defects.md #8 and #9; java-petclinic agreement with codegraph rose from 0.570 to 0.787.
 - Speed and memory on large repos: cold check is 9 minutes on the OWASP Benchmark, and peak RSS is the highest of
-  all tools on every repo. Still true for memory (ts-outline 2.6 GB at c319a90 and 2.1 GB at ac605ca, against
-  0.5 GB for semgrep); the Benchmark cold check is now 46 to 50 s.
+  all tools on every repo. Still true for memory on a cold run (ts-outline 2.6 GB at c319a90, 2.1 GB at ac605ca
+  and 2.3 GB at b36cfd1, against 0.5 GB for semgrep); the Benchmark cold check is now 44 to 50 s. Warm checks
+  (an unchanged repo) are fixed at b36cfd1: 2.1 s or less and 0.89 GB or less on every repo.
 - Idempotency without installed type declarations (defect #5). Fixed in 2d324b3, measured at ac605ca.
 
 ## Re-run after the fixes (skim at c319a90)
 
 skim was re-measured on 2026-12-11 with the same harness, machine, pinned repos and `--reps 3`, built with
 `bun run build` from c319a90. The other tools were not re-run; their numbers above stand. The before column is
-the run above (488b450); [summary.json](../bench/results/summary.json) keeps it under `skimBaseline` and marks
-the re-run under `skimRerun`.
+the run above (488b450); [summary.json](../bench/results/summary.json) keeps it under `skimRuns["488b450"]` and
+this re-run under `skimRuns.c319a90`.
 
 Corpus (skim only):
 
@@ -312,8 +316,7 @@ Performance (skim check, cold / warm median, peak RSS cold):
 
 skim was re-measured on 2026-12-12 with the same harness, machine, pinned repos (fresh clones at the commits
 above) and `--reps 3`, built with `bun run build` from ac605ca. The other tools were not re-run. In
-[summary.json](../bench/results/summary.json), `skimBaseline` is 488b450, `skimPrevious` is c319a90 and the
-top-level skim rows are this run (`skimRerun`). The compiled binary and `bun src/cli.ts` reported the same
+[summary.json](../bench/results/summary.json), this run is `skimRuns.ac605ca`. The compiled binary and `bun src/cli.ts` reported the same
 findings on every corpus target.
 
 Corpus (skim only):
@@ -362,6 +365,58 @@ Performance (skim check, cold / warm median, peak RSS cold):
   this machine).
 - Call-graph queries, median per query: ts-outline 0.43 s (0.32 GB), the other repos 0.18 to 0.19 s, and the
   corpus 0.16 s. None failed.
+
+## Re-run after the check cache (skim at b36cfd1)
+
+skim was re-measured on 2026-12-12 with the same harness, machine, pinned repos and `--reps 3`, built with
+`bun run build` from b36cfd1; only skim was installed in the work dir, so the other tools did not run and their
+rows above stand. In [summary.json](../bench/results/summary.json) the top-level skim rows are this run
+(`skimRerun`) and `skimRuns` holds 488b450, c319a90 and ac605ca. The compiled binary and `bun src/cli.ts`
+reported the same findings on every corpus target.
+
+What changed since ac605ca, all in the check (indexing is unchanged):
+
+- Taint, pattern and secret/IaC scan findings are cached per file in `.skim` (table `check_cache`,
+  [src/store/schema.ts](../src/store/schema.ts); [src/rules/cache.ts:18](../src/rules/cache.ts#L18)), keyed by the
+  file's content hash, or its Merkle hash where results depend on imported files. A warm check analyses only
+  files whose key changed and loads no compiler program when none did.
+- Pattern rules carry the words every match needs; a file whose text has none of them for any rule is not parsed
+  ([src/rules/pattern.ts:381](../src/rules/pattern.ts#L381), used at
+  [src/rules/pattern.ts:608](../src/rules/pattern.ts#L608)).
+- Indexing and taint go through TypeScript files one tsconfig program at a time and release each program after
+  its files ([src/extract/program.ts:204](../src/extract/program.ts#L204),
+  [src/index/indexer.ts:269](../src/index/indexer.ts#L269), [src/rules/taint.ts:115](../src/rules/taint.ts#L115)).
+  This helps workspaces with several tsconfigs; ts-outline has one.
+- The unused rules read references and edges once as narrow rows instead of full facts per rule
+  ([src/store/db.ts:453](../src/store/db.ts#L453)).
+
+Scores: identical to ac605ca. Corpus TP / FP / FN per category, OWASP Benchmark TPR 1.000 and FPR 0.000 on the
+four CWEs, the skim finding counts on all six repos (ts-realworld 26, ts-outline 728, py-fastapi-template 103,
+go-gin-realworld 38, java-petclinic 8, java-owasp-benchmark 818) and skim's callers on every call-graph sample
+both runs drew are the same as in the previous section.
+
+Performance (skim check, cold / warm median, peak RSS cold and warm):
+
+| repo | 488b450 | c319a90 | ac605ca | b36cfd1 |
+| --- | --- | --- | --- | --- |
+| ts-realworld | 0.8 s / 0.6 s, 0.26 GB | 3.6 s / 0.8 s, 0.45 GB | 1.1 s / 0.8 s, 0.46 / 0.50 GB | 1.1 s / 0.3 s, 0.50 / 0.30 GB |
+| ts-outline | 43.1 s / 16.8 s, 2.84 GB | 49.4 s / 18.9 s, 2.59 GB | 47.2 s / 21.9 s, 2.11 / 2.68 GB | 40.2 s / 1.3 s, 2.34 / 0.82 GB |
+| py-fastapi-template | 2.5 s / 1.2 s, 0.69 GB | 4.2 s / 1.3 s, 0.66 GB | 2.5 s / 1.1 s, 0.67 / 0.63 GB | 2.9 s / 0.4 s, 0.66 / 0.31 GB |
+| go-gin-realworld | 1.6 s / 0.9 s, 0.59 GB | 1.2 s / 0.8 s, 0.57 GB | 1.2 s / 0.8 s, 0.60 / 0.61 GB | 1.4 s / 0.3 s, 0.59 / 0.32 GB |
+| java-petclinic | 1.1 s / 0.7 s, 0.52 GB | 1.0 s / 0.6 s, 0.52 GB | 1.1 s / 0.7 s, 0.53 / 0.55 GB | 0.8 s / 0.3 s, 0.51 / 0.30 GB |
+| java-owasp-benchmark | 548.4 s / 45.4 s, 1.87 GB | 49.7 s / 22.1 s, 1.36 GB | 46.3 s / 23.1 s, 1.45 / 1.28 GB | 44.0 s / 2.1 s, 1.31 / 0.89 GB |
+
+- Warm checks are 2 to 17 times faster and use half the memory or less: ts-outline 21.9 s to 1.3 s and 2.68 to
+  0.82 GB, the OWASP Benchmark 23.1 s to 2.1 s and 1.28 to 0.89 GB.
+- Cold checks are not fixed. ts-outline's cold check still takes 40 s and peaks at 2.34 GB, against 2.11 GB at
+  ac605ca and 0.46 GB for semgrep. The cold run now also writes the per-file cache. An interleaved run of both
+  binaries on the same machine measured 1.89 GB for b3543bb (the parent commit, which has the same cold path)
+  against 2.31 GB for ac605ca, so the 0.2 GB rise may be noise, but this run does not show a cold improvement. Nearly all cold time and memory is the TypeScript checker
+  on one 2,482-file program (taint and indexing).
+- Wall times on this machine vary with background load. This run had a load average of 4 to 5. An earlier
+  attempt at a load of about 10 measured ts-outline at 105 s cold and 1.6 s warm, and was discarded.
+- Call-graph queries, median per query: ts-outline 0.50 s (0.31 GB), the other repos 0.18 to 0.20 s, and the
+  corpus 0.16 to 0.18 s; none failed. Queries do not run the check, so this is the same as ac605ca within noise.
 
 ## Reproducing
 
