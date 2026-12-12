@@ -530,7 +530,7 @@ export async function check(session: Session, opts: CheckOptions): Promise<Packe
   if (shown.some((f) => f.ruleId.startsWith("iac:tf-"))) caveats.push(TERRAFORM_CAVEAT);
   if (shown.some((f) => f.ruleId.startsWith("secrets:"))) caveats.push("secret values are redacted to their first 4 characters and length");
   const { unusedClassMember, unusedEnumMember } = session.workspace.config;
-  const dynamic = unusedClassMember || unusedEnumMember ? dynamicMemberTargets(session.store.listUses()) : [];
+  const dynamic = unusedClassMember || unusedEnumMember ? dynamicMemberTargets(session.store) : [];
   if (dynamic.length > 0) caveats.push(`unused members not checked in ${dynamic.length} class(es) or enum(s) read by a computed member name: ${dynamic.map(displayTarget).join(", ")}`);
   if (since !== undefined) caveats.push(`only findings absent at ${shortRev(since)} (${current.length - scoped.length} existing finding(s) not shown); ${BASE_CAVEAT}`);
   return {

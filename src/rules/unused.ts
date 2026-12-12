@@ -181,8 +181,8 @@ function parentId(s: SymbolFact): string | null {
 }
 
 /** Classes and enums whose members some code reads by a computed name (this[key], getattr(self, name), Object.values(E)), sorted. */
-export function dynamicMemberTargets(uses: readonly Use[]): string[] {
-  return [...new Set(uses.filter((u) => u.source === "ref" && u.detail === DYNAMIC_MEMBER_ACCESS).map((u) => u.toId))].sort();
+export function dynamicMemberTargets(store: Store): string[] {
+  return store.refTargets(DYNAMIC_MEMBER_ACCESS).sort();
 }
 
 /** The index tables the unused rules read, each read once per run. */
@@ -192,6 +192,8 @@ interface Facts {
   symbols: readonly SymbolFact[];
   /** References and non-import edges. */
   uses: readonly Use[];
+  /** Classes and enums read by a computed member name (dynamicMemberTargets). */
+  dynamic: ReadonlySet<string>;
   entryPoints: readonly EntryPointFact[];
 }
 
@@ -237,7 +239,7 @@ function memberFindings(ctx: MemberContext): FindingFact[] {
   if (!classRule && !enumRule) return [];
   const symbols = facts.symbols;
   const byId = new Map(symbols.map((s) => [s.id, s]));
-  const dynamic = new Set(dynamicMemberTargets(facts.uses));
+  const dynamic = facts.dynamic;
   const inside = (fromId: string, id: string) => fromId === id || fromId.startsWith(`${id}.`);
   const used = new Set<string>();
   const overriding = new Set<string>();
@@ -438,6 +440,7 @@ export function unusedFindings(ws: Workspace, store: Store, config: RulesConfig)
     languages: new Map(indexed.map((f) => [f.path, f.language])),
     symbols: store.listSymbols(),
     uses: store.listUses(),
+    dynamic: new Set(dynamicMemberTargets(store)),
     entryPoints: store.listEntryPoints(),
   };
   const edges = importEdges(store.listEdges("imports"));
