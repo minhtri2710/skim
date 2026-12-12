@@ -44,9 +44,23 @@ export function decided(vs: Values | null, lang: StatementLanguage): boolean | n
 }
 
 function stringText(lang: StatementLanguage, n: Node): string | undefined {
+  // Scala and Dart keep a string's text in the node itself: "a", 'a', """a""", r'a'; escapes and $x are not folded
+  if (lang === "scala" || lang === "dart") {
+    if (named(n).length > 0) return undefined;
+    const m = /^(r?)("""|'''|"|')([\s\S]*)\2$/.exec(n.text);
+    if (!m) return undefined;
+    const [, raw, quote, body] = m as unknown as [string, string, string, string];
+    if (!raw && quote.length === 1 && body.includes("\\")) return undefined;
+    return body;
+  }
   let out = "";
   for (const c of named(n)) {
-    if (/^(string_fragment|string_content|string_literal_content|interpreted_string_literal_content|raw_string_literal_content)$/.test(c.type)) out += c.text;
+    if (/^(string_fragment|string_content|string_literal_content|interpreted_string_literal_content|raw_string_literal_content|line_str_text|raw_string_content)$/.test(c.type)) out += c.text;
+    else if (c.type === "str_escaped_char") {
+      const e = JAVA_ESCAPES[c.text.slice(1)];
+      if (e === undefined) return undefined;
+      out += e;
+    }
     else if (c.type === "escape_sequence") {
       const e = JAVA_ESCAPES[c.text.slice(1)];
       if (e === undefined) return undefined;
@@ -63,6 +77,13 @@ function stringText(lang: StatementLanguage, n: Node): string | undefined {
 /** The value of a literal node; undefined when n is no literal skim folds. */
 function literal(lang: StatementLanguage, n: Node): Prim | undefined {
   switch (n.type) {
+    case "number_literal": {
+      // C and C++: decimal integers and floats with suffixes
+      const t = n.text.replace(/'/g, "").replace(/([uU]?[lL]{0,2}|[lL]{1,2}[uU])$/, "");
+      if (/^\d+$/.test(t)) return Number(t);
+      const v = /^(\d+\.\d*|\.\d+)([eE][+-]?\d+)?[fFlL]?$/.test(n.text) ? Number(n.text.replace(/[fFlL]$/, "")) : NaN;
+      return Number.isFinite(v) ? v : undefined;
+    }
     case "decimal_integer_literal":
     case "int_literal":
     case "integer_literal":
@@ -71,6 +92,9 @@ function literal(lang: StatementLanguage, n: Node): Prim | undefined {
       return /^\d+$/.test(t) ? Number(t) : undefined;
     }
     case "decimal_floating_point_literal":
+    case "double_literal":
+    case "real_literal":
+    case "floating_point_literal":
     case "float_literal":
     case "float": {
       const v = Number(n.text.replace(/_/g, "").replace(/[fFdD]$/, ""));
@@ -90,6 +114,7 @@ function literal(lang: StatementLanguage, n: Node): Prim | undefined {
       if (body.length === 1) return body;
       return body.startsWith("\\") ? JAVA_ESCAPES[body.slice(1)] : undefined;
     }
+    case "line_string_literal":
     case "string_literal":
     case "string":
     case "encapsed_string":

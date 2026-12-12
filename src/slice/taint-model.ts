@@ -32,6 +32,10 @@ interface Matcher {
 
 export interface SourceMatcher extends Matcher {
   rules: readonly string[];
+  /** The call fills these positional arguments with the input instead of returning it: fgets(buf, ...), recv(fd, buf, ...). */
+  fills?: readonly number[];
+  /** The call passes the input to the parameters of its block argument: Akka HTTP parameter("q") { q => ... }. */
+  block?: true;
 }
 
 export interface SanitizerMatcher extends Matcher {

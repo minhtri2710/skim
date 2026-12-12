@@ -6,7 +6,7 @@ side effects, entry points). Depth per language:
   (tree-sitter): symbols and imports; calls
   resolved through lexical scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75
   inherited, 0.7 interface dispatch, 0.6 bare name with one candidate; several candidates without type
-  evidence stay unresolved:<name>). Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP also get references, statement slices, flow maps and taint
+  evidence stay unresolved:<name>). All but Bash, Elixir and Lua also get references, statement slices, flow maps and taint
   (variables by lexical scope). Opt-in exact targets from local
   language servers: lsp: {enabled: true, servers: {python|go|java|rust|csharp: {command: [...]}},
   timeoutMs, concurrency} in .skim-rules.yaml (defaults pyright-langserver --stdio, gopls, jdtls,
@@ -101,7 +101,7 @@ Which tool for which question (CLI command / MCP tool):
       migrations) and entries: in .skim-rules.yaml;
       taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
       HTML or deserializers, across calls and per object field (TS/JS through the compiler,
-      confidence 0.9; Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP along scope or lsp call edges of
+      confidence 0.9; Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++ along scope or lsp call edges of
       confidence >= 0.75, confidence the weakest edge used);
       add rules under taint: in .skim-rules.yaml, turn off with taintEnabled: false;
       pattern:builtin/<rule>: hard-coded JWT keys, disabled TLS verification, md5/sha1 password

@@ -1,7 +1,34 @@
 import type { Node } from "@vscode/tree-sitter-wasm";
 import type { SymbolFact } from "../model.ts";
 import type { Branch, Call, Header, Ref, Span, Stmt, StmtKind, Unit, Write } from "./stmt.ts";
-import { bodyOf, callParts, exitKind, formatNames, isBlock, isId, named, parameterNodes, patternNames, rootName, tailValue, VOCAB, type StatementLanguage, type Vocab } from "./syntax-lang.ts";
+import {
+  bodyOf,
+  callParts,
+  chainText,
+  cName,
+  cNames,
+  DART_STATEMENT,
+  dartCallee,
+  detachedBody,
+  exitKind,
+  formatNames,
+  isBlock,
+  isCall,
+  isDetachedBody,
+  isGenerator,
+  isId,
+  named,
+  parameterNodes,
+  patternNames,
+  rootName,
+  scalaNames,
+  swiftIfParts,
+  swiftNames,
+  tailValue,
+  VOCAB,
+  type StatementLanguage,
+  type Vocab,
+} from "./syntax-lang.ts";
 
 /**
  * Tree-sitter adapter of the statement core: statements by node type, and variables keyed by the scope that binds
@@ -56,9 +83,14 @@ export class Bindings {
     return n.id === this.root.id || this.v.scopes.test(n.type) || this.v.functions.has(n.type) || this.v.lambdas.has(n.type);
   }
 
+  /** The node above n for scoping: its parent, or the signature of a Dart method body (they are siblings). */
+  private up(n: Node): Node | null {
+    return isDetachedBody(this.lang, n) ? n.previousNamedSibling : n.parent;
+  }
+
   /** The scope a binding at n belongs to: the nearest scope above it, within the unit (a Ruby assignment skips blocks). */
   private scopeAbove(n: Node, assignment = false): Node {
-    for (let p = n.parent; p; p = p.parent) {
+    for (let p = this.up(n); p; p = this.up(p)) {
       if (!this.isScope(p)) continue;
       if (assignment && this.lang === "ruby" && this.v.lambdas.has(p.type) && p.id !== this.root.id) continue;
       return p;
@@ -85,6 +117,7 @@ export class Bindings {
   patternIds(n: Node | null): Node[] {
     if (!n) return [];
     if (this.lang === "rust") return patternNames(this.lang, n);
+    if (this.lang === "swift" && n.type === "pattern") return swiftNames(n);
     if (isId(this.lang, n)) return [n];
     if (PATTERN.test(n.type)) return named(n).flatMap((c) => this.patternIds(c));
     return [];
@@ -112,6 +145,8 @@ export class Bindings {
       const targets = this.v.binds[n.type];
       if (targets) for (const target of targets(n)) for (const id of this.patternIds(target)) this.bind(id, this.scopeAbove(id, true));
       for (const c of named(n)) visit(c);
+      const body = detachedBody(this.lang, n);
+      if (body) visit(body);
     };
     visit(top);
   }
@@ -128,7 +163,7 @@ export class Bindings {
 
   /** Key of the binding a name at pos inside node refers to (a name inside a format string has no node of its own). */
   keyAt(name: string, pos: number, node: Node): string | null {
-    for (let a: Node | null = node; a; a = a.parent) {
+    for (let a: Node | null = node; a; a = this.up(a)) {
       if (!this.isScope(a)) continue;
       if (this.v.functionScoped && this.outer.get(a.id)?.has(name)) return null;
       const list = (this.bindings.get(a.id) ?? []).filter((b) => b.name === name);
@@ -162,6 +197,7 @@ class Builder {
 
   private isRead(id: Node): boolean {
     if (this.scopes.declares(id)) return false;
+    if (this.lang === "dart" && dartCallee(id)) return false;
     const p = id.parent;
     if (!p) return true;
     const not = this.v.notRead[p.type];
@@ -173,7 +209,7 @@ class Builder {
     let n = id;
     for (let p = n.parent; p && ACCESS.test(p.type) && this.v.members[p.type]?.(p)?.id === n.id; p = n.parent) {
       const gp = p.parent;
-      if (gp && this.v.calls.has(gp.type)) {
+      if (gp && isCall(this.lang, gp)) {
         const parts = callParts(this.lang, gp);
         if (parts.callee?.id === p.id || parts.receiver?.id === p.id) break;
       }
@@ -251,17 +287,20 @@ class Builder {
         const target = v.updates[n.type]?.(n);
         if (target) for (const id of this.targets(target)) out.writes.push({ ...this.write(id, "assign", span, n.startIndex, [n]), controls });
       }
-      if (v.calls.has(n.type)) {
+      if (isCall(this.lang, n)) {
         const parts = callParts(this.lang, n);
         if (parts.receiver && v.mutating.test(parts.member)) {
           const root = rootName(this.lang, parts.receiver);
           if (root) out.writes.push({ ...this.write(root, "assign", span, n.startIndex, [n]), controls });
         }
+        // strcpy(dst, src), sprintf(buf, fmt, x): the first argument takes the others
+        const dst = v.outFirst?.test(parts.chain) ? rootName(this.lang, parts.positional[0] ?? null) : null;
+        if (dst) out.writes.push({ ...this.write(dst, "assign", span, n.startIndex, parts.positional.slice(1)), controls });
         out.calls.push({
           start: n.startIndex,
           end: n.endIndex,
           col: n.startPosition.column + 1,
-          text: n.text,
+          text: chainText(this.lang, n),
           callee: flat(parts.display, 60),
           reads: this.reads(n),
           controls,
@@ -329,8 +368,10 @@ class Builder {
 
   /** A call that never returns (sys.exit, panic!, raise, die), as a statement or in an expression statement. */
   private exits(n: Node): boolean {
-    const call = this.v.calls.has(n.type) ? n : n.type === "expression_statement" ? named(n)[0] : undefined;
-    if (call && this.v.calls.has(call.type)) return this.v.exits.test(callParts(this.lang, call).chain);
+    const inner = n.type === "expression_statement" ? named(n) : [n];
+    // a Dart call is the last selector of its statement
+    const call = this.lang === "dart" ? inner.at(-1) : inner[0];
+    if (call && isCall(this.lang, call)) return this.v.exits.test(callParts(this.lang, call).chain);
     // Ruby: raise and exit without arguments are bare identifiers
     return this.lang === "ruby" && n.type === "identifier" && this.v.exits.test(n.text);
   }
@@ -370,6 +411,15 @@ class Builder {
         return this.ruby(n);
       case "php":
         return this.php(n);
+      case "swift":
+        return this.swift(n);
+      case "scala":
+        return this.scala(n);
+      case "dart":
+        return this.dart(n);
+      case "c":
+      case "cpp":
+        return this.c(n);
     }
   }
 
@@ -880,6 +930,324 @@ class Builder {
     return this.stmt("try", n, n.type === "begin" ? n.startIndex + 5 : (first?.startIndex ?? n.startIndex), [], branches);
   }
 
+private swift(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_statement":
+        return [this.swiftIf(n)];
+      case "guard_statement": {
+        // guard ... else { exit }: the else branch leaves, so the guard is an early return of the code after it
+        const els = named(n).find((c) => c.type === "statements") ?? null;
+        const conds = named(n).filter((c) => c.id !== els?.id);
+        const end = this.text.lastIndexOf("else", els ? els.startIndex : n.endIndex);
+        return [{ ...this.stmt("decision", n, end > n.startIndex ? end : n.endIndex, conds, [this.branch(els)], this.swiftBinds(n, { start: n.startIndex, end: n.endIndex })), isIf: true }];
+      }
+      case "for_statement": {
+        const body = named(n).find((c) => c.type === "statements") ?? null;
+        const end = this.before(body, n.endIndex) - 1;
+        const span = { start: n.startIndex, end };
+        const collection = f("collection");
+        const writes = swiftNames(f("item")).map((id) => this.write(id, "loop", span, n.startIndex, [collection]));
+        const where = named(n).find((c) => c.type === "where_clause") ?? null;
+        return [this.stmt("loop", n, end, [collection, where], [this.branch(body)], writes)];
+      }
+      case "while_statement": {
+        const body = named(n).find((c) => c.type === "statements") ?? null;
+        const conds = named(n).filter((c) => c.id !== body?.id);
+        const end = this.before(body, n.endIndex) - 1;
+        return [this.stmt("loop", n, end, conds, [this.branch(body)], this.swiftBinds(n, { start: n.startIndex, end }))];
+      }
+      case "repeat_while_statement":
+        return [this.stmt("loop", n, n.startIndex + 6, [f("condition")], [this.branch(named(n).find((c) => c.type === "statements"))])];
+      case "switch_statement": {
+        const entries = named(n).filter((c) => c.type === "switch_entry");
+        const branches = entries.map((e) => {
+          const labels = named(e).filter((c) => c.type === "switch_pattern" || c.type === "where_keyword" || c.type === "where_clause");
+          const stmts = named(e).find((c) => c.type === "statements");
+          const isDefault = named(e).some((c) => c.type === "default_keyword");
+          const last = labels.at(-1);
+          return this.labeled(e.startIndex, isDefault ? null : this.text.indexOf(":", last ? last.endIndex : e.startIndex) + 1, labels, this.block(stmts));
+        });
+        return [this.stmt("decision", n, this.before(entries[0], n.endIndex) - 1, [f("expr")], branches)];
+      }
+      case "do_statement": {
+        const body = named(n).find((c) => c.type === "statements") ?? null;
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n).filter((x) => x.type === "catch_block")) {
+          const err = c.childForFieldName("error");
+          branches.push(this.handler(c, err?.childForFieldName("bound_identifier") ?? null, named(c).find((x) => x.type === "statements"), err));
+        }
+        return [this.stmt("try", n, n.startIndex + 2, [], branches)];
+      }
+      case "function_declaration":
+      case "init_declaration":
+        return [this.hidden(n, f("name"), n)];
+      case "class_declaration":
+      case "protocol_declaration":
+      case "import_declaration":
+      case "typealias_declaration":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  /** if let x = y, guard let x = y, while let x = y: the names the conditions bind, from the value after each. */
+  private swiftBinds(n: Node, span: Span): Write[] {
+    return n.childrenForFieldName("bound_identifier").flatMap((b) => (b ? [this.write(b, "decl", span, b.startIndex, [b.nextNamedSibling])] : []));
+  }
+
+  private swiftIf(n: Node): Stmt {
+    const { conds, consequence, alternative } = swiftIfParts(n);
+    const branches: Branch[] = [this.branch(consequence)];
+    if (alternative?.type === "if_statement") branches.push(this.nested(this.swiftIf(alternative)));
+    else if (alternative) branches.push(this.branch(alternative));
+    const end = conds.at(-1)?.endIndex ?? n.endIndex;
+    return { ...this.stmt("decision", n, end, conds, branches, this.swiftBinds(n, { start: n.startIndex, end })), isIf: true };
+  }
+
+  private scala(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_expression":
+        return [this.scalaIf(n)];
+      case "match_expression": {
+        const clauses = named(f("body")).filter((c) => c.type === "case_clause");
+        const branches = clauses.map((c) => {
+          const body = c.childrenForFieldName("body").filter((x): x is Node => x !== null);
+          const labels = named(c).filter((x) => !body.some((b) => b.id === x.id));
+          const arrow = this.text.indexOf("=>", labels.at(-1)?.endIndex ?? c.startIndex);
+          const span = { start: c.startIndex, end: arrow + 2 };
+          const params = scalaNames(c.childForFieldName("pattern"), true).map((id) => this.write(id, "decl", span, id.startIndex, [f("value")]));
+          return { ...this.labeled(c.startIndex, arrow + 2, labels, body.flatMap((b) => this.statement(b))), params };
+        });
+        return [this.stmt("decision", n, this.before(f("body"), n.endIndex), [f("value")], branches)];
+      }
+      case "for_expression": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        const span = { start: n.startIndex, end };
+        const enums = named(f("enumerators")).filter((e) => e.type === "enumerator");
+        const writes = enums.filter(isGenerator).flatMap((e) => scalaNames(named(e)[0], false).map((id) => this.write(id, "loop", span, e.startIndex, [named(e)[1] ?? null])));
+        return [this.stmt("loop", n, end, enums.flatMap((e) => named(e).slice(1)), [this.branch(body)], writes)];
+      }
+      case "while_expression": {
+        const cond = f("condition");
+        return [this.stmt("loop", n, cond ? cond.endIndex : n.endIndex, [cond], [this.branch(f("body"))])];
+      }
+      case "do_while_expression":
+        return [this.stmt("loop", n, n.startIndex + 2, [f("condition")], [this.branch(f("body"))])];
+      case "try_expression": {
+        const body = f("body");
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n)) {
+          if (c.type === "catch_clause") {
+            for (const k of named(named(c).find((x) => x.type === "case_block")).filter((x) => x.type === "case_clause")) {
+              const pattern = k.childForFieldName("pattern");
+              const name = scalaNames(pattern, true)[0] ?? null;
+              const stmts = k.childrenForFieldName("body").filter((x): x is Node => x !== null).flatMap((b) => this.statement(b));
+              const span = pattern ? { start: pattern.startIndex, end: pattern.endIndex } : { start: k.startIndex, end: k.startIndex };
+              branches.push({ role: "free", stmts, params: name ? [this.write(name, "decl", span, span.start, [])] : [] });
+            }
+          } else if (c.type === "finally_clause") branches.push(this.branch(named(c)[0], "free"));
+        }
+        return [this.stmt("try", n, n.startIndex + 3, [], branches)];
+      }
+      case "throw_expression":
+        return [this.simple("throw", n)];
+      case "function_definition":
+        return [this.hidden(n, f("name"), n)];
+      case "class_definition":
+      case "object_definition":
+      case "trait_definition":
+      case "import_declaration":
+      case "package_clause":
+      case "type_definition":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private scalaIf(n: Node): Stmt {
+    const cond = n.childForFieldName("condition");
+    const alt = n.childForFieldName("alternative");
+    const branches: Branch[] = [this.branch(n.childForFieldName("consequence"))];
+    if (alt?.type === "if_expression") branches.push(this.nested(this.scalaIf(alt)));
+    else if (alt) branches.push(this.branch(alt));
+    return { ...this.stmt("decision", n, cond ? cond.endIndex : n.endIndex, [cond], branches), isIf: true };
+  }
+
+  private dart(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_statement":
+        return [this.dartIf(n)];
+      case "for_statement": {
+        const parts = named(n).find((c) => c.type === "for_loop_parts") ?? null;
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        const name = parts?.childForFieldName("name") ?? null;
+        if (name) {
+          const values = parts!.childrenForFieldName("value").filter((x): x is Node => x !== null);
+          return [this.stmt("loop", n, end, values, [this.branch(body)], [this.write(name, "loop", { start: n.startIndex, end }, n.startIndex, values)])];
+        }
+        const header = ["init", "condition", "update"].flatMap((x) => parts?.childrenForFieldName(x).filter((c): c is Node => c !== null) ?? []);
+        return [this.stmt("loop", n, end, header, [this.branch(body)])];
+      }
+      case "while_statement": {
+        const cond = f("condition");
+        return [this.stmt("loop", n, cond ? cond.endIndex : n.endIndex, [cond], [this.branch(f("body"))])];
+      }
+      case "do_statement":
+        return [this.stmt("loop", n, n.startIndex + 2, [f("condition")], [this.branch(f("body"))])];
+      case "switch_statement": {
+        const cases = named(f("body")).filter((c) => /^switch_statement_(case|default)$/.test(c.type));
+        const branches = cases.map((c) => {
+          const kids = named(c).filter((x) => x.type !== "case_builtin");
+          const labels = kids.filter((x) => !DART_STATEMENT.test(x.type));
+          const stmts = kids.filter((x) => DART_STATEMENT.test(x.type));
+          const last = labels.at(-1);
+          return this.labeled(c.startIndex, c.type === "switch_statement_default" ? null : this.text.indexOf(":", last ? last.endIndex : c.startIndex) + 1, labels, stmts.flatMap((s) => this.statement(s)));
+        });
+        const cond = f("condition");
+        return [this.stmt("decision", n, cond ? cond.endIndex : n.endIndex, [cond], branches)];
+      }
+      case "try_statement": {
+        const body = f("body");
+        const branches: Branch[] = [this.branch(body)];
+        let params: Node | null = null;
+        for (const c of named(n)) {
+          if (c.id === body?.id) continue;
+          if (c.type === "catch_clause") params = named(c).find((x) => x.type === "catch_parameters") ?? null;
+          else if (c.type === "block") {
+            branches.push(this.handler(c, named(params)[0] ?? null, c, params));
+            params = null;
+          } else if (c.type === "finally_clause") branches.push(this.branch(named(c)[0], "free"));
+        }
+        return [this.stmt("try", n, n.startIndex + 3, [], branches)];
+      }
+      case "expression_statement": {
+        const inner = named(n)[0];
+        if (inner?.type === "throw_expression" || inner?.type === "rethrow_expression") return [this.simple("throw", n)];
+        return [this.action(n)];
+      }
+      case "local_function_declaration": {
+        const fn = named(n)[0] ?? null;
+        return [this.hidden(n, fn?.childForFieldName("parameters")?.childForFieldName("name") ?? null, fn)];
+      }
+      case "function_signature":
+      case "method_signature":
+        return [this.hidden(n, (n.type === "method_signature" ? named(n)[0] : n)?.childForFieldName("name") ?? null, n)];
+      case "function_body":
+      case "class_definition":
+      case "mixin_declaration":
+      case "extension_declaration":
+      case "enum_declaration":
+      case "import_or_export":
+      case "library_name":
+      case "part_directive":
+      case "part_of_directive":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private dartIf(n: Node): Stmt {
+    const consequence = n.childForFieldName("consequence");
+    const alt = n.childForFieldName("alternative");
+    const conds = named(n).filter((c) => consequence !== null && c.endIndex <= consequence.startIndex);
+    const branches: Branch[] = [this.branch(consequence)];
+    if (alt?.type === "if_statement") branches.push(this.nested(this.dartIf(alt)));
+    else if (alt) branches.push(this.branch(alt));
+    const close = consequence ? this.text.lastIndexOf(")", consequence.startIndex) : -1;
+    return { ...this.stmt("decision", n, close > n.startIndex ? close + 1 : n.endIndex, conds, branches), isIf: true };
+  }
+
+  private c(n: Node): Stmt[] {
+    const f = (name: string) => n.childForFieldName(name);
+    switch (n.type) {
+      case "if_statement":
+        return [this.cIf(n)];
+      case "for_statement": {
+        const body = f("body");
+        const header = ["initializer", "condition", "update"].flatMap((x) => n.childrenForFieldName(x).filter((c): c is Node => c !== null));
+        return [this.stmt("loop", n, this.before(body, n.endIndex), header, [this.branch(body)])];
+      }
+      case "for_range_loop": {
+        const body = f("body");
+        const end = this.before(body, n.endIndex);
+        const right = f("right");
+        const writes = cNames(f("declarator")).map((id) => this.write(id, "loop", { start: n.startIndex, end }, n.startIndex, [right]));
+        return [this.stmt("loop", n, end, [right], [this.branch(body)], writes)];
+      }
+      case "while_statement": {
+        const cond = f("condition");
+        return [this.stmt("loop", n, cond ? cond.endIndex : n.endIndex, [cond], [this.branch(f("body"))])];
+      }
+      case "do_statement":
+        return [this.stmt("loop", n, n.startIndex + 2, [f("condition")], [this.branch(f("body"))])];
+      case "switch_statement": {
+        const cases = named(f("body")).filter((c) => c.type === "case_statement");
+        const branches = cases.map((c) => {
+          const value = c.childForFieldName("value");
+          const stmts = named(c).filter((x) => x.id !== value?.id);
+          return this.labeled(c.startIndex, value ? this.text.indexOf(":", value.endIndex) + 1 : null, value ? [value] : [], stmts.flatMap((s) => this.statement(s)));
+        });
+        const cond = f("condition");
+        return [this.stmt("decision", n, cond ? cond.endIndex : n.endIndex, [cond], branches)];
+      }
+      case "try_statement": {
+        const body = f("body");
+        const branches: Branch[] = [this.branch(body)];
+        for (const c of named(n).filter((x) => x.type === "catch_clause")) {
+          const param = named(c.childForFieldName("parameters"))[0];
+          branches.push(this.handler(c, cName(param?.childForFieldName("declarator")), c.childForFieldName("body"), param));
+        }
+        return [this.stmt("try", n, n.startIndex + 3, [], branches)];
+      }
+      case "labeled_statement": {
+        const inner = named(n).filter((c) => c.type !== "statement_identifier").pop();
+        return inner ? this.statement(inner) : [];
+      }
+      case "goto_statement":
+        return [this.simple("jump", n, null)];
+      case "expression_statement": {
+        const inner = named(n)[0];
+        if (inner?.type === "throw_expression") return [this.simple("throw", n)];
+        return [this.action(n)];
+      }
+      case "function_definition":
+        return [this.hidden(n, cName(f("declarator")), n)];
+      case "class_specifier":
+      case "struct_specifier":
+      case "union_specifier":
+      case "enum_specifier":
+      case "namespace_definition":
+      case "template_declaration":
+      case "using_declaration":
+      case "alias_declaration":
+      case "type_definition":
+      case "preproc_include":
+      case "preproc_def":
+      case "preproc_function_def":
+      case "empty_statement":
+        return [this.stmt("hidden", n, n.endIndex, [], [])];
+      default:
+        return this.jump(n) ?? [this.action(n)];
+    }
+  }
+
+  private cIf(n: Node): Stmt {
+    const cond = n.childForFieldName("condition");
+    const alt = named(n.childForFieldName("alternative"))[0];
+    const branches: Branch[] = [this.branch(n.childForFieldName("consequence"))];
+    if (alt?.type === "if_statement") branches.push(this.nested(this.cIf(alt)));
+    else if (alt) branches.push(this.branch(alt));
+    return { ...this.stmt("decision", n, cond ? cond.endIndex : n.endIndex, [cond], branches), isIf: true };
+  }
+
   private php(n: Node): Stmt[] {
     const f = (name: string) => n.childForFieldName(name);
     switch (n.type) {
@@ -974,9 +1342,21 @@ class Builder {
 export function definitionNode(lang: StatementLanguage, root: Node, symbol: SymbolFact): Node {
   if (symbol.kind === "module") return root;
   const v = VOCAB[lang];
+  const row = symbol.range.startLine - 1;
+  const column = symbol.range.startCol - 1;
+  // descend by hand: a zero-width token at the point (Scala's automatic semicolons) hides the definition from descendantForPosition
+  let deepest = root;
+  for (let next: Node | undefined = deepest; next; ) {
+    deepest = next;
+    next = named(deepest).find((c) => {
+      const s = c.startPosition;
+      const e = c.endPosition;
+      return (s.row < row || (s.row === row && s.column <= column)) && (e.row > row || (e.row === row && e.column > column));
+    });
+  }
   let node: Node | null = null;
-  for (let n: Node | null = root.descendantForPosition({ row: symbol.range.startLine - 1, column: symbol.range.startCol - 1 }); n; n = n.parent) {
-    if (n.startPosition.row !== symbol.range.startLine - 1 || n.startPosition.column !== symbol.range.startCol - 1) {
+  for (let n: Node | null = deepest; n; n = n.parent) {
+    if (n.startPosition.row !== row || n.startPosition.column !== column) {
       if (node) break;
       continue;
     }

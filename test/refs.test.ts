@@ -127,4 +127,46 @@ describe("skim refs", () => {
       ["call", "php/src/App.php", 8],
     ]);
   });
+
+  test("swift, scala, dart, c and c++ fields: writes and reads through self, this, implicit this and struct pointers", async () => {
+    const root = workspace({
+      "swift/A.swift": 'class A: B {\n    var count = 0\n    let repo: Repo\n    init(repo: Repo) {\n        self.repo = repo\n    }\n    func find(x: String) -> String {\n        self.count = 1\n        count += 2\n        repo.find(x)\n        return "q \\(count)"\n    }\n}\n',
+      "scala/A.scala": 'package shop\nclass A(val repo: Repo, n: Int) extends B {\n  var count = 0\n  def find(x: String): String = {\n    this.count = 1\n    count += 2\n    repo.find(x)\n    s"q $count"\n  }\n}\n',
+      "dart/a.dart": "class A extends B {\n  final Repo repo;\n  int count = 0;\n  A(this.repo);\n  String find(String x) {\n    this.count = 1;\n    count += 2;\n    repo.find(x);\n    return 'q $count';\n  }\n}\n",
+      "cpp/a.cpp": "class A : public B {\npublic:\n    int count = 0;\n    Repo *repo;\n    void find(const char *x) {\n        this->count = 1;\n        count += 2;\n        repo->find(x);\n        helper(count);\n    }\n};\n",
+      "c/a.c": "struct A { int count; };\nvoid find(struct A *a) {\n    a->count = 1;\n    helper(a->count);\n}\n",
+    });
+    const s = await session(root);
+    const hits = async (target: string) => (await refs(s, target, "all")).data.refs.map((h) => [h.kind, h.line, h.from]);
+    expect(await hits("swift/A.swift:A.count")).toEqual([
+      ["write", 8, "swift/A.swift:A.find"],
+      ["write", 9, "swift/A.swift:A.find"],
+      ["read", 11, "swift/A.swift:A.find"],
+    ]);
+    expect(await hits("swift/A.swift:A.repo")).toEqual([
+      ["write", 5, "swift/A.swift:A.init"],
+      ["read", 10, "swift/A.swift:A.find"],
+    ]);
+    expect(await hits("scala/A.scala:A.count")).toEqual([
+      ["write", 5, "scala/A.scala:A.find"],
+      ["write", 6, "scala/A.scala:A.find"],
+      ["read", 8, "scala/A.scala:A.find"],
+    ]);
+    expect(await hits("scala/A.scala:A.repo")).toEqual([["read", 7, "scala/A.scala:A.find"]]);
+    expect(await hits("dart/a.dart:A.count")).toEqual([
+      ["write", 6, "dart/a.dart:A.find"],
+      ["write", 7, "dart/a.dart:A.find"],
+      ["read", 9, "dart/a.dart:A.find"],
+    ]);
+    expect(await hits("cpp/a.cpp:A.count")).toEqual([
+      ["write", 6, "cpp/a.cpp:A.find"],
+      ["write", 7, "cpp/a.cpp:A.find"],
+      ["read", 9, "cpp/a.cpp:A.find"],
+    ]);
+    expect(await hits("cpp/a.cpp:A.repo")).toEqual([["read", 8, "cpp/a.cpp:A.find"]]);
+    expect(await hits("c/a.c:A.count")).toEqual([
+      ["write", 3, "c/a.c:find"],
+      ["read", 4, "c/a.c:find"],
+    ]);
+  });
 });

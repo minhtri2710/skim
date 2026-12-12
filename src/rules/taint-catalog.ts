@@ -3,8 +3,8 @@ import type { CompiledTaint, SanitizerMatcher, SinkMatcher, SourceMatcher, Taint
 import type { RulesConfig } from "./config.ts";
 
 /**
- * Languages with taint analysis: TS/JS through the compiler; Python, Go, Java, Rust, C#, Kotlin, Ruby and PHP through
- * tree-sitter scopes; both follow project calls.
+ * Languages with taint analysis: TS/JS through the compiler; Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift,
+ * Scala, Dart, C and C++ through tree-sitter scopes; both follow project calls.
  */
 const TS = new Set<Language>(["typescript", "javascript"]);
 const PY = new Set<Language>(["python"]);
@@ -15,8 +15,14 @@ const CS = new Set<Language>(["csharp"]);
 const KT = new Set<Language>(["kotlin"]);
 const RB = new Set<Language>(["ruby"]);
 const PHP = new Set<Language>(["php"]);
-/** Java and Kotlin share the JDK and Spring. */
-const JVM = new Set<Language>(["java", "kotlin"]);
+const SWIFT = new Set<Language>(["swift"]);
+const SCALA = new Set<Language>(["scala"]);
+const DART = new Set<Language>(["dart"]);
+/** C and C++ share libc and POSIX (C files parse with the C++ grammar). */
+const C = new Set<Language>(["c", "cpp"]);
+const CPP = new Set<Language>(["cpp"]);
+/** Java, Kotlin and Scala share the JDK and Spring. */
+const JVM = new Set<Language>(["java", "kotlin", "scala"]);
 
 const BUILTIN_TAINT_RULES: readonly TaintRuleInfo[] = [
   { id: "sql-injection", severity: "error", title: "SQL injection: untrusted input is built into a SQL string" },
@@ -71,6 +77,21 @@ const SOURCES: SourceMatcher[] = [
   src(PHP, /^\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)$/),
   src(PHP, /^(\$request|request|Request)\.(input|query|post|get|all|only|except|cookie|header|route|json|getContent|file|toArray)$/),
   src(PHP, /^\$request\.(query|request|cookies|headers|files|attributes)\.(get|all)$/),
+  // Vapor
+  src(SWIFT, /^req\.(query|content|parameters|headers|body|url|cookies)\b/),
+  // Play, Akka HTTP, Scalatra
+  src(SCALA, /^request\.(getQueryString|queryString|body|headers|cookies|uri|path|rawQueryString|session)\b/),
+  src(SCALA, /^params\.(get|getOrElse|apply)$|^params$/),
+  { languages: SCALA, pattern: /^(parameter|parameters|formField|formFields|headerValueByName|optionalHeaderValueByName|entity|path)$/, rules: ALL, block: true },
+  // shelf, dart:io HttpRequest
+  src(DART, /^(request|req)\.(url\.(queryParameters|queryParametersAll|query|path|pathSegments)|uri\.(queryParameters|queryParametersAll|query|path|pathSegments)|requestedUri|headers|readAsString|read|params|cookies)\b/),
+  src(DART, /^stdin\.readLineSync$/),
+  // the environment, standard input and sockets
+  src(C, /^(std\.)?(getenv|secure_getenv|cin)$/),
+  { languages: C, pattern: /^(std\.)?(fgets|gets)$/, rules: ALL, fills: [0] },
+  { languages: C, pattern: /^(recv|recvfrom|read)$/, rules: ALL, fills: [1] },
+  { languages: C, pattern: /^std\.getline$/, rules: ALL, fills: [1] },
+  { languages: C, pattern: /^(std\.)?scanf$/, rules: ALL, fills: [1, 2, 3, 4, 5] },
 ];
 
 const PARAM_SOURCES: CompiledTaint["paramSources"] = [
@@ -80,6 +101,8 @@ const PARAM_SOURCES: CompiledTaint["paramSources"] = [
   // axum and actix-web extractors: the base name of the parameter's generic type (Query<T>, web::Json<T>)
   { languages: RUST, decorator: /^(Query|Path|Json|Form|Multipart|RawQuery)$/, rules: ALL },
   { languages: PHP, decorator: /^(MapQueryParameter|MapQueryString|MapRequestPayload)$/, rules: ALL },
+  // the command line arguments of main
+  { languages: C, decorator: /^main\.argv$/, rules: ALL },
   // FastAPI: every parameter of a route function, except dependencies (Depends) — matched on the route decorator
   { languages: PY, decorator: /^\w+\.(get|post|put|patch|delete|api_route)$/, rules: ALL },
 ];
@@ -211,6 +234,45 @@ const SINKS: SinkMatcher[] = [
   sink("open-redirect", PHP, { pattern: /^(redirect|redirect\.(to|away)|Redirect\.(to|away))$/, fixedOriginSafe: true }),
   sink("xss", PHP, { pattern: /^(echo|print|printf|vprintf)$/, args: null }),
   sink("deserialization", PHP, { pattern: /^unserialize$/ }),
+  // Swift: SQLite and Vapor's SQL, Foundation processes and files, URLSession, Vapor redirects
+  sink("sql-injection", SWIFT, { pattern: /(^|\.)(sqlite3_exec|sqlite3_prepare|sqlite3_prepare_v2|sqlite3_prepare_v3)$/, args: [1] }),
+  sink("sql-injection", SWIFT, { pattern: /(^|\.)(db|database|sql|conn|connection)\.(raw|execute|query|run|prepare)$/i }),
+  sink("sql-injection", SWIFT, { pattern: /^SQLQueryString$/ }),
+  sink("command-injection", SWIFT, { pattern: /^(system|popen)$/ }),
+  sink("command-injection", SWIFT, { pattern: /^(Process\.launchedProcess|NSTask\.launchedTask)$/, args: [], argv: { from: 0, spread: true } }),
+  sink("path-traversal", SWIFT, { pattern: /^FileManager\.default\.(contents|createFile|removeItem|copyItem|moveItem|contentsOfDirectory|createDirectory)$|(^|\.)fileio\.(streamFile|readFile|collectFile)$/i, args: null }),
+  sink("path-traversal", SWIFT, { pattern: /^(String|Data|FileHandle|NSData|NSString)$/, args: null, when: /\(\s*(contentsOfFile|forReadingAtPath|forWritingAtPath|forUpdatingAtPath)\s*:/ }),
+  sink("ssrf", SWIFT, { pattern: /^(URL|URLRequest)$/, fixedOriginSafe: true, unless: /fileURLWithPath/ }),
+  sink("ssrf", SWIFT, { pattern: /(^|\.)client\.(get|post|put|patch|delete|send)$/, fixedOriginSafe: true }),
+  sink("open-redirect", SWIFT, { pattern: /(^|\.)(req\.)?redirect$/, args: null, fixedOriginSafe: true }),
+  // Scala: JDBC as in Java, Anorm and Slick plain SQL, scala.sys.process, files, Play responses
+  sink("sql-injection", SCALA, { pattern: /(^|\.)(executeQuery|executeUpdate|executeLargeUpdate|execute|prepareStatement|prepareCall|addBatch|createQuery|createNativeQuery)$/ }),
+  sink("sql-injection", SCALA, { pattern: /^(SQL|sql\.Statement|sqlu|sql)$|(^|\.)jdbcTemplate\.(update|query|queryForObject|queryForList|queryForMap|batchUpdate)$/i }),
+  // cmd.! and cmd.!! run the command their receiver builds (a string, Seq(...) or Process(...))
+  sink("command-injection", SCALA, { pattern: /^!!?$/, args: null }),
+  sink("command-injection", SCALA, { pattern: /^Runtime\.getRuntime\.exec$/, args: [1], argv: { from: 0, spread: false } }),
+  sink("command-injection", SCALA, { pattern: /^ProcessBuilder$/, args: [], argv: { from: 0, spread: true } }),
+  sink("path-traversal", SCALA, { pattern: /^(File|FileInputStream|FileReader|FileOutputStream|Paths\.get|Path\.of|Source\.fromFile|scala\.io\.Source\.fromFile|os\.read|os\.write|os\.remove)$/, args: null }),
+  sink("path-traversal", SCALA, { pattern: /^(Ok|Results\.Ok)\.sendFile$/, args: null }),
+  sink("ssrf", SCALA, { pattern: /^(URL|Source\.fromURL|scala\.io\.Source\.fromURL|ws\.url|wsClient\.url|Uri)$/, fixedOriginSafe: true }),
+  sink("open-redirect", SCALA, { pattern: /^(Redirect|Results\.Redirect|redirect)$/, fixedOriginSafe: true }),
+  sink("xss", SCALA, { pattern: /^(Html|play\.twirl\.api\.Html)$/ }),
+  sink("xss", SCALA, { pattern: /^(Ok|Results\.Ok)$/, when: /\.as\(\s*(HTML|"text\/html)/ }),
+  // Dart: sqflite and sqlite3, dart:io processes and files, http, shelf
+  sink("sql-injection", DART, { pattern: /(^|\.)(rawQuery|rawInsert|rawUpdate|rawDelete|execute|select|prepare)$/ }),
+  sink("command-injection", DART, { pattern: /^Process\.(run|runSync|start)$/, args: [], argv: { from: 0, spread: true } }),
+  sink("path-traversal", DART, { pattern: /^(File|Directory|Link|File\.fromUri)$/, args: null }),
+  sink("ssrf", DART, { pattern: /^(http\.(get|post|put|patch|delete|head|read|readBytes)|Uri\.parse|HttpClient\.(getUrl|postUrl|openUrl)|(client|httpClient|dio)\.(get|post|put|patch|delete|getUrl|postUrl|openUrl))$/, fixedOriginSafe: true }),
+  sink("open-redirect", DART, { pattern: /^(Response\.(found|movedPermanently|seeOther)|(request\.)?response\.redirect)$/, fixedOriginSafe: true }),
+  // C and C++: libc processes and files, SQLite, MySQL and PostgreSQL clients, formatted output
+  sink("command-injection", C, { pattern: /^(std\.)?(system|popen|_popen|_wsystem|wordexp)$/ }),
+  sink("command-injection", C, { pattern: /^(execl|execlp|execle|execv|execvp|execvpe|posix_spawn|posix_spawnp)$/, args: [], argv: { from: 0, spread: true } }),
+  sink("sql-injection", C, { pattern: /^(sqlite3_exec|sqlite3_prepare|sqlite3_prepare_v2|sqlite3_prepare_v3|sqlite3_prepare16|mysql_query|mysql_real_query|PQexec|PQsendQuery)$/, args: [1] }),
+  // libpqxx transactions, MySQL Connector/C++ and SQLiteCpp statements
+  sink("sql-injection", CPP, { pattern: /\.(exec|exec0|exec1|exec_params|execute|executeQuery|executeUpdate)$/ }),
+  sink("path-traversal", C, { pattern: /^(std\.)?(fopen|freopen|open|openat|creat|unlink|remove|rename|opendir|mkdir|rmdir|truncate|chmod|chown|access|stat|lstat)$/ }),
+  sink("path-traversal", CPP, { pattern: /^((std\.)?(ifstream|ofstream|fstream)|(std\.)?filesystem\.(remove|remove_all|copy|copy_file|rename|create_directory|create_directories))$/, args: null }),
+  sink("ssrf", C, { pattern: /^curl_easy_setopt$/, args: [2], when: /CURLOPT_URL/ }),
 ];
 
 const SANITIZERS: SanitizerMatcher[] = [
@@ -258,6 +320,17 @@ const SANITIZERS: SanitizerMatcher[] = [
   clean(PHP, ["command-injection"], { pattern: /^(escapeshellarg|escapeshellcmd)$/ }),
   clean(PHP, ["path-traversal"], { pattern: /^basename$/ }),
   clean(PHP, ["sql-injection"], { pattern: /^(mysqli_real_escape_string|mysql_real_escape_string|pg_escape_string|pg_escape_literal|addslashes)$|\.(quote|real_escape_string|escape_string)$/ }),
+  clean(SWIFT, ALL, { pattern: /^(Int|Int8|Int16|Int32|Int64|UInt|UInt8|UInt16|UInt32|UInt64|Double|Float|Bool|UUID|Decimal)$/ }),
+  clean(SWIFT, ["path-traversal"], { member: /^lastPathComponent$/ }),
+  clean(SWIFT, ["xss", "open-redirect"], { member: /^addingPercentEncoding$/ }),
+  clean(SCALA, ALL, { member: /^(toInt|toIntOption|toLong|toLongOption|toShort|toDouble|toDoubleOption|toFloat|toBoolean|toBooleanOption)$/ }),
+  clean(SCALA, ["xss"], { pattern: /^(HtmlFormat\.escape|StringEscapeUtils\.escapeHtml4?)$/ }),
+  clean(DART, ALL, { pattern: /^(int|double|num|bool|BigInt|Uuid)\.(parse|tryParse)$/ }),
+  clean(DART, ["path-traversal"], { pattern: /^(p|path)\.basename$|^basename$/ }),
+  clean(DART, ["xss", "open-redirect"], { pattern: /^(htmlEscape\.convert|HtmlEscape\.convert|Uri\.encodeComponent|Uri\.encodeQueryComponent)$/ }),
+  clean(C, ALL, { pattern: /^(std\.)?(atoi|atol|atoll|atof|strtol|strtoll|strtoul|strtoull|strtod|strtof|stoi|stol|stoll|stoul|stoull|stod|stof)$/ }),
+  clean(C, ["sql-injection"], { pattern: /^(sqlite3_mprintf|sqlite3_snprintf|mysql_real_escape_string|PQescapeLiteral|PQescapeStringConn)$/ }),
+  clean(C, ["path-traversal"], { pattern: /^(basename|realpath|(std\.)?filesystem\.path\.filename)$/ }),
 ];
 
 /** Built-in sources, sinks and sanitizers plus the custom taint rules of .skim-rules.yaml (a custom id equal to a built-in one extends it). */

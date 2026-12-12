@@ -9,7 +9,9 @@ import { openDatabase } from "../src/store/db.ts";
 // nothing binds: the call is not followed. go: Server.Item -> Repo.Find -> db.Exec with concatenation.
 // java: @RequestParam -> UserService.rename -> StringBuilder -> jdbcTemplate.update. rs, cs, kt, rb, php: a request
 // input reaches the repository's find query through a project call; the count call passes it through a numeric
-// parse (parse, int.Parse, toInt, to_i, intval) and is not flagged.
+// parse (parse, int.Parse, toInt, to_i, intval) and is not flagged. swift, scala, dart, c, cpp follow the same shape
+// (Vapor, Play and Akka, shelf, main's argv, getenv) and each has a native input reaching a command or file sink
+// whose second, numerically parsed use is not flagged.
 const ROOT = join(import.meta.dir, "fixtures", "flow");
 const session = new Session(ROOT, openDatabase(":memory:"));
 await session.refresh();
@@ -26,7 +28,15 @@ const evidenceAt = (file: string) => findings.find((f) => f.location.file === fi
 describe("taint across calls in tree-sitter languages", () => {
   test("flags each flow at its sink and only those: numeric parses sanitize, an unresolved call is not followed", () => {
     expect(findings.map((f) => `${f.ruleId} ${f.location.file}:${f.location.startLine}`).sort()).toEqual([
+      "taint:command-injection c/io.c:11",
+      "taint:command-injection dart/bin/run.dart:5",
+      "taint:command-injection scala/src/main/scala/shop/Run.scala:8",
+      "taint:path-traversal cpp/src/io.cpp:8",
+      "taint:path-traversal swift/Sources/App/Files.swift:11",
+      "taint:sql-injection c/repo.c:10",
+      "taint:sql-injection cpp/src/repo.hpp:9",
       "taint:sql-injection cs/Shop/UserRepo.cs:10",
+      "taint:sql-injection dart/lib/user_repo.dart:10",
       "taint:sql-injection go/handler.go:14",
       "taint:sql-injection java/src/main/java/shop/UserService.java:17",
       "taint:sql-injection kt/src/main/kotlin/shop/UserRepo.kt:8",
@@ -36,6 +46,44 @@ describe("taint across calls in tree-sitter languages", () => {
       "taint:sql-injection py/repo.py:8",
       "taint:sql-injection rb/app/models/user_repo.rb:4",
       "taint:sql-injection rs/src/main.rs:8",
+      "taint:sql-injection scala/src/main/scala/shop/UserRepo.scala:8",
+      "taint:sql-injection scala/src/main/scala/shop/UserRepo.scala:8",
+      "taint:sql-injection swift/Sources/App/UserRepo.swift:12",
+    ]);
+  });
+
+  test("swift, scala, dart, c and c++: the input, the call path to the sink and the native sources", () => {
+    const at = (file: string) =>
+      findings
+        .filter((f) => f.location.file === file)
+        .map((f) => {
+          const e = f.evidence as unknown as Evidence;
+          return [e.source.text, e.source.at, e.path.map((p) => p.target)];
+        })
+        .sort();
+    expect(at("swift/Sources/App/UserRepo.swift")).toEqual([
+      ['req.query["name"]', "swift/Sources/App/UserController.swift:11", ["swift/Sources/App/UserController.swift:UserController.find", "swift/Sources/App/UserRepo.swift:UserRepo.find"]],
+    ]);
+    expect(at("scala/src/main/scala/shop/UserRepo.scala")).toEqual([
+      ['parameter("name")', "scala/src/main/scala/shop/UserController.scala:19", ["scala/src/main/scala/shop/UserController.scala:UserRoutes.users", "scala/src/main/scala/shop/UserRepo.scala:UserRepo.find"]],
+      [
+        'request.getQueryString("name").getOrElse("")',
+        "scala/src/main/scala/shop/UserController.scala:8",
+        ["scala/src/main/scala/shop/UserController.scala:UserController.find", "scala/src/main/scala/shop/UserRepo.scala:UserRepo.find"],
+      ],
+    ]);
+    expect(at("dart/lib/user_repo.dart")).toEqual([
+      ["request.url.queryParameters['name']", "dart/lib/user_controller.dart:11", ["dart/lib/user_controller.dart:UserController.find", "dart/lib/user_repo.dart:UserRepo.find"]],
+    ]);
+    // main's argv reaches repo_find, which repo.h declares and repo.c defines
+    expect(at("c/repo.c")).toEqual([["char **argv", "c/main.c:4", ["c/main.c:main", "c/repo.c:repo_find"]]]);
+    expect(at("cpp/src/repo.hpp")).toEqual([['std::getenv("USER_NAME")', "cpp/src/server.cpp:10", ["cpp/src/server.cpp:Server.handle", "cpp/src/repo.hpp:Repo.find"]]]);
+    expect([at("c/io.c"), at("cpp/src/io.cpp"), at("dart/bin/run.dart"), at("scala/src/main/scala/shop/Run.scala"), at("swift/Sources/App/Files.swift")].map((f) => f.map((e) => e[0]))).toEqual([
+      ["fgets(buf, sizeof(buf), stdin)"],
+      ["std::cin"],
+      ["stdin.readLineSync()"],
+      ['request.getQueryString("q").get'],
+      ['req.query["path"]'],
     ]);
   });
 
@@ -230,6 +278,84 @@ describe("statement slices and flow maps for tree-sitter languages", () => {
       ["return", 9, 2, [], [], []],
       ["action", 11, 1, ["id", "repo"], [], ["id.toInt", "repo.count"]],
       ["return", 12, 1, ["name", "repo"], [], ["repo.find"]],
+    ]);
+  });
+
+  test("swift, scala, dart, c and c++ intra slices: an early return guards the call into the repository", async () => {
+    const lines = async (at: string) =>
+      ((await slice(session, at, "intra", 0, false)).data as { slices: { lines: { startLine: number; reason: string }[] }[] }).slices[0]!.lines.map((l) => [l.startLine, l.reason]);
+    const guarded = [
+      [10, "param"],
+      [11, "data"],
+      [12, "guard"],
+      [13, "guard"],
+      [16, "sink"],
+    ];
+    expect(await lines("swift/Sources/App/UserController.swift:16")).toEqual(guarded);
+    expect(await lines("dart/lib/user_controller.dart:16")).toEqual(guarded);
+    expect(await lines("scala/src/main/scala/shop/UserController.scala:13")).toEqual([
+      [7, "param"],
+      [8, "data"],
+      [9, "guard"],
+      [10, "guard"],
+      [13, "sink"],
+    ]);
+    expect(await lines("c/main.c:10")).toEqual([
+      [4, "param"],
+      [5, "guard"],
+      [6, "guard"],
+      [8, "data"],
+      [10, "sink"],
+    ]);
+    expect(await lines("cpp/src/server.cpp:16")).toEqual([
+      [10, "data"],
+      [11, "guard"],
+      [12, "guard"],
+      [14, "data"],
+      [16, "sink"],
+    ]);
+  });
+
+  test("swift, scala, dart, c and c++ flow maps: the guard, the numeric parse and the repository calls", async () => {
+    const map = async (at: string) => (await context(session, at)).data.flow.map((n) => [n.kind, n.startLine, n.depth, n.reads, n.writes, n.calls]);
+    const caveats = await context(session, "swift/Sources/App/UserController.swift:UserController.find");
+    expect(caveats.caveats.some((c) => c.includes("statement slices and flow maps cover"))).toBe(false);
+    expect(await map("swift/Sources/App/UserController.swift:UserController.find")).toEqual([
+      ["entry", 10, 0, [], ["req"], []],
+      ["action", 11, 1, ["req.query"], ["name"], []],
+      ["decision", 12, 1, ["name.isEmpty"], [], []],
+      ["return", 13, 2, [], [], []],
+      ["action", 15, 1, ["repo", "req.query"], [], ["Int", "repo.count"]],
+      ["return", 16, 1, ["name", "repo"], [], ["repo.find"]],
+    ]);
+    expect(await map("scala/src/main/scala/shop/UserRepo.scala:UserRepo.find")).toEqual([
+      ["entry", 6, 0, [], ["name"], []],
+      ["action", 7, 1, ["name"], ["sql"], []],
+      ["action", 8, 1, ["conn", "sql"], [], ["conn.createStatement", "conn.createStatement().executeQuery"]],
+      ["return", 9, 1, ["sql"], [], []],
+    ]);
+    expect(await map("dart/lib/user_controller.dart:UserController.find")).toEqual([
+      ["entry", 10, 0, [], ["request"], []],
+      ["action", 11, 1, ["request"], ["name"], []],
+      ["decision", 12, 1, ["name"], [], []],
+      ["return", 13, 2, ["Response"], [], ["Response.notFound"]],
+      ["action", 15, 1, ["int", "repo", "request"], [], ["int.parse", "repo.count"]],
+      ["return", 16, 1, ["Response", "name", "repo"], [], ["Response.ok", "repo.find"]],
+    ]);
+    expect(await map("c/repo.c:repo_find")).toEqual([
+      ["entry", 7, 0, [], ["name"], []],
+      ["action", 8, 1, [], [], []],
+      ["action", 9, 1, ["name", "sql"], ["sql"], ["snprintf"]],
+      ["action", 10, 1, ["db", "sql"], [], ["sqlite3_exec"]],
+    ]);
+    expect(await map("cpp/src/server.cpp:Server.handle")).toEqual([
+      ["entry", 9, 0, [], [], []],
+      ["action", 10, 1, [], ["raw"], ["std::getenv"]],
+      ["decision", 11, 1, ["raw"], [], []],
+      ["return", 12, 2, [], [], []],
+      ["action", 14, 1, ["raw"], ["name"], []],
+      ["action", 15, 1, ["repo_"], [], ["repo_.count", "std::getenv", "std::stoi"]],
+      ["action", 16, 1, ["name", "repo_"], [], ["repo_.find"]],
     ]);
   });
 });

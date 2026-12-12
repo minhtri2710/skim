@@ -782,7 +782,12 @@ export class SyntaxProject {
           }
           const files = this.firstExisting([...this.relative(file, spec, [""]), `${this.prefix}${spec}`, `${this.prefix}include/${spec}`]);
           const found = files.length > 0 ? files : this.suffixMatch(spec);
-          out.push({ line, specifier: spec, files: found, ext: found.length === 0 ? spec : null, bindings: [], star: true });
+          // a header declares what the source file beside it defines: repo.h -> repo.c, repo.cpp
+          const sources = found.flatMap((h) => {
+            const stem = h.replace(/\.(h|hh|hpp|hxx)$/, "");
+            return stem === h ? [] : this.firstExisting([".c", ".cc", ".cpp", ".cxx"].map((e) => stem + e)).filter((s) => s !== file);
+          });
+          out.push({ line, specifier: spec, files: [...found, ...sources], ext: found.length === 0 ? spec : null, bindings: [], star: true });
           break;
         }
         case "bash": {
@@ -802,27 +807,27 @@ export class SyntaxProject {
           out.push(this.packagedImport(path, alias, n.namedChildren.some((c) => c?.type === "wildcard_import"), ".kt", line));
           break;
         }
-        case "scala":
-          for (const path of n.childrenForFieldName("path")) {
-            if (!path) continue;
-            const base = path.text.replace(/\s+/g, "");
-            const selectors = n.namedChildren.find((c) => c?.type === "import_selectors");
-            const wildcard = n.namedChildren.some((c) => c?.type === "wildcard");
-            if (!selectors) {
-              out.push(this.packagedImport(base, null, wildcard, ".scala", line));
-              continue;
-            }
-            for (const sel of selectors.namedChildren) {
-              if (!sel) continue;
-              if (sel.type === "renamed_identifier") {
-                const name = sel.childForFieldName("name")?.text;
-                const alias = sel.childForFieldName("alias")?.text ?? null;
-                if (name && alias !== "_") out.push(this.packagedImport(`${base}.${name}`, alias, false, ".scala", line));
-              } else if (sel.type === "wildcard" || sel.text === "_") out.push(this.packagedImport(base, null, true, ".scala", line));
-              else out.push(this.packagedImport(`${base}.${sel.text}`, null, false, ".scala", line));
-            }
+        case "scala": {
+          // import a.b.C, a.b._, a.b.{C => D, E}: the path is one identifier per segment
+          const base = n.childrenForFieldName("path").filter((c): c is Node => c !== null && c.isNamed).map((c) => c.text).join(".");
+          if (!base) break;
+          const selectors = n.namedChildren.find((c) => c?.type === "namespace_selectors");
+          const wildcard = n.namedChildren.some((c) => c?.type === "namespace_wildcard");
+          if (!selectors) {
+            out.push(this.packagedImport(base, null, wildcard, ".scala", line));
+            break;
+          }
+          for (const sel of selectors.namedChildren) {
+            if (!sel) continue;
+            if (sel.type === "arrow_renamed_identifier" || sel.type === "as_renamed_identifier") {
+              const name = sel.childForFieldName("name")?.text;
+              const alias = sel.childForFieldName("alias")?.text ?? null;
+              if (name && alias !== "_") out.push(this.packagedImport(`${base}.${name}`, alias, false, ".scala", line));
+            } else if (sel.type === "namespace_wildcard") out.push(this.packagedImport(base, null, true, ".scala", line));
+            else out.push(this.packagedImport(`${base}.${sel.text}`, null, false, ".scala", line));
           }
           break;
+        }
         case "swift": {
           // a Swift module is a SwiftPM target directory (Sources/<Module>); its declarations are all visible
           const module = n.namedChildren.find((c) => c?.type === "identifier")?.text.split(".")[0];
@@ -1758,6 +1763,8 @@ export class SyntaxProject {
           "nested function",
         ) ??
         one(this.pick(p, this.inPackage(p, "qualified", name), site.args), TYPED_CONFIDENCE, "same package") ??
+        // C and C++ functions share one namespace: a local #include declares what its header (or the source beside it) defines
+        (p.lang === "c" || p.lang === "cpp" ? one(this.topLevel(p, this.starFiles(p), name, site.args), TYPED_CONFIDENCE, "declared by an include") : null) ??
         one(this.topLevel(p, this.starFiles(p), name, site.args), NAME_CONFIDENCE, "name match in a wildcard import");
       return lexical ?? NONE;
     }

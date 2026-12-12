@@ -7,13 +7,25 @@ import { Bindings, definitionNode } from "./stmt-syntax.ts";
 import {
   bodyOf,
   callParts,
+  chainText,
+  cName,
+  cNames,
+  DART_STATEMENT,
   exitKind,
+  exprChain,
+  expressions,
   formatNames,
   isBlock,
+  isCall,
+  isDetachedBody,
+  isElement,
+  isGenerator,
   isId,
   named,
+  objectOf,
   parameterNodes,
   rootName,
+  swiftIfParts,
   syntaxChain,
   tailValue,
   VOCAB,
@@ -57,12 +69,14 @@ export const TREE_CACHE = 32;
 const SELF = /^(self|cls)$/;
 /** The receiver as an access root (variable keys hold @ or ^, so it never collides with one). */
 const THIS = "this";
-/** this and Kotlin's this_expression; PHP's $this and Ruby's @x are names (see access). */
-const THIS_NODES = /^(this|this_expression)$/;
+/** this, Kotlin's this_expression and Swift's self; PHP's $this, Ruby's @x and Scala's this are names (see access). */
+const THIS_NODES = /^(this|this_expression|self_expression)$/;
 /** Languages that pass the receiver as the first parameter (self, a Go or Rust receiver) instead of as this. */
 const EXPLICIT_RECEIVER: ReadonlySet<StatementLanguage> = new Set(["python", "go", "rust"]);
 /** Languages that read and write fields by bare name inside methods (implicit this). */
-const IMPLICIT_THIS: ReadonlySet<StatementLanguage> = new Set(["java", "csharp", "kotlin"]);
+const IMPLICIT_THIS: ReadonlySet<StatementLanguage> = new Set(["java", "csharp", "kotlin", "swift", "scala", "dart", "cpp"]);
+/** C++ stream extraction: std::cin >> a >> b. */
+const EXTRACT = /^(std\.)?cin$/;
 /** A constructor that hands its arguments to a base class or another constructor may store them anywhere in the object. */
 const DELEGATES = /\bsuper\b|\bthis\s*\(|:\s*base\s*\(|parent::__construct/;
 
@@ -115,7 +129,8 @@ interface Ctx {
 }
 
 /**
- * Taint for the tree-sitter statement languages (Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP): variables are keyed
+ * Taint for the tree-sitter statement languages (Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C,
+ * C++): variables are keyed
  * by the scope that binds them; values flow through assignments, string building (concatenation, interpolation,
  * format calls and macros, builders) and calls. A call along a
  * resolved edge (scope or lsp, confidence >= 0.75) runs the callee with the taint of its arguments and receiver and
@@ -190,6 +205,8 @@ export class SyntaxTaintAnalyzer {
         this.run(n, file, lang, [], new Map(), [], SCOPE_TAINT_CONFIDENCE, CLEAN);
         return;
       }
+      // a Dart method body runs with its signature
+      if (isDetachedBody(lang, n)) return;
       for (const c of named(n)) visit(c);
     };
     const root = this.tree(file, lang);
@@ -281,8 +298,8 @@ export class SyntaxTaintAnalyzer {
     return ctx.scopes.key(id) ?? `^${id.text}`;
   }
 
-  private source(rules: readonly string[], n: Node, file: string): Taint {
-    const trace = { source: { text: flat(n.text), at: `${file}:${n.startPosition.row + 1}` }, steps: [] };
+  private source(rules: readonly string[], n: Node, file: string, text = n.text): Taint {
+    const trace = { source: { text: flat(text), at: `${file}:${n.startPosition.row + 1}` }, steps: [] };
     return new Map(rules.map((r) => [r, trace]));
   }
 
@@ -292,9 +309,11 @@ export class SyntaxTaintAnalyzer {
    */
   private parameterSources(fn: Node, file: string, lang: StatementLanguage): Map<string, Taint> {
     const out = new Map<string, Taint>();
+    for (const [name, t] of this.blockSources(fn, file, lang)) out.set(name.text, t);
     if (lang !== "python") {
-      for (const p of parameterNodes(lang, fn)) {
-        const marks = parameterMarks(lang, p.node);
+      const params = parameterNodes(lang, fn);
+      for (const [i, p] of params.entries()) {
+        const marks = parameterMarks(lang, p.node, fn, i);
         const m = marks.length > 0 ? this.cfg.paramSources.find((s) => s.languages.has(lang) && marks.some((a) => s.decorator.test(a))) : undefined;
         if (m) out.set(p.name.text, this.source(m.rules, p.node, file));
       }
@@ -314,8 +333,17 @@ export class SyntaxTaintAnalyzer {
     return out;
   }
 
+  /** Parameters of a lambda that a framework directive fills from the request: Akka HTTP parameter("q") { q => ... }. */
+  private blockSources(fn: Node, file: string, lang: StatementLanguage): [Node, Taint][] {
+    const host = lang === "scala" && fn.type === "lambda_expression" ? directiveOf(fn) : null;
+    if (!host) return [];
+    const chain = isCall(lang, host) ? callParts(lang, host).chain : syntaxChain(host.text);
+    const m = this.cfg.sources.find((s) => s.block && applies(s, lang) && s.pattern !== undefined && s.pattern.test(chain));
+    return m ? parameterNodes(lang, fn).map((p) => [p.name, this.source(m.rules, host, file)]) : [];
+  }
+
   private matchSource(chain: string, lang: StatementLanguage) {
-    return this.cfg.sources.find((s) => applies(s, lang) && s.pattern !== undefined && s.module === undefined && s.member === undefined && s.pattern.test(chain));
+    return this.cfg.sources.find((s) => applies(s, lang) && !s.fills && !s.block && s.pattern !== undefined && s.module === undefined && s.member === undefined && s.pattern.test(chain));
   }
 
   /** The resolved edges of a call: its project target (a function, or a class it instantiates; followed when confident) and the package of an external target. */
@@ -375,12 +403,12 @@ export class SyntaxTaintAnalyzer {
     if (THIS_NODES.test(n.type)) return { root: THIS, path: [] };
     if (isId(lang, n)) {
       if (n.type === "instance_variable") return { root: THIS, path: [n.text.slice(1)] };
-      if (lang === "php" && n.text === "$this") return { root: THIS, path: [] };
+      if ((lang === "php" && n.text === "$this") || (lang === "scala" && n.text === "this")) return { root: THIS, path: [] };
       const key = ctx.scopes.key(n);
       if (key === null && IMPLICIT_THIS.has(lang)) return { root: THIS, path: [n.text] };
       return { root: key ?? `^${n.text}`, path: [] };
     }
-    if (!VOCAB[lang].members[n.type] || elementParts(n)) return null;
+    if (objectOf(lang, n) === undefined || isElement(lang, n) || elementParts(n)) return null;
     const m = memberOf(lang, n);
     const base = m?.of ? this.access(m.of, ctx) : null;
     return base && m ? { root: base.root, path: [...base.path, m.text] } : null;
@@ -408,13 +436,13 @@ export class SyntaxTaintAnalyzer {
 
   /** Adds taint to the object an element or member write goes into: obj for obj[i] = x, this.items for this.items[0] = x. */
   private taintContainer(n: Node | null, t: Taint, ctx: Ctx): void {
-    for (let cur = n; cur; cur = VOCAB[ctx.lang].members[cur.type]?.(cur) ?? null) {
+    for (let cur = n; cur; cur = objectOf(ctx.lang, cur) ?? null) {
       const a = this.access(cur, ctx);
       if (a) {
         this.write(a, val(t), true, ctx);
         return;
       }
-      if (!VOCAB[ctx.lang].members[cur.type]) {
+      if (objectOf(ctx.lang, cur) === undefined) {
         // a builder chain: sql.append(a).append(b)
         const root = rootName(ctx.lang, cur);
         const ra = root && root.id !== cur.id ? this.access(root, ctx) : null;
@@ -426,7 +454,6 @@ export class SyntaxTaintAnalyzer {
 
   /** An expression's value with its properties kept apart: names, receivers, property reads, struct literals, calls. */
   value(n: Node, ctx: Ctx): Val {
-    const v = VOCAB[ctx.lang];
     if (n.type === "parenthesized_expression" && named(n).length === 1) return this.value(named(n)[0]!, ctx);
     if (isId(ctx.lang, n) || THIS_NODES.test(n.type)) {
       // a name bound nowhere in the function and never written: a request global (params, $_GET)
@@ -437,16 +464,20 @@ export class SyntaxTaintAnalyzer {
       }
       return a ? this.readAccess(a, ctx) : CLEAN;
     }
-    if (v.calls.has(n.type)) return this.evalCall(n, ctx);
-    if (v.members[n.type]) {
+    if (isCall(ctx.lang, n)) return this.evalCall(n, ctx);
+    const obj = objectOf(ctx.lang, n);
+    if (obj !== undefined) {
       const element = this.element(n, ctx);
       if (element) return val(element);
-      const src = this.matchSource(syntaxChain(n.text), ctx.lang);
-      if (src) return val(this.source(src.rules, n, ctx.file));
+      const chain = exprChain(ctx.lang, chainText(ctx.lang, n));
+      // a conversion read as a property cleans a source chain too: Scala id.toInt, request.getQueryString("id").get.toInt
+      const member = memberOf(ctx.lang, n)?.text;
+      const sanitizer = member ? this.cfg.sanitizers.find((s) => s.member !== undefined && applies(s, ctx.lang) && matchesCall(s, { chain, member, module: "?" })) : undefined;
+      const src = sanitizer ? undefined : this.matchSource(chain, ctx.lang);
+      if (src) return val(this.source(src.rules, n, ctx.file, chainText(ctx.lang, n)));
       const a = this.access(n, ctx);
-      if (a) return this.readAccess(a, ctx);
-      const obj = v.members[n.type]!(n);
-      return obj ? val(this.eval(obj, ctx)) : CLEAN;
+      const out = a ? this.readAccess(a, ctx) : obj ? val(this.eval(obj, ctx)) : CLEAN;
+      return sanitizer ? val(without(whole(out), sanitizer.rules)) : out;
     }
     const literal = this.structLiteral(n, ctx);
     if (literal) return literal;
@@ -507,7 +538,7 @@ export class SyntaxTaintAnalyzer {
     // if, match and when as expressions: the values their branches yield, not their conditions
     const values = branchValues(ctx.lang, n);
     if (values) return union(...values.map((c) => this.eval(c, ctx)));
-    return union(...named(n).map((c) => this.eval(c, ctx)));
+    return union(...expressions(ctx.lang, named(n)).map((c) => this.eval(c, ctx)));
   }
 
   /** Rust format!("{name}") reads the variable name. */
@@ -529,8 +560,8 @@ export class SyntaxTaintAnalyzer {
     // a sanitizer on a source chain (params[:id].to_i) cleans it: the chain is no source then
     const callSource = sanitizer
       ? undefined
-      : (this.cfg.sources.find((s) => applies(s, lang) && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang));
-    if (callSource) return val(this.source(callSource.rules, call, ctx.file));
+      : (this.cfg.sources.find((s) => applies(s, lang) && !s.fills && !s.block && (s.module !== undefined || s.member !== undefined) && matchesCall(s, info)) ?? this.matchSource(info.chain, lang));
+    if (callSource) return val(this.source(callSource.rules, call, ctx.file, chainText(lang, call)));
     const parts = callParts(lang, call);
     if (!info.target) {
       const read = this.lookup(parts, ctx);
@@ -625,7 +656,7 @@ export class SyntaxTaintAnalyzer {
   /** The known element a constant index or key reads: a[1], m["k"]. */
   private elementItem(n: Node, ctx: Ctx): Item | undefined {
     const el = elementParts(n);
-    if (!el || !el.obj || !isId(ctx.lang, el.obj)) return undefined;
+    if (!el || !el.obj || !isId(ctx.lang, el.obj) || (ctx.lang === "dart" && el.obj.parent?.id !== n.parent?.id)) return undefined;
     const shape = ctx.shapes.get(this.key(el.obj, ctx));
     const key = this.constant(el.index, ctx);
     return shape && key !== undefined ? (pick(shape, key, ctx.lang) ?? { taint: EMPTY, values: null }) : undefined;
@@ -718,6 +749,14 @@ export class SyntaxTaintAnalyzer {
       }
       case "array_initializer":
         return seq(named(n));
+      case "list_literal":
+        // Dart ['-c', cmd]
+        return lang === "dart" && named(n).every((e) => !/spread|if_element|for_element/.test(e.type)) ? seq(named(n).filter((e) => !/type_arguments/.test(e.type))) : undefined;
+      case "array_literal":
+        return lang === "swift" ? seq(named(n)) : undefined;
+      case "initializer_list":
+        // char *args[] = {"sh", "-c", cmd, NULL}
+        return lang === "c" || lang === "cpp" ? seq(named(n).filter((e) => e.type !== "null")) : undefined;
       case "list":
       case "tuple":
         return named(n).some((c) => c.type === "list_splat") ? undefined : seq(named(n));
@@ -749,6 +788,7 @@ export class SyntaxTaintAnalyzer {
       }
       case "call_expression": {
         const p = callParts(lang, n);
+        if (lang === "scala") return /^(Seq|List|Array|Vector)$/.test(p.chain) ? seq(p.positional) : undefined;
         if (lang === "kotlin") return /^(listOf|mutableListOf|arrayListOf|arrayOf)$/.test(p.chain) && !p.positional.some((a) => SPREAD.test(a.type)) ? seq(p.positional) : undefined;
         if (lang !== "go") return undefined;
         // Go: append(s, a, b) extends the known elements of s
@@ -878,7 +918,7 @@ export class SyntaxTaintAnalyzer {
   private targets(n: Node | null, ctx: Ctx): Node[] {
     if (!n) return [];
     if (isId(ctx.lang, n)) return ctx.lang === "rust" && /^[A-Z]/.test(n.text) ? [] : [n];
-    if (VOCAB[ctx.lang].members[n.type]) {
+    if (objectOf(ctx.lang, n) !== undefined) {
       // a write into obj.x or obj[i] taints obj
       const root = rootName(ctx.lang, n);
       return root ? [root] : [];
@@ -905,7 +945,7 @@ export class SyntaxTaintAnalyzer {
       this.write(a, step, augmented, ctx);
       return;
     }
-    if (VOCAB[lang].members[left.type]) {
+    if (objectOf(lang, left) !== undefined) {
       this.taintContainer(left, whole(step), ctx);
       return;
     }
@@ -964,7 +1004,6 @@ export class SyntaxTaintAnalyzer {
 
   /** The access chain a variable now stands for: Runtime.getRuntime for r = Runtime.getRuntime(), response.getWriter for out = response.getWriter(). */
   private originOf(n: Node, ctx: Ctx): string | undefined {
-    const v = VOCAB[ctx.lang];
     if (n.type === "parenthesized_expression" && named(n).length === 1) return this.originOf(named(n)[0]!, ctx);
     if (n.type === "cast_expression") {
       const value = n.childForFieldName("value");
@@ -972,16 +1011,18 @@ export class SyntaxTaintAnalyzer {
     }
     if (isId(ctx.lang, n)) return ctx.origins.get(this.key(n, ctx));
     let chain: string | undefined;
-    if (v.calls.has(n.type)) {
+    if (isCall(ctx.lang, n)) {
       const p = callParts(ctx.lang, n);
       chain = this.aliased(p.chain, p.receiver, ctx);
-    } else if (v.members[n.type] && !elementParts(n)) chain = syntaxChain(n.text);
+    } else if (objectOf(ctx.lang, n) !== undefined && !isElement(ctx.lang, n) && !elementParts(n)) chain = exprChain(ctx.lang, chainText(ctx.lang, n));
     return chain !== undefined && /^[\w$]+(\.[\w$]+)*$/.test(chain) ? chain : undefined;
   }
 
   private assignment(n: Node, a: Assign, ctx: Ctx): void {
     const right = a.right;
-    if (right) this.walk(right, ctx);
+    // a Dart value is a run of siblings (a, .b, (x)): each may call something
+    if (ctx.lang === "dart") for (const c of named(n)) this.walk(c, ctx);
+    else if (right) this.walk(right, ctx);
     const augmented = a.augmented;
     const line = n.startPosition.row + 1;
     for (const left of a.left) {
@@ -1004,6 +1045,7 @@ export class SyntaxTaintAnalyzer {
       const body = bodyOf(ctx.lang, n);
       if (body) {
         const saved = snapshot(ctx);
+        for (const [name, t] of this.blockSources(n, ctx.file, ctx.lang)) ctx.env.set(this.key(name, ctx), val(t));
         this.walk(body, ctx);
         restore(ctx, join([saved, snapshot(ctx)]));
       }
@@ -1030,10 +1072,8 @@ export class SyntaxTaintAnalyzer {
     }
     const exit = exitKind(n);
     if (exit === "return" || n.type === "yield_statement") {
-      for (const c of named(n)) {
-        this.walk(c, ctx);
-        ctx.ret = joinVals(ctx.ret, this.value(c, ctx));
-      }
+      for (const c of named(n)) this.walk(c, ctx);
+      for (const c of expressions(ctx.lang, named(n))) ctx.ret = joinVals(ctx.ret, this.value(c, ctx));
       if (n.type !== "yield_statement") ctx.selfOut = joinVals(ctx.selfOut ?? undefined, this.selfNow(ctx));
       return n.type === "yield_statement";
     }
@@ -1054,14 +1094,32 @@ export class SyntaxTaintAnalyzer {
       return true;
     }
     for (const c of named(n)) if (!this.walk(c, ctx)) return false;
-    if (v.calls.has(n.type)) {
+    if (isCall(ctx.lang, n)) {
       const parts = callParts(ctx.lang, n);
       const t = this.evalCall(n, ctx);
+      const step = (target: Node) => `${flat(target.text, 60)} = ... (${ctx.file}:${n.startPosition.row + 1})`;
       // a builder or collection method taints its receiver
-      if (!this.mutate(parts, ctx) && parts.receiver && v.mutating.test(parts.member)) this.taintContainer(parts.receiver, through(whole(t), `${flat(parts.receiver.text, 60)} = ... (${ctx.file}:${n.startPosition.row + 1})`), ctx);
+      if (!this.mutate(parts, ctx) && parts.receiver && v.mutating.test(parts.member)) this.taintContainer(parts.receiver, through(whole(t), step(parts.receiver)), ctx);
+      // strcpy(dst, src), sprintf(buf, fmt, x): the first argument takes the others
+      const dst = v.outFirst?.test(parts.chain) ? parts.positional[0] : undefined;
+      if (dst) this.taintContainer(dst, through(union(...parts.positional.slice(1).map((a) => this.eval(a, ctx))), step(dst)), ctx);
+      // fgets(buf, n, stdin), recv(fd, buf, n, 0): the source fills its buffer arguments
+      const filled = this.filledBy(parts, ctx);
+      if (filled) for (const b of filled.args) this.taintContainer(b, through(this.source(filled.rules, n, ctx.file), step(b)), ctx);
       this.callSinks(n, ctx);
       // a project function may change a collection it is passed
       if (this.callInfo(n, ctx).target) for (const a of parts.positional) if (isId(ctx.lang, a)) ctx.shapes.delete(this.key(a, ctx));
+    }
+    // std::cin >> a >> b reads into a and b
+    if ((ctx.lang === "cpp" || ctx.lang === "c") && n.type === "binary_expression" && n.childForFieldName("operator")?.text === ">>" && n.parent?.type !== "binary_expression") {
+      const targets: Node[] = [];
+      let stream: Node | null = n;
+      while (stream?.type === "binary_expression" && stream.childForFieldName("operator")?.text === ">>") {
+        targets.unshift(stream.childForFieldName("right")!);
+        stream = stream.childForFieldName("left");
+      }
+      const src = stream && EXTRACT.test(syntaxChain(stream.text)) ? this.matchSource(syntaxChain(stream.text), ctx.lang) : undefined;
+      if (src) for (const t of targets) this.assign(t, val(this.source(src.rules, stream!, ctx.file)), false, n.startPosition.row + 1, ctx);
     }
     // Ruby: s << x appends to s
     if (ctx.lang === "ruby" && n.type === "binary" && n.childForFieldName("operator")?.text === "<<") {
@@ -1077,14 +1135,31 @@ export class SyntaxTaintAnalyzer {
   private exitsHere(n: Node, ctx: Ctx): boolean {
     const v = VOCAB[ctx.lang];
     const statement = n.parent !== null && isBlock(ctx.lang, n.parent);
-    const call = n.type === "expression_statement" ? named(n)[0] : statement ? n : undefined;
-    if (call && v.calls.has(call.type)) return v.exits.test(callParts(ctx.lang, call).chain);
+    const inner = named(n);
+    const call = n.type === "expression_statement" ? (ctx.lang === "dart" ? inner.at(-1) : inner[0]) : statement ? n : undefined;
+    if (call && isCall(ctx.lang, call)) return v.exits.test(callParts(ctx.lang, call).chain);
     return ctx.lang === "ruby" && statement && n.type === "identifier" && v.exits.test(n.text);
   }
 
   private walkAll(stmts: readonly Node[], ctx: Ctx): boolean {
     for (const s of stmts) if (!this.walk(s, ctx)) return false;
     return true;
+  }
+
+  /** if let x = y, guard let x = y, while let x = y: each bound name takes the value after it. */
+  private swiftBinds(n: Node, ctx: Ctx): void {
+    for (const b of kids(n, "bound_identifier")) {
+      const value = b.nextNamedSibling;
+      if (value) this.walk(value, ctx);
+      this.assign(b, value ? this.value(value, ctx) : CLEAN, false, b.startPosition.row + 1, ctx);
+    }
+  }
+
+  /** A source that fills buffer arguments instead of returning the input: fgets(buf, ...), recv(fd, buf, ...). */
+  private filledBy(parts: CallParts, ctx: Ctx): { rules: readonly string[]; args: Node[] } | undefined {
+    const m = this.cfg.sources.find((s) => s.fills !== undefined && applies(s, ctx.lang) && s.pattern !== undefined && s.pattern.test(parts.chain));
+    if (!m) return undefined;
+    return { rules: m.rules, args: m.fills!.map((i) => parts.positional[i]).filter((a): a is Node => a !== undefined) };
   }
 
   /** Runs body from a copy of state; the state after it, or null when control leaves through return or throw. */
@@ -1107,6 +1182,21 @@ export class SyntaxTaintAnalyzer {
     const line = n.startPosition.row + 1;
     switch (n.type) {
       case "if_statement": {
+        if (lang === "swift") {
+          const { conds, consequence, alternative } = swiftIfParts(n);
+          this.swiftBinds(n, ctx);
+          return this.choose([{ cond: conds.length === 1 && kids(n, "bound_identifier").length === 0 ? conds[0]! : null, body: consequence }], alternative, ctx);
+        }
+        if (lang === "dart") {
+          const consequence = f("consequence");
+          const cond = named(n).find((c) => consequence !== null && c.endIndex <= consequence.startIndex) ?? null;
+          return this.choose([{ cond, body: consequence }], f("alternative"), ctx);
+        }
+        if (lang === "c" || lang === "cpp") {
+          const clause = f("condition");
+          for (const c of named(clause).slice(0, -1)) this.walk(c, ctx);
+          return this.choose([{ cond: named(clause).at(-1) ?? clause, body: f("consequence") }], named(f("alternative"))[0] ?? null, ctx);
+        }
         if (lang === "go" && f("initializer")) this.walk(f("initializer")!, ctx);
         const clauses = [{ cond: f("condition"), body: lang === "php" ? f("body") : f("consequence") }];
         let els: Node | null = null;
@@ -1118,7 +1208,27 @@ export class SyntaxTaintAnalyzer {
         } else els = f("alternative");
         return this.choose(clauses, els, ctx);
       }
+      case "guard_statement": {
+        // guard let x = y else { leave }: the code after it runs where the conditions hold
+        this.swiftBinds(n, ctx);
+        for (const c of named(n).filter((x) => x.type !== "statements" && x.type !== "value_binding_pattern")) this.walk(c, ctx);
+        return this.choose([{ cond: null, body: named(n).find((c) => c.type === "statements") ?? null }], null, ctx);
+      }
       case "if_expression": {
+        if (lang === "scala") {
+          const clauses: { cond: Node | null; body: Node | null }[] = [];
+          let els: Node | null = null;
+          for (let cur: Node | null = n; cur; ) {
+            clauses.push({ cond: cur.childForFieldName("condition"), body: cur.childForFieldName("consequence") });
+            const alt: Node | null = cur.childForFieldName("alternative");
+            if (alt?.type === "if_expression") cur = alt;
+            else {
+              els = alt;
+              cur = null;
+            }
+          }
+          return this.choose(clauses, els, ctx);
+        }
         if (lang === "kotlin") {
           const bodies = named(n).filter((c) => c.type === "control_structure_body");
           const cond = named(n).find((c) => c.type !== "control_structure_body") ?? null;
@@ -1195,6 +1305,46 @@ export class SyntaxTaintAnalyzer {
             });
           return this.cases(cases, cond ? this.fold(cond, ctx) : null, true, ctx);
         }
+        if (lang === "swift") {
+          const value = f("expr");
+          if (value) this.walk(value, ctx);
+          const cases = named(n)
+            .filter((e) => e.type === "switch_entry")
+            .map((e): Case => {
+              const isDefault = named(e).some((c) => c.type === "default_keyword");
+              const labels = named(e).filter((c) => c.type === "switch_pattern");
+              return {
+                stmts: named(e).filter((c) => c.type === "statements"),
+                isDefault,
+                labels: labels.map((l) => (named(named(l)[0]).length === 1 ? this.fold(named(named(l)[0])[0]!, ctx) : null)),
+                falls: false,
+              };
+            });
+          return this.cases(cases, value ? this.fold(value, ctx) : null, true, ctx);
+        }
+        if (lang === "dart" || lang === "c" || lang === "cpp") {
+          const cond = f("condition");
+          if (cond) this.walk(cond, ctx);
+          const subject = cond?.type === "condition_clause" || cond?.type === "parenthesized_expression" ? (named(cond).at(-1) ?? null) : cond;
+          const groups = named(f("body")).filter((c) => /^(case_statement|switch_statement_case|switch_statement_default)$/.test(c.type));
+          const cases = groups.map((c): Case => {
+            if (lang === "dart") {
+              const all = named(c).filter((x) => x.type !== "case_builtin");
+              const stmts = all.filter((x) => DART_STATEMENT.test(x.type));
+              const labels = all.filter((x) => !DART_STATEMENT.test(x.type));
+              return {
+                stmts,
+                isDefault: c.type === "switch_statement_default",
+                labels: labels.map((l) => (l.type === "constant_pattern" ? this.fold(named(l)[0] ?? null, ctx) : null)),
+                falls: stmts.length === 0,
+              };
+            }
+            const value = c.childForFieldName("value");
+            const stmts = named(c).filter((x) => x.id !== value?.id);
+            return { stmts, isDefault: value === null, labels: value ? [this.fold(value, ctx)] : [], falls: !endsIn(lang, stmts, JUMPS) };
+          });
+          return this.cases(cases, subject ? this.fold(subject, ctx) : null, true, ctx);
+        }
         if (lang !== "java") return undefined;
         const cond = f("condition");
         if (cond) this.walk(cond, ctx);
@@ -1240,8 +1390,26 @@ export class SyntaxTaintAnalyzer {
         return this.cases(cases, null, true, ctx);
       }
       case "match_expression": {
-        // Rust: an arm's pattern binds parts of the matched value
         const value = f("value");
+        if (lang === "scala") {
+          if (value) this.walk(value, ctx);
+          const t = value ? this.value(value, ctx) : CLEAN;
+          const cases = named(f("body"))
+            .filter((c) => c.type === "case_clause")
+            .map((c): Case => {
+              const pattern = c.childForFieldName("pattern");
+              const lit = pattern && !/pattern$|^identifier$|^wildcard$/.test(pattern.type) ? this.fold(pattern, ctx) : null;
+              return {
+                stmts: kids(c, "body"),
+                isDefault: pattern?.type === "wildcard" || (pattern?.type === "identifier" && c.childForFieldName("guard") === null),
+                labels: [lit],
+                falls: false,
+                ...(pattern ? { bind: { pattern, taint: t } } : {}),
+              };
+            });
+          return this.cases(cases, value ? this.fold(value, ctx) : null, true, ctx);
+        }
+        // Rust: an arm's pattern binds parts of the matched value
         if (value) this.walk(value, ctx);
         const t = value ? this.value(value, ctx) : CLEAN;
         const cases = named(f("body"))
@@ -1297,6 +1465,18 @@ export class SyntaxTaintAnalyzer {
       }
       case "for_statement": {
         const body = f("body");
+        if (lang === "swift") {
+          const sbody = named(n).find((c) => c.type === "statements") ?? null;
+          const where = named(n).find((c) => c.type === "where_clause");
+          return this.loop(ctx, { cond: null, body: sbody, each: { targets: [f("item")], iterated: f("collection") }, line, ...(where ? { update: [] } : {}) });
+        }
+        if (lang === "dart") {
+          const parts = named(n).find((c) => c.type === "for_loop_parts") ?? null;
+          const name = parts?.childForFieldName("name") ?? null;
+          if (name) return this.loop(ctx, { cond: null, body, each: { targets: [name], iterated: kids(parts!, "value").at(-1) ?? null }, line });
+          return this.loop(ctx, { init: parts ? kids(parts, "init") : [], cond: parts?.childForFieldName("condition") ?? null, update: parts ? kids(parts, "update") : [], body });
+        }
+        if (lang === "c" || lang === "cpp") return this.loop(ctx, { init: kids(n, "initializer"), cond: f("condition"), update: kids(n, "update"), body });
         if (lang === "java" || lang === "csharp" || lang === "php") {
           const init = [...kids(n, "init"), ...kids(n, "initializer"), ...kids(n, "initialize")];
           const update = [...kids(n, "update"), ...kids(n, "increment")];
@@ -1329,14 +1509,34 @@ export class SyntaxTaintAnalyzer {
         const [iterated, ...targets] = named(n).filter((c) => c.id !== body?.id);
         return this.loop(ctx, { cond: null, body, each: { targets, iterated: iterated ?? null }, line });
       }
-      case "for_expression":
+      case "for_expression": {
+        if (lang === "scala") {
+          // for (x <- xs; y = f(x) if g(y)): each generator binds, each guard is read
+          for (const e of named(f("enumerators")).filter((x) => x.type === "enumerator")) {
+            const [target, value] = named(e);
+            if (isGenerator(e) && target && value) {
+              this.walk(value, ctx);
+              this.assign(target, val(this.eval(value, ctx)), false, line, ctx);
+            } else for (const c of named(e)) this.walk(c, ctx);
+          }
+          return this.loop(ctx, { cond: null, body: f("body") });
+        }
         return this.loop(ctx, { cond: null, body: f("body"), each: { targets: [f("pattern")], iterated: f("value") }, line });
+      }
+      case "for_range_loop":
+        return this.loop(ctx, { cond: null, body: f("body"), each: { targets: cNames(f("declarator")), iterated: f("right") }, line });
       case "for":
         return this.loop(ctx, { cond: null, body: f("body"), each: { targets: [f("pattern")], iterated: f("value") }, line });
       case "while_statement":
       case "while_expression":
       case "while":
       case "while_modifier": {
+        if (lang === "swift") {
+          const sbody = named(n).find((c) => c.type === "statements") ?? null;
+          const conds = named(n).filter((c) => c.id !== sbody?.id && c.type !== "value_binding_pattern" && c.type !== "simple_identifier");
+          this.swiftBinds(n, ctx);
+          return this.loop(ctx, { cond: conds.length === 1 && kids(n, "bound_identifier").length === 0 ? conds[0]! : null, body: sbody });
+        }
         if (lang === "kotlin") {
           const kbody = named(n).find((c) => c.type === "control_structure_body") ?? null;
           return this.loop(ctx, { cond: named(n).find((c) => c.id !== kbody?.id) ?? null, body: kbody });
@@ -1348,7 +1548,18 @@ export class SyntaxTaintAnalyzer {
         return this.loop(ctx, { cond: f("condition"), negated: true, body: f("body") });
       case "loop_expression":
         return this.loop(ctx, { cond: null, body: f("body") });
-      case "do_statement":
+      case "do_statement": {
+        if (lang === "swift") {
+          const handlers = named(n)
+            .filter((c) => c.type === "catch_block")
+            .map((c) => named(c).filter((x) => x.type === "statements"));
+          return this.attempt(ctx, { body: named(n).filter((c) => c.type === "statements"), handlers, orElse: null, fin: null });
+        }
+        return this.loop(ctx, { cond: f("condition"), doWhile: true, body: f("body") });
+      }
+      case "repeat_while_statement":
+        return this.loop(ctx, { cond: f("condition"), doWhile: true, body: named(n).find((c) => c.type === "statements") ?? null });
+      case "do_while_expression":
         return this.loop(ctx, { cond: f("condition"), doWhile: true, body: f("body") });
       case "do_while_statement": {
         const kbody = named(n).find((c) => c.type === "control_structure_body") ?? null;
@@ -1361,16 +1572,27 @@ export class SyntaxTaintAnalyzer {
         const handlers: Node[][] = [];
         let orElse: Node[] | null = null;
         let fin: Node[] | null = null;
+        const body = f("body");
         for (const c of named(n)) {
-          if (c.type === "catch_clause" || c.type === "except_clause" || c.type === "except_group_clause") {
+          // a Dart handler is the block after its on and catch clauses
+          if (lang === "dart") {
+            if (c.type === "block" && c.id !== body?.id) handlers.push([c]);
+          } else if (c.type === "catch_clause" || c.type === "except_clause" || c.type === "except_group_clause") {
             const block = c.childForFieldName("body") ?? named(c).find((x) => x.type === "block") ?? null;
             handlers.push(block ? [block] : []);
-          } else if (c.type === "else_clause") orElse = kids(c, "body");
+          }
+          if (c.type === "else_clause") orElse = kids(c, "body");
           else if (c.type === "finally_clause") fin = [c.childForFieldName("body") ?? named(c).find((x) => x.type === "block")].filter((x): x is Node => x !== null && x !== undefined);
         }
         return this.attempt(ctx, { body: kids(n, "body"), handlers, orElse, fin });
       }
       case "try_expression": {
+        if (lang === "scala") {
+          const catches = named(n).find((c) => c.type === "catch_clause");
+          const handlers = named(named(catches)[0]).filter((c) => c.type === "case_clause").map((c) => kids(c, "body"));
+          const fin = named(n).find((c) => c.type === "finally_clause");
+          return this.attempt(ctx, { body: kids(n, "body"), handlers, orElse: null, fin: fin ? named(fin) : null });
+        }
         if (lang !== "kotlin") return undefined;
         const handlers: Node[][] = [];
         let fin: Node[] | null = null;
@@ -1542,7 +1764,14 @@ export class SyntaxTaintAnalyzer {
       if (shape?.k === "seq") return [...shape.items];
       if (!argv.spread) return null;
     }
-    return rest.flatMap((a): Item[] => {
+    return rest.flatMap((a, i): Item[] => {
+      // Dart Process.run('sh', ['-c', cmd]): a list after the program continues the vector
+      if (i > 0 && a.type !== "variadic_argument") {
+        const known = this.items(a, ctx);
+        const shape = known ? undefined : this.shapeOf(a, ctx);
+        const els = known ?? (shape?.k === "seq" ? shape.items : undefined);
+        if (els) return [...els];
+      }
       if (a.type !== "variadic_argument") return [this.item(a, ctx)];
       const inner = named(a)[0];
       const known = inner ? this.items(inner, ctx) : undefined;
@@ -1644,6 +1873,19 @@ function isNumericCast(n: Node): boolean {
 
 /** The object and the index of an element read: a[i], d[k], $a[0], arr[0] (null for slices). */
 function elementParts(n: Node): { obj: Node | null; index: Node | null } | undefined {
+  // Swift a[i] (a call with brackets), Dart a[i] (an index selector after a)
+  if (n.type === "call_expression" && n.children.length === 2) {
+    const args = named(named(n)[1]).find((c) => c.type === "value_arguments");
+    if (args?.children[0]?.type === "[") {
+      const vs = named(args);
+      return vs.length === 1 ? { obj: named(n)[0] ?? null, index: vs[0]!.childForFieldName("value") ?? named(vs[0]!).at(-1) ?? null } : undefined;
+    }
+  }
+  if (n.type === "selector" || n.type === "unconditional_assignable_selector") {
+    const sel = n.type === "selector" ? named(n)[0] : n;
+    const index = named(sel).find((c) => c.type === "index_selector");
+    if (index) return { obj: n.previousNamedSibling, index: named(index)[0] ?? null };
+  }
   switch (n.type) {
     case "array_access":
       return { obj: n.childForFieldName("array"), index: n.childForFieldName("index") };
@@ -1720,11 +1962,21 @@ function branchValues(lang: StatementLanguage, n: Node): Node[] | undefined {
  * Names of the annotations, attributes and extractor types on a parameter that a framework fills from the request:
  * RequestParam (Java, Kotlin), FromQuery (C#), Query (Rust Query<T>, web::Query<T>), MapQueryString (PHP).
  */
-function parameterMarks(lang: StatementLanguage, p: Node): string[] {
+function parameterMarks(lang: StatementLanguage, p: Node, fn: Node, index: number): string[] {
   const last = (t: string) => t.replace(/<[\s\S]*$/, "").replace(/\(.*$/s, "").split(/::|\.|\\/).pop()!.trim();
   switch (lang) {
     case "java":
       return named(named(p).find((c) => c.type === "modifiers")).map((a) => last(a.childForFieldName("name")?.text ?? ""));
+    case "scala":
+      return named(p)
+        .filter((c) => c.type === "annotation")
+        .map((a) => last(a.childForFieldName("name")?.text ?? ""));
+    case "c":
+    case "cpp": {
+      // the command line: main's argv
+      const name = cName(fn.childForFieldName("declarator"));
+      return name?.text === "main" && index === 1 ? ["main.argv"] : [];
+    }
     case "kotlin": {
       // the annotations precede the parameter as a parameter_modifiers sibling
       const prev = p.previousNamedSibling;
@@ -1852,6 +2104,13 @@ function constructorOf(lang: StatementLanguage, cls: Node, arity: number): Node 
   }
   if (ctors.length <= 1) return ctors[0] ?? null;
   return ctors.find((c) => parameterNodes(lang, c).length === arity) ?? null;
+}
+
+/** The Akka HTTP directive call a lambda is the block argument of: parameter("q") { q => ... }. */
+function directiveOf(lambda: Node): Node | null {
+  const block = lambda.parent;
+  const call = block?.type === "block" ? block.parent : null;
+  return call?.type === "call_expression" && call.childForFieldName("arguments")?.id === block!.id ? call.childForFieldName("function") : null;
 }
 
 /** Leading static text of a string argument (quotes and f/r prefixes removed), "" when it starts dynamically. */

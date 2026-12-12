@@ -162,6 +162,11 @@ export function typeRef(n: Node | null | undefined): TypeRef | null {
     case "qualified_name":
     case "scope_resolution":
       return splitQualified(n.text.replace(/<[^>]*>/g, ""), /::|\\|\./);
+    // C struct A, C++ class A as a type
+    case "struct_specifier":
+    case "class_specifier":
+    case "union_specifier":
+      return field(n, "body") ? null : typeRef(field(n, "name"));
     case "qualified_identifier": {
       const inner = typeRef(field(n, "name"));
       return inner ? { name: inner.name, qualifier: field(n, "scope")?.text ?? null } : null;
@@ -629,9 +634,9 @@ function classInfo(lang: SyntaxLanguage, node: Node): ClassInfo {
       break;
     case "scala": {
       iface = node.type === "trait_definition";
-      const t = field(field(node, "extend"), "type");
-      if (t?.type === "compound_type") for (const b of [...fields(t, "base"), ...fields(t, "extra")]) add(b);
-      else add(t);
+      // extends A with B: one type field per base
+      const ext = field(node, "extend");
+      if (ext) for (const t of fields(ext, "type")) add(t);
       break;
     }
     case "dart":
