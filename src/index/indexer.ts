@@ -22,7 +22,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 9;
+const EXTRACTOR_VERSION = 10;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 /**
  * A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much
@@ -116,6 +116,7 @@ function globalSalt(project: Project, all: readonly string[], ws: Workspace, man
       GRAMMAR_VERSION,
       ws.config.effects,
       ws.config.entryPoints,
+      ws.config.exoticRequireStrings,
       lspSalt(ws.config.lsp),
       inputs.map((f) => [f, sha256(readFileSync(project.absPath(f), "utf8"))]),
     ]),
@@ -144,7 +145,7 @@ async function planProject(ws: Workspace, wp: WorkspaceProject, stored: Stored):
   const catalog = compileCatalog(ws.config);
   const syntax = new SyntaxProject(wp.prefix, all, project.absPath, await loadGrammars(syntaxLangs), catalog);
   const manifests = new ManifestIndex(ws);
-  const resolver = new ModuleResolver(project, manifests);
+  const resolver = new ModuleResolver(project, manifests, ws.config.exoticRequireStrings);
   const salt = globalSalt(project, all, ws, manifests);
   // resolved imports depend on the file's text, the files that exist, which of them are project files, and the inputs of the salt
   const depsKey = sha256(JSON.stringify([salt, all, files]));

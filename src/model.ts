@@ -145,11 +145,29 @@ export function routeKey(r: Pick<RouteFact, "service" | "method" | "path">): str
 
 /**
  * How an import edge depends on its target, in dependency-cruiser's vocabulary: local (a project file), npm,
- * npm-dev, npm-optional, npm-peer (the package.json field declaring the package), npm-no-pkg (a package the nearest
- * package.json does not declare), core (node:, bun: and Node builtins), type-only (erased at compile time),
- * dynamic-import (import()), unknown (unresolved, or an external module skim cannot classify).
+ * npm-dev, npm-optional, npm-peer, npm-bundled (the package.json fields declaring the package), npm-no-pkg (a package
+ * the nearest package.json does not declare), npm-unknown (a package with no package.json above the importer), core
+ * (node:, bun: and Node builtins), aliased (a project file reached through a bare specifier: tsconfig paths or a
+ * #subpath import), type-only (erased at compile time), dynamic-import (import()), exotic-require (loaded through a
+ * configured exoticRequireStrings function), unknown (unresolved, or an external module of a language skim cannot
+ * classify).
  */
-export const DEPENDENCY_TYPES = ["local", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "core", "type-only", "dynamic-import", "unknown"] as const;
+export const DEPENDENCY_TYPES = [
+  "local",
+  "npm",
+  "npm-dev",
+  "npm-optional",
+  "npm-peer",
+  "npm-bundled",
+  "npm-no-pkg",
+  "npm-unknown",
+  "core",
+  "aliased",
+  "type-only",
+  "dynamic-import",
+  "exotic-require",
+  "unknown",
+] as const;
 export type DependencyType = (typeof DEPENDENCY_TYPES)[number];
 
 export interface EdgeFact {

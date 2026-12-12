@@ -15,7 +15,8 @@ const FIXTURE = join(import.meta.dir, "fixtures", "app");
 function extract(root: string) {
   const project = projectAt(root);
   const symbols = new SymbolTable(project);
-  const modules = new ModuleResolver(project, new ManifestIndex(loadWorkspace(root)));
+  const ws = loadWorkspace(root);
+  const modules = new ModuleResolver(project, new ManifestIndex(ws), ws.config.exoticRequireStrings);
   const calls = new CallExtractor(project, symbols);
   const out = project.files.map((file) => ({
     file,

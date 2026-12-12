@@ -11,6 +11,8 @@ interface Manifest {
   devDependencies: Set<string>;
   optionalDependencies: Set<string>;
   peerDependencies: Set<string>;
+  /** bundleDependencies (or bundledDependencies): the names listed, or every dependency for true. */
+  bundledDependencies: Set<string>;
 }
 
 export interface Installed {
@@ -21,6 +23,12 @@ export interface Installed {
 function keysOf(json: Record<string, unknown>, field: string): Set<string> {
   const v = json[field];
   return new Set(v !== null && typeof v === "object" ? Object.keys(v) : []);
+}
+
+function bundledOf(json: Record<string, unknown>): Set<string> {
+  const v = json["bundleDependencies"] ?? json["bundledDependencies"];
+  if (v === true) return keysOf(json, "dependencies");
+  return new Set(Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : []);
 }
 
 function readJson(path: string): Record<string, unknown> | null {
@@ -74,6 +82,7 @@ export class ManifestIndex {
             devDependencies: keysOf(json, "devDependencies"),
             optionalDependencies: keysOf(json, "optionalDependencies"),
             peerDependencies: keysOf(json, "peerDependencies"),
+            bundledDependencies: bundledOf(json),
           },
         );
       }
@@ -99,18 +108,19 @@ export class ManifestIndex {
 
   /**
    * Dependency types of an external package imported from a file: core for the platform; otherwise each field of
-   * the nearest package.json that declares it, npm-no-pkg when that manifest declares it nowhere, and unknown
-   * without any package.json above the file.
+   * the nearest package.json that declares it (npm-bundled when it also bundles it), npm-no-pkg when that manifest
+   * declares it nowhere, and npm-unknown without any package.json above the file.
    */
   packageTypes(file: string, pkg: string): DependencyType[] {
     if (isCorePackage(pkg)) return ["core"];
     const m = this.manifestOf(file);
-    if (!m) return ["unknown"];
+    if (!m) return ["npm-unknown"];
     const out: DependencyType[] = [];
     if (m.dependencies.has(pkg)) out.push("npm");
     if (m.devDependencies.has(pkg)) out.push("npm-dev");
     if (m.optionalDependencies.has(pkg)) out.push("npm-optional");
     if (m.peerDependencies.has(pkg)) out.push("npm-peer");
+    if (m.bundledDependencies.has(pkg)) out.push("npm-bundled");
     return out.length > 0 ? out : ["npm-no-pkg"];
   }
 }

@@ -121,8 +121,11 @@ interface ModuleFacts {
   readonly imports: readonly string[];
 }
 
-/** How a specifier is used apart from its target: erased at compile time, loaded by import(), or neither (null). */
-type ImportMode = "type-only" | "dynamic-import" | null;
+/**
+ * How a specifier is used apart from its target: erased at compile time, loaded by import(), loaded by a configured
+ * require-like function, or none of these (null).
+ */
+type ImportMode = "type-only" | "dynamic-import" | "exotic-require" | null;
 
 interface Specifier {
   node: ts.StringLiteralLike;
@@ -154,7 +157,7 @@ function aliasUses(sf: ts.SourceFile, checker: ts.TypeChecker): Map<ts.Symbol, b
   return out;
 }
 
-function specifierNodes(sf: ts.SourceFile, checker: ts.TypeChecker): Specifier[] {
+function specifierNodes(sf: ts.SourceFile, checker: ts.TypeChecker, exoticRequires: ReadonlySet<string>): Specifier[] {
   const out: Specifier[] = [];
   let uses: Map<ts.Symbol, boolean> | undefined;
   // type-only: every bound name is used, and only in type positions (an unused name may be a value kept for its side effects)
@@ -183,7 +186,8 @@ function specifierNodes(sf: ts.SourceFile, checker: ts.TypeChecker): Specifier[]
       const arg = node.arguments[0]!;
       const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      if ((isImport || isRequire) && ts.isStringLiteralLike(arg)) out.push({ node: arg, mode: isImport ? "dynamic-import" : null });
+      const isExotic = !isImport && !isRequire && exoticRequires.size > 0 && exoticRequires.has(node.expression.getText(sf));
+      if ((isImport || isRequire || isExotic) && ts.isStringLiteralLike(arg)) out.push({ node: arg, mode: isImport ? "dynamic-import" : isExotic ? "exotic-require" : null });
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
       out.push({ node: node.argument.literal, mode: "type-only" });
     }
@@ -192,6 +196,8 @@ function specifierNodes(sf: ts.SourceFile, checker: ts.TypeChecker): Specifier[]
   visit(sf);
   return out;
 }
+
+const isRelative = (specifier: string) => specifier.startsWith(".") || specifier.startsWith("/");
 
 /** Sorts dependency types into DEPENDENCY_TYPES order. */
 function orderTypes(types: Iterable<DependencyType>): DependencyType[] {
@@ -209,10 +215,16 @@ type ResolvedImport =
 export class ModuleResolver {
   private readonly caches = new Map<ts.CompilerOptions, ts.ModuleResolutionCache>();
 
+  private readonly exoticRequires: ReadonlySet<string>;
+
+  /** exoticRequires: callee texts (want, window.require) whose string argument is imported, as exotic-require. */
   constructor(
     private readonly project: Project,
     private readonly manifests: ManifestIndex,
-  ) {}
+    exoticRequires: readonly string[],
+  ) {
+    this.exoticRequires = new Set(exoticRequires);
+  }
 
   private cache(options: ts.CompilerOptions): ts.ModuleResolutionCache {
     let cache = this.caches.get(options);
@@ -231,7 +243,7 @@ export class ModuleResolver {
     const resolved = ts.resolveModuleName(specifier, containing, options, ts.sys, this.cache(options), undefined, mode).resolvedModule;
     const rel = resolved ? project.relPath(resolved.resolvedFileName) : null;
     if (resolved && !resolved.isExternalLibraryImport && rel !== null && project.isProjectFile(rel)) return { kind: "project", file: rel };
-    if (specifier.startsWith(".") || specifier.startsWith("/")) return resolved ? { kind: "other" } : { kind: "unresolved" };
+    if (isRelative(specifier)) return resolved ? { kind: "other" } : { kind: "unresolved" };
     return {
       kind: "external",
       pkg: packageOfSpecifier(specifier),
@@ -257,7 +269,7 @@ export class ModuleResolver {
     const edges = new Map<string, { edge: EdgeFact; base: DependencyType[]; modes: ImportMode[] }>();
     const externals = new Set<string>();
     const imports = new Set<string>();
-    for (const { node: spec, mode } of specifierNodes(sf, this.project.checker(file))) {
+    for (const { node: spec, mode } of specifierNodes(sf, this.project.checker(file), this.exoticRequires)) {
       const r = this.resolve(file, spec.text, ts.getModeForUsageLocation(sf, spec, options));
       let toId: string;
       let detail: string;
@@ -268,7 +280,8 @@ export class ModuleResolver {
         toId = moduleId(r.file);
         detail = spec.text;
         imports.add(r.file);
-        base = ["local"];
+        // a bare specifier reaching a project file went through tsconfig paths or package.json imports (#subpath)
+        base = isRelative(spec.text) ? ["local"] : ["local", "aliased"];
       } else if (r.kind === "unresolved") {
         toId = `unresolved:${spec.text}`;
         detail = `unresolved ${spec.text}`;

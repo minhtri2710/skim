@@ -1,3 +1,4 @@
+import { isTypeScriptFamily } from "../lang/registry.ts";
 import { findingId, MODULE_NAME, type DependencyType, type FindingFact } from "../model.ts";
 import { stronglyConnectedComponents } from "../index/merkle.ts";
 import type { Store } from "../store/db.ts";
@@ -15,7 +16,12 @@ interface TargetCondition {
   package?: string | undefined;
   dependencyTypes?: readonly DependencyType[] | undefined;
   dependencyTypesNot?: readonly DependencyType[] | undefined;
+  couldNotResolve?: boolean | undefined;
+  moreThanOneDependencyType?: boolean | undefined;
 }
+
+/** The package.json dependency fields, for moreThanOneDependencyType (npm-bundled always comes with npm). */
+const DECLARING: readonly DependencyType[] = ["npm", "npm-dev", "npm-optional", "npm-peer"];
 
 /** Groups of from.path's match ([whole, $1, $2, ...]); null when the file does not satisfy the from condition. */
 function fromMatcher(c: FromCondition): (file: string) => readonly string[] | null {
@@ -68,7 +74,9 @@ function targetMatcher(c: TargetCondition): (e: ImportEdge, groups: readonly str
     if (pkg && (e.toPackage === undefined || !pkg.test(e.toPackage))) return false;
     const types = dependencyTypesOf(e);
     if (c.dependencyTypes && !c.dependencyTypes.some((t) => types.includes(t))) return false;
-    return !c.dependencyTypesNot?.some((t) => types.includes(t));
+    if (c.dependencyTypesNot?.some((t) => types.includes(t))) return false;
+    if (c.couldNotResolve !== undefined && c.couldNotResolve !== (e.toUnresolved !== undefined)) return false;
+    return c.moreThanOneDependencyType === undefined || c.moreThanOneDependencyType === types.filter((t) => DECLARING.includes(t)).length > 1;
   };
 }
 
@@ -192,17 +200,50 @@ export function reachableFindings(store: Store, config: RulesConfig): FindingFac
   return out;
 }
 
-/** Imports a forbidden rule matches; with to.circular only those that close an import cycle (honoring via and viaNot). */
+/** TS/JS and Python files (the languages whose files form an import graph) that import nothing and nothing imports. */
+function orphans(store: Store, edges: readonly ImportEdge[]): string[] {
+  const linked = new Set<string>();
+  for (const e of edges) {
+    linked.add(e.from);
+    if (e.toFile !== undefined) linked.add(e.toFile);
+  }
+  return store
+    .listFiles()
+    .filter((f) => (isTypeScriptFamily(f.language) || f.language === "python") && !linked.has(f.path))
+    .map((f) => f.path)
+    .sort();
+}
+
+/**
+ * Imports a forbidden rule matches; with to.circular only those that close an import cycle (honoring via and viaNot).
+ * A rule with from.orphan matches files instead: orphans satisfying from.path and from.pathNot.
+ */
 export function forbiddenFindings(store: Store, config: RulesConfig): FindingFact[] {
   if (config.forbidden.length === 0) return [];
   const edges = importEdges(store);
   const next = fileGraph(edges);
   const out: FindingFact[] = [];
+  let orphanFiles: string[] | undefined;
   for (const rule of config.forbidden) {
     const from = fromMatcher(rule.from);
+    const ruleId = `forbidden:${rule.name}`;
+    if (rule.to === undefined) {
+      orphanFiles ??= orphans(store, edges);
+      for (const file of orphanFiles.filter((f) => from(f) !== null)) {
+        const loc = { file, startLine: 1, endLine: 1 };
+        out.push({
+          id: findingId(ruleId, loc, [`${file}#${MODULE_NAME}`]),
+          ruleId,
+          severity: rule.severity,
+          message: `${file} is an orphan (no imports and no importers), which rule "${rule.name}" forbids${commentOf(rule.comment)}`,
+          location: loc,
+          evidence: { rule: rule.name, orphan: file },
+        });
+      }
+      continue;
+    }
     const to = targetMatcher(rule.to);
     const cond = { via: regexOf(rule.to.via), viaNot: regexOf(rule.to.viaNot) };
-    const ruleId = `forbidden:${rule.name}`;
     const why = `rule "${rule.name}" forbids${commentOf(rule.comment)}`;
     for (const e of edges) {
       const groups = from(e.from);

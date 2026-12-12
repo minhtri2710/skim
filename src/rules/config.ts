@@ -39,6 +39,12 @@ const fromCondition = z
   .strict()
   .refine((f) => f.path !== undefined || f.pathNot !== undefined, "set from.path and/or from.pathNot");
 
+/** A forbidden rule's from: the conditions above, or orphan: true (a TS/JS or Python file with no imports and no importers) with optional path and pathNot. */
+const forbiddenFrom = z
+  .object({ path: regex.optional(), pathNot: regex.optional(), orphan: z.literal(true).optional() })
+  .strict()
+  .refine((f) => f.path !== undefined || f.pathNot !== undefined || f.orphan !== undefined, "set from.path, from.pathNot and/or from.orphan");
+
 const dependencyType = z.enum(DEPENDENCY_TYPES, {
   error: (issue) => `unknown dependency type ${JSON.stringify(issue.input)}; use one of ${DEPENDENCY_TYPES.join(", ")}`,
 });
@@ -47,7 +53,9 @@ const dependencyTypes = z.array(dependencyType).min(1);
 /**
  * Conditions on an import target. path and pathNot test project files ($1..$9 stand for from.path's groups); an
  * external package passes pathNot and never matches path. package matches the whole package name. dependencyTypes:
- * the import has one of these types; dependencyTypesNot: it has none of them.
+ * the import has one of these types; dependencyTypesNot: it has none of them. couldNotResolve: the import resolves
+ * (false) or does not (true) to a project file or a package. moreThanOneDependencyType: the package is declared in
+ * more (true) or at most one (false) of dependencies, devDependencies, optionalDependencies and peerDependencies.
  */
 const targetShape = {
   path: regex.optional(),
@@ -55,8 +63,10 @@ const targetShape = {
   package: regex.optional(),
   dependencyTypes: dependencyTypes.optional(),
   dependencyTypesNot: dependencyTypes.optional(),
+  couldNotResolve: z.boolean().optional(),
+  moreThanOneDependencyType: z.boolean().optional(),
 };
-type TargetShape = { path?: string | undefined; pathNot?: string | undefined; package?: string | undefined; dependencyTypes?: unknown; dependencyTypesNot?: unknown };
+type TargetShape = { [K in keyof typeof targetShape]?: unknown } & { path?: string | undefined; package?: string | undefined };
 const checkTarget = (t: TargetShape, ctx: z.RefinementCtx) => {
   if (t.path !== undefined && t.package !== undefined) ctx.addIssue({ code: "custom", message: "set at most one of to.path or to.package" });
   if (Object.values(t).every((v) => v === undefined)) ctx.addIssue({ code: "custom", message: "set at least one condition on to" });
@@ -80,10 +90,15 @@ const forbidden = z
     name: ruleName,
     severity: severity.default("error"),
     comment: z.string().optional(),
-    from: fromCondition,
-    to: forbiddenTarget,
+    from: forbiddenFrom,
+    /** Required unless from.orphan, which takes no to: an orphan has no imports to match. */
+    to: forbiddenTarget.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((r, ctx) => {
+    if (r.from.orphan && r.to !== undefined) ctx.addIssue({ code: "custom", path: ["to"], message: "an orphan has no imports; drop to" });
+    if (!r.from.orphan && r.to === undefined) ctx.addIssue({ code: "custom", path: ["to"], message: "set to, or from.orphan: true" });
+  });
 
 /** When any allowed rule exists, every import must match one of them. */
 const allowed = z.object({ from: fromCondition, to: z.object(targetShape).strict().superRefine(checkTarget) }).strict();
@@ -276,6 +291,8 @@ const RulesConfigSchema = z
     layerSeverity: severity.default("error"),
     /** Logical paths of test code: dev-in-prod ignores them, they are entry files for the unused rules. */
     testFiles: regex.default("(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$"),
+    /** Callee texts (want, window.require) whose string argument is imported like require's, with dependency type exotic-require. */
+    exoticRequireStrings: z.array(z.string().min(1)).default([]),
     /** Extra entry files for the unused rules, on top of package.json entries, entry points, tests and the default names. */
     entries: z.array(regex).default([]),
     /** TS/JS exports no other file references (types and re-exports count as uses); Go exports no other package uses; public Python functions and classes no other file uses. */

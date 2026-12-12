@@ -209,6 +209,85 @@ reachable:
   });
 });
 
+/** A project with tsconfig paths, #subpath imports, a bundled and a doubly declared package, an exotic require and an orphan. */
+describe("dependency-cruiser parity: aliased, npm-bundled, exotic-require, couldNotResolve, moreThanOneDependencyType, orphan", async () => {
+  const rules = `exoticRequireStrings: [want]
+forbidden:
+  - { name: no-alias, from: { path: "^src/" }, to: { dependencyTypes: [aliased] } }
+  - { name: resolvable, from: { path: "^src/" }, to: { couldNotResolve: true } }
+  - { name: one-field, from: { path: "^src/" }, to: { moreThanOneDependencyType: true } }
+  - { name: no-orphans, from: { orphan: true, pathNot: "[.]d[.]ts$" } }
+`;
+  const root = mkdtempSync(join(tmpdir(), "skim-deprules-parity-"));
+  tmps.push(root);
+  write(root, ".skim-rules.yaml", `undeclared: null\ndevInProd: null\ntypesMissing: null\nunusedExport: null\nunusedFile: null\nunusedDependency: null\nnoCircular: null\n${rules}`);
+  write(
+    root,
+    "package.json",
+    JSON.stringify({
+      name: "parity",
+      dependencies: { lodash: "4", "bundled-lib": "1" },
+      devDependencies: { lodash: "4" },
+      bundleDependencies: ["bundled-lib"],
+      imports: { "#internal/*": "./src/internal/*.ts" },
+    }),
+  );
+  write(root, "tsconfig.json", JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler", allowJs: true, noEmit: true, paths: { "@app/*": ["./src/*"] } }, include: ["src"] }));
+  write(root, "src/a.ts", 'import { x } from "@app/lib/x";\nimport { y } from "#internal/y";\nimport { map } from "lodash";\nimport b from "bundled-lib";\nimport { z } from "./nope";\nimport { w } from "./lib/w";\nexport const all = [x, y, map, b, z, w];\n');
+  write(root, "src/c.ts", 'declare function want(s: string): unknown;\nexport const c = want("./lib/w");\n');
+  write(root, "src/lib/x.ts", "export const x = 1;\n");
+  write(root, "src/lib/w.ts", "export const w = 1;\n");
+  write(root, "src/internal/y.ts", "export const y = 1;\n");
+  write(root, "src/lonely.ts", "export const alone = 1;\n");
+
+  test("extraction adds aliased, npm-bundled and exotic-require to the edge types", async () => {
+    const store = openDatabase(":memory:");
+    await indexAt(root, store);
+    const types = (file: string) =>
+      store
+        .listEdges("imports")
+        .filter((e) => e.provenance.file === file)
+        .map((e) => `${e.toId} ${(e.dependencyTypes ?? []).join(",")}`);
+    expect(types("src/a.ts")).toEqual([
+      "ext:bundled-lib#<module> npm,npm-bundled",
+      "ext:lodash#<module> npm,npm-dev",
+      "src/internal/y.ts#<module> local,aliased",
+      "src/lib/w.ts#<module> local",
+      "src/lib/x.ts#<module> local,aliased",
+      "unresolved:./nope unknown",
+    ]);
+    expect(types("src/c.ts")).toEqual(["src/lib/w.ts#<module> local,exotic-require"]);
+  });
+
+  test("dependencyTypes: [aliased] flags tsconfig paths and #subpath imports, not relative ones", async () => {
+    expect(await findings(root, "forbidden:no-alias")).toEqual([
+      'forbidden:no-alias src/a.ts:1 src/a.ts imports src/lib/x.ts (local, aliased), which rule "no-alias" forbids',
+      'forbidden:no-alias src/a.ts:2 src/a.ts imports src/internal/y.ts (local, aliased), which rule "no-alias" forbids',
+    ]);
+  });
+
+  test("couldNotResolve: true flags only the import that resolves to nothing", async () => {
+    expect(await findings(root, "forbidden:resolvable")).toEqual(['forbidden:resolvable src/a.ts:5 src/a.ts imports ./nope (unknown), which rule "resolvable" forbids']);
+  });
+
+  test("moreThanOneDependencyType: true flags a package in two dependency fields; npm-bundled does not count", async () => {
+    expect(await findings(root, "forbidden:one-field")).toEqual(['forbidden:one-field src/a.ts:3 src/a.ts imports lodash (npm, npm-dev), which rule "one-field" forbids']);
+  });
+
+  test("from.orphan flags files with neither imports nor importers", async () => {
+    expect(await findings(root, "forbidden:no-orphans")).toEqual([
+      'forbidden:no-orphans src/lonely.ts:1 src/lonely.ts is an orphan (no imports and no importers), which rule "no-orphans" forbids',
+    ]);
+  });
+
+  test("an orphan rule takes no to, and any other rule needs one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "skim-deprules-orphan-"));
+    tmps.push(dir);
+    write(dir, ".skim-rules.yaml", "forbidden:\n  - { name: a, from: { orphan: true }, to: { path: x } }\n  - { name: b, from: { path: x } }\n");
+    expect(() => loadRulesConfig(dir)).toThrow(/forbidden\.0\.to: an orphan has no imports; drop to\n {2}forbidden\.1\.to: set to, or from\.orphan: true/);
+  });
+});
+
 describe("graph export", async () => {
   const session = new Session(FIXTURE, openDatabase(":memory:"));
   await session.refresh();
