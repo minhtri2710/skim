@@ -42,7 +42,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
 | Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
-| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, middleware, config and rc files, Storybook and migrations | knip's other framework plugins (skim reads no tool config to find entries) | |
+| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, middleware, config and rc files, Storybook and migrations; entries and plugin packages read statically from tool configs (Jest, Vitest, Vite, webpack, Rollup, Playwright, Babel, PostCSS, ESLint, Prettier, tsconfig, Nx) with shorthands like `plugin:react/...` or `@nx` expanded | knip's other framework plugins; configs that compute paths at runtime (skim never runs a config) | |
 | ast-grep | structural `patterns` (as for semgrep) | | rewrites |
 | aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
 
@@ -61,7 +61,7 @@ skim install        # register the MCP server with your coding agents (see below
 
 | Language | Depth | What you get |
 | --- | --- | --- |
-| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint per object property, unused files and exports |
+| TypeScript, JavaScript | types (TypeScript compiler, per tsconfig) | exact calls and references, statement slices, flow maps, cross-function taint per object property, through callbacks (`map`, `forEach`, `filter`, `find`, `reduce`, `then`, `catch`, ...) and per branch (`if`, `switch`, loops with `break`/`continue`), unused files and exports |
 | Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more and per object field; Python also unused files, Go and Python unused exports |
 | C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls and per object field |
 | Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++ | syntax (tree-sitter) with scopes | symbols, imports, calls resolved as above (C/C++: a local `#include` brings in what its header and the source file beside it define), references, statement slices, flow maps, taint across calls and per object field |
@@ -441,7 +441,9 @@ jobs:
   computed key taints every property of the object. Bash, Elixir and Lua get no references, statement
   slices, flow maps or taint. C has no preprocessor: macros are not expanded, and a call reaches a
   function of another file only through a local `#include` of its header.
-- The unused rules see static imports and references only. Files loaded by computed paths, framework
+- The unused rules see static imports and references only. Tool configs are parsed, never run: setup files,
+  bundler entries and plugin names they hold as literals, `path.resolve(__dirname, ...)`, `require.resolve`,
+  `new URL(..., import.meta.url)` or const bindings count; anything computed does not. Files loaded by computed paths, framework
   conventions skim does not know (file-based routes, plugin directories) or tools that read files by
   glob show up as unused until `entries` names them. unused:export covers TS/JS, Go and Python. A Go
   export counts as used when another package of the module mentions its name; only modules with a main
