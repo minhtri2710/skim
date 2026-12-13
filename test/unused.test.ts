@@ -305,3 +305,52 @@ describe("unused exports in Go and Python, and framework entry files", () => {
     expect((await unused(root)).filter((f) => f.startsWith("unused:file"))).toEqual(["unused:file web/app/components/orphan.tsx:1"]);
   });
 });
+
+describe("tool configs read statically", () => {
+  test("setup, preset and entry files configs name are entries; packages configs import or name are used, comments are not", async () => {
+    const pkg = json({
+      name: "mono",
+      private: true,
+      devDependencies: {
+        "@nx/esbuild": "20",
+        "@nx/eslint-plugin": "20",
+        "@vitejs/plugin-react": "4",
+        autoprefixer: "10",
+        "babel-loader": "9",
+        "is-odd": "3",
+        "jest-environment-jsdom": "29",
+        "left-pad": "1",
+        "postcss-nested": "6",
+        tailwindcss: "4",
+        "ts-jest": "29",
+        vite: "6",
+      },
+    });
+    const root = workspace({
+      // the root configs are outside the tsconfig program, so no import edge names their packages
+      "tsconfig.json": json({ compilerOptions: { strict: true, module: "ESNext", moduleResolution: "Bundler", target: "ESNext", noEmit: true, allowJs: true }, include: ["src", "apps"] }),
+      "package.json": pkg,
+      "vite.config.ts": [
+        'import { defineConfig } from "vite";',
+        'import react from "@vitejs/plugin-react";',
+        'import { resolve } from "node:path";',
+        '// built with "left-pad" once',
+        "export default defineConfig({ plugins: [react()], build: { rollupOptions: { input: { admin: resolve(__dirname, \"src/admin-entry.ts\") } } } });",
+      ].join("\n"),
+      "postcss.config.cjs": '/* require("is-odd") */\nconst nested = require("postcss-nested");\nmodule.exports = { plugins: { tailwindcss: {}, autoprefixer: {} } };\n',
+      "rollup.config.mjs": 'export default { input: "src/bundle-main.ts" };\n',
+      ".eslintrc.json": json({ plugins: ["@nx"] }),
+      "apps/api/project.json": json({ name: "api", targets: { build: { executor: "@nx/esbuild:esbuild" } } }),
+      "apps/web/jest.config.ts": 'export default { preset: "./jest.preset.js", globalSetup: "<rootDir>/support/global-setup.ts", testEnvironment: "jsdom", transform: { "^.+\\\\.tsx?$": "ts-jest" } };\n',
+      "apps/web/jest.preset.js": "module.exports = {};\n",
+      "apps/web/support/global-setup.ts": "export default async function setup(): Promise<void> {}\n",
+      "apps/web/support/orphan.ts": "export const orphan = 1;\n",
+      "apps/web/webpack.config.js": 'module.exports = { entry: "./src/boot.ts", module: { rules: [{ test: /\\.ts$/, loader: "babel" }] } };\n',
+      "apps/web/src/boot.ts": "export const boot = 1;\n",
+      "src/admin-entry.ts": "export const admin = 1;\n",
+      "src/bundle-main.ts": "export const bundle = 1;\n",
+    });
+    const line = (name: string) => pkg.split("\n").findIndex((l) => l.includes(`"${name}"`)) + 1;
+    expect(await unused(root)).toEqual([`unused:dependency package.json:${line("is-odd")} is-odd`, `unused:dependency package.json:${line("left-pad")} left-pad`, "unused:file apps/web/support/orphan.ts:1"]);
+  });
+});
