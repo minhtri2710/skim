@@ -301,6 +301,12 @@ const EDGE_ORDER = "ORDER BY from_id, to_id, kind, prov_start_line";
 const REF_ORDER = "ORDER BY prov_file, start_line, start_col, to_id";
 const EFFECT_ORDER = "ORDER BY symbol_id, start_line, start_col, kind, target, operation";
 const ENTRY_ORDER = "ORDER BY symbol_id, kind, detail";
+/** Kinds an edge query filters on at most (the call graph's five); fewer repeat the first. */
+const EDGE_KIND_SLOTS = 5;
+const EDGES_FROM = `SELECT * FROM edges WHERE from_id = ? ${EDGE_ORDER}`;
+const EDGES_TO = `SELECT * FROM edges WHERE to_id = ? ${EDGE_ORDER}`;
+const EDGES_FROM_KINDS = `SELECT * FROM edges WHERE from_id = ? AND kind IN (?, ?, ?, ?, ?) ${EDGE_ORDER}`;
+const EDGES_TO_KINDS = `SELECT * FROM edges WHERE to_id = ? AND kind IN (?, ?, ?, ?, ?) ${EDGE_ORDER}`;
 const ROUTE_ORDER = "ORDER BY service, method, path, prov_file, prov_start_line";
 
 /** Deterministic ORDER BY for full-table dumps, by primary key. */
@@ -318,6 +324,12 @@ const DUMP_ORDER: Record<TableName, string> = {
   findings: "ORDER BY id",
   verdicts: "ORDER BY finding_id",
 };
+
+/** The kinds as EDGE_KIND_SLOTS parameters, the first repeated in the slots left over. */
+function kindSlots(kinds: readonly EdgeKind[]): EdgeKind[] {
+  if (kinds.length === 0 || kinds.length > EDGE_KIND_SLOTS) throw new Error(`an edge query takes 1 to ${EDGE_KIND_SLOTS} kinds, got ${kinds.length}`);
+  return Array.from({ length: EDGE_KIND_SLOTS }, (_, i) => kinds[i] ?? kinds[0]!);
+}
 
 export class SchemaMismatchError extends Error {}
 
@@ -342,6 +354,11 @@ export class Store {
   /** Runs fn in one transaction (a savepoint when nested); rolls back on throw. */
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
+  }
+
+  /** Checks foreign keys when the current transaction commits instead of at each statement: rows may then arrive in any order. */
+  deferForeignKeys(): void {
+    this.db.run("PRAGMA defer_foreign_keys = ON");
   }
 
   /** Row counts of every table. */
@@ -706,22 +723,17 @@ export class Store {
 
   /** Edges from a symbol, of the given kinds (every kind when omitted). */
   edgesFrom(fromId: string, kinds?: readonly EdgeKind[]): EdgeFact[] {
-    return this.db
-      .query<EdgeRow, { id: string; kinds: string | null }>(
-        `SELECT * FROM edges WHERE from_id = $id AND ($kinds IS NULL OR kind IN (SELECT value FROM json_each($kinds))) ${EDGE_ORDER}`,
-      )
-      .all({ id: fromId, kinds: kinds === undefined ? null : JSON.stringify(kinds) })
-      .map(toEdge);
+    return kinds === undefined ? this.edgesAt(EDGES_FROM, [fromId]) : this.edgesAt(EDGES_FROM_KINDS, [fromId, ...kindSlots(kinds)]);
   }
 
   /** Edges to a target, of the given kinds (every kind when omitted). */
   edgesTo(toId: string, kinds?: readonly EdgeKind[]): EdgeFact[] {
-    return this.db
-      .query<EdgeRow, { id: string; kinds: string | null }>(
-        `SELECT * FROM edges WHERE to_id = $id AND ($kinds IS NULL OR kind IN (SELECT value FROM json_each($kinds))) ${EDGE_ORDER}`,
-      )
-      .all({ id: toId, kinds: kinds === undefined ? null : JSON.stringify(kinds) })
-      .map(toEdge);
+    return kinds === undefined ? this.edgesAt(EDGES_TO, [toId]) : this.edgesAt(EDGES_TO_KINDS, [toId, ...kindSlots(kinds)]);
+  }
+
+  /** A fixed edge query: db.query prepares each statement text once and reuses it; the (id, kind) indexes answer it. */
+  private edgesAt(sql: string, params: string[]): EdgeFact[] {
+    return this.db.query<EdgeRow, string[]>(sql).all(...params).map(toEdge);
   }
 
   listEdges(kind?: EdgeKind): EdgeFact[] {

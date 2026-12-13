@@ -23,7 +23,7 @@ import { merkleHashes } from "./merkle.ts";
 import { edgeKey, lspSalt, resolveWithLsp, type LspSite } from "../lsp/backend.ts";
 
 /** Bump when extraction output changes for unchanged input, so every file is re-extracted once. */
-const EXTRACTOR_VERSION = 13;
+const EXTRACTOR_VERSION = 14;
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml"];
 /**
  * A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much
@@ -243,11 +243,11 @@ function sameProjects(ws: Workspace, store: Store): boolean {
   return JSON.stringify(store.listProjects()) === JSON.stringify(ws.projects.map((p) => ({ name: p.name, path: p.path })));
 }
 
-function extract(p: ProjectPlan): Map<string, FileFacts> {
+/** Extracts the changed files of a project, handing each file's facts to emit as soon as they are built. */
+function extract(p: ProjectPlan, emit: (file: string, facts: FileFacts) => void): void {
   const symbols = new SymbolTable(p.project);
   const calls = new CallExtractor(p.project, symbols);
   const refs = new RefExtractor(p.project, symbols);
-  const out = new Map<string, FileFacts>();
   // TS/JS files one tsconfig program at a time, each program released after its last file (facts go by file, so
   // the order does not change them); a declaration in a released program's file loads that program again
   const program = (file: string) => (isTypeScriptFamily(p.languages.get(file)!) ? p.project.programIndex(file) : -1);
@@ -255,16 +255,16 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
   for (const [i, file] of order.entries()) {
     const lang = p.languages.get(file)!;
     if (isSyntaxLanguage(lang)) {
-      out.set(file, p.syntax!.facts(file));
+      emit(file, p.syntax!.facts(file));
       continue;
     }
     if (!isTypeScriptFamily(lang)) {
-      out.set(file, { symbols: [], edges: [], refs: [], effects: [], entryPoints: [] });
+      emit(file, { symbols: [], edges: [], refs: [], effects: [], entryPoints: [] });
       continue;
     }
     const fileCalls = calls.forFile(file);
     const entry = extractEntryPoints(p.project, file, fileCalls, calls, symbols, p.catalog);
-    out.set(file, {
+    emit(file, {
       symbols: symbols.forFile(file).symbols,
       edges: [...p.resolver.forFile(file).edges, ...fileCalls.edges, ...entry.edges],
       refs: refs.forFile(file),
@@ -274,57 +274,61 @@ function extract(p: ProjectPlan): Map<string, FileFacts> {
     const next = order[i + 1];
     if (next === undefined || program(next) !== program(file)) p.project.releaseProgram(file);
   }
-  return out;
+}
+
+function writeFacts(store: Store, pp: ProjectPlan, file: string, ff: FileFacts): void {
+  store.upsertFile({
+    path: file,
+    project: pp.workspaceProject.name,
+    language: pp.languages.get(file)!,
+    contentHash: pp.contentHashes.get(file)!,
+    merkleHash: pp.merkle.get(file)!,
+  });
+  for (const s of ff.symbols) store.upsertSymbol(s);
+  for (const e of ff.edges) store.upsertEdge(e);
+  for (const r of ff.refs) store.upsertRef(r);
+  for (const e of ff.effects) store.upsertEffect(e);
+  for (const e of ff.entryPoints) store.upsertEntryPoint(e);
 }
 
 /**
  * Incremental, idempotent index of every project of the workspace. Files whose Merkle hash changed are
- * re-extracted; the whole update runs in one transaction, so a failure keeps the previous index.
+ * re-extracted; the whole update runs in one transaction, so a failure keeps the previous index. Each file's facts
+ * are written as soon as they are extracted, so they are not all held in memory with the compiler programs; only
+ * the language-server pass (lsp.enabled), which rewrites edges across files, extracts every file first.
  */
 export async function indexWorkspace(ws: Workspace, store: Store): Promise<IndexReport> {
   const p = await plan(ws, store);
-  const facts = p.projects.map((pp) => ({ pp, facts: extract(pp) }));
   const caveats: string[] = [];
   let lspRequests = 0;
-  for (const { pp, facts: f } of facts) {
-    const r = await withLsp(ws, store, pp, f);
-    caveats.push(...r.caveats);
-    lspRequests += r.requests;
+  let extracted: { pp: ProjectPlan; facts: Map<string, FileFacts> }[] | null = null;
+  if (ws.config.lsp.enabled) {
+    extracted = [];
+    for (const pp of p.projects) {
+      const facts = new Map<string, FileFacts>();
+      extract(pp, (file, ff) => facts.set(file, ff));
+      const r = await withLsp(ws, store, pp, facts);
+      caveats.push(...r.caveats);
+      lspRequests += r.requests;
+      extracted.push({ pp, facts });
+    }
   }
   let links: Links | undefined;
   store.transaction(() => {
+    // edges and entry points may reference symbols of changed files written later
+    store.deferForeignKeys();
     for (const wp of ws.projects) store.upsertProject({ name: wp.name, path: wp.path });
     for (const file of [...p.removed, ...p.changed]) store.deleteFactsForFile(file);
     const live = new Set(ws.projects.map((wp) => wp.name));
     for (const old of store.listProjects()) if (!live.has(old.name)) store.deleteProject(old.name);
-    // Symbols of every file first: edges and entry points may reference symbols of other changed files.
-    for (const { pp, facts: f } of facts) {
-      for (const file of pp.changed) {
-        store.upsertFile({
-          path: file,
-          project: pp.workspaceProject.name,
-          language: pp.languages.get(file)!,
-          contentHash: pp.contentHashes.get(file)!,
-          merkleHash: pp.merkle.get(file)!,
-        });
-        for (const s of f.get(file)!.symbols) store.upsertSymbol(s);
-      }
-    }
+    if (extracted) for (const { pp, facts } of extracted) for (const file of pp.changed) writeFacts(store, pp, file, facts.get(file)!);
+    else for (const pp of p.projects) extract(pp, (file, ff) => writeFacts(store, pp, file, ff));
     // the stat cache of every indexed file: rewritten when a file was re-extracted (its row was deleted) or its stat moved
     const changed = new Set(p.changed);
     for (const pp of p.projects) {
       for (const [file, s] of pp.stats) {
         const prev = p.stored.get(file);
         if (changed.has(file) || prev === undefined || !sameStat(prev, s)) store.upsertFileStat(s);
-      }
-    }
-    for (const { pp, facts: f } of facts) {
-      for (const file of pp.changed) {
-        const ff = f.get(file)!;
-        for (const e of ff.edges) store.upsertEdge(e);
-        for (const r of ff.refs) store.upsertRef(r);
-        for (const e of ff.effects) store.upsertEffect(e);
-        for (const e of ff.entryPoints) store.upsertEntryPoint(e);
       }
     }
     // links span services, so any change can add or remove one: rebuilt from the stored facts every time
@@ -350,10 +354,10 @@ export async function indexWorkspace(ws: Workspace, store: Store): Promise<Index
   };
 }
 
-/** Replaces uncertain scope call edges of the re-extracted files by language-server answers (opt-in). */
+/** Replaces uncertain scope call edges of the re-extracted files by language-server answers (called when lsp.enabled). */
 async function withLsp(ws: Workspace, store: Store, pp: ProjectPlan, facts: Map<string, FileFacts>): Promise<{ caveats: string[]; requests: number }> {
   const sites = pp.changed.flatMap((f) => facts.get(f)!.lspSites ?? []);
-  if (!ws.config.lsp.enabled || sites.length === 0) return { caveats: [], requests: 0 };
+  if (sites.length === 0) return { caveats: [], requests: 0 };
   const result = await resolveWithLsp(ws.config.lsp, ws.root, {
     root: pp.workspaceProject.root,
     absPath: pp.project.absPath,

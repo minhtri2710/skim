@@ -1,6 +1,6 @@
 import type { SymbolFact } from "../model.ts";
 import type { Store } from "../store/db.ts";
-import type { CallGraph, Direction } from "./graph.ts";
+import type { CallGraph, Direction, Reached } from "./graph.ts";
 import { displayTarget } from "./target.ts";
 
 export interface QueryHit {
@@ -13,8 +13,12 @@ export interface QueryHit {
 }
 
 export function neighborhood(graph: CallGraph, start: string, direction: Direction, depth: number): QueryHit[] {
-  return graph
-    .traverse(start, direction, depth)
+  return queryHits(graph, start, graph.traverse(start, direction, depth));
+}
+
+/** The symbols a traversal from start reached, nearest first. */
+export function queryHits(graph: CallGraph, start: string, reached: readonly Reached[]): QueryHit[] {
+  return reached
     .filter((r) => r.id !== start)
     .map((r) => ({
       target: displayTarget(r.id),

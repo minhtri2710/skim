@@ -18,7 +18,7 @@ import { loadTriage, saveTriage, TRIAGE_FILE, TRIAGE_STATUSES, type TriageEntry,
 import { matchesRule, SEVERITY_ORDER } from "./rules/rule.ts";
 import { CallGraph } from "./slice/graph.ts";
 import type { IntraSlice } from "./slice/stmt.ts";
-import { neighborhood, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
+import { neighborhood, queryHits, searchSymbols, type QueryHit, type SymbolHit } from "./slice/query.ts";
 import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
 import { loadStatementGrammars, NO_STATEMENTS_CAVEAT, SourceView } from "./slice/source.ts";
 import type { Grammars } from "./lang/treesitter.ts";
@@ -247,7 +247,7 @@ export function neighbors(session: Session, targetText: string, direction: "call
   const { symbol } = resolveTarget(session.store, session.workspace, targetText);
   const target = displayTarget(symbol.id);
   const reached = session.graph.traverse(symbol.id, direction, depth);
-  const hits = neighborhood(session.graph, symbol.id, direction, depth);
+  const hits = queryHits(session.graph, symbol.id, reached);
   const evidence = [AST, ...reached.flatMap((r) => (r.via ? [ev(r.via.edge.provenance)] : []))];
   const first = hits[0];
   return {
@@ -278,9 +278,11 @@ interface PathData {
 export function callPath(session: Session, fromText: string, toText: string, depth: number): Packet<PathData> {
   const from = resolveTarget(session.store, session.workspace, fromText).symbol;
   const to = resolveTarget(session.store, session.workspace, toText).symbol;
-  const found = session.graph.shortestPath(from.id, to.id, depth);
+  // breadth-first: the first time the target is reached is along a shortest path, whose steps were reached before it
+  const reached = session.graph.traverse(from.id, "callees", depth);
+  const found = reached.find((r) => r.id === to.id);
   const data = { from: displayTarget(from.id), to: displayTarget(to.id), path: found ? found.path.map(displayTarget) : null };
-  const steps = found ? session.graph.traverse(from.id, "callees", found.depth).filter((r) => found.path.includes(r.id) && r.via) : [];
+  const steps = found ? reached.filter((r) => found.path.includes(r.id) && r.via) : [];
   return {
     title: `call path ${data.from} -> ${data.to}`,
     sections: [{ title: "Path", lines: data.path ? data.path.map((t, i) => `${i === 0 ? "" : "-> "}${t}`) : [`no call path within depth ${depth}`] }],

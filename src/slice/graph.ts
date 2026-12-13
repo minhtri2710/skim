@@ -110,8 +110,8 @@ export class CallGraph {
   private closure(start: string, step: (id: string) => string[]): string[] {
     const seen = new Set<string>();
     const queue = [...step(start)];
-    while (queue.length > 0) {
-      const id = queue.shift()!;
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i]!;
       if (seen.has(id)) continue;
       seen.add(id);
       queue.push(...step(id));
@@ -168,9 +168,5 @@ export class CallGraph {
   /** Effects of the symbol and of everything it calls, each with the shortest call path. */
   transitiveEffects(start: string, depth: number): EffectPath[] {
     return this.traverse(start, "callees", depth).flatMap((r) => this.effectsOf(r.id).map((effect) => ({ effect, path: r.path })));
-  }
-
-  shortestPath(from: string, to: string, depth: number): Reached | null {
-    return this.traverse(from, "callees", depth).find((r) => r.id === to) ?? null;
   }
 }

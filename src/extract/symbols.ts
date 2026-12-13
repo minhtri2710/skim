@@ -3,7 +3,8 @@ import { MODULE_NAME, moduleId, sha256, symbolId, type Range, type SymbolFact, t
 import { sortBy } from "../sort.ts";
 import type { Project } from "./program.ts";
 
-const SIGNATURE_FLAGS = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.WriteArrowStyleSignature;
+/** Long types are cut short (...): printing a large structural or ORM type in full can make the checker expand it deeply. */
+const SIGNATURE_FLAGS = ts.TypeFormatFlags.WriteArrowStyleSignature;
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "all", "head", "options"]);
 const CONSUMER_CALLBACK_PROPS = new Set(["eachMessage", "eachBatch", "handleMessage", "handleMessageBatch"]);
 const CONSUMER_REGISTRATION_METHODS = new Set(["consume", "process"]);
