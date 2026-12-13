@@ -9,7 +9,7 @@ export const BACKUP_SUFFIX = ".skim-bak";
 const DOC_FILES = ["AGENTS.md", "CLAUDE.md"];
 const MARK_START = "<!-- skim -->";
 const MARK_END = "<!-- /skim -->";
-const DOC_LINE = "Code questions: use the skim MCP server (call skim_guide first) or the skim CLI (skim guide).";
+const DOC_LINE = "Code questions: use the skim MCP server (call skim_explore first) or the skim CLI (skim explore, skim guide).";
 
 interface InstallOptions {
   root: string;

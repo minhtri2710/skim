@@ -101,7 +101,7 @@ describe("skim mcp --watch", () => {
       writeFileSync(join(root, "src", "fresh.ts"), "export function freshlyAdded(): void {}\n");
       await err.wait(/watch: reindexed .*src\/fresh\.ts/, 10_000, from);
       // a protocol call still works, and finds the symbol the watcher indexed
-      const r = (await client.callTool({ name: "skim_symbol_search", arguments: { query: "freshlyAdded" } })) as { content: { text: string }[] };
+      const r = (await client.callTool({ name: "skim_discover", arguments: { query: "freshlyAdded" } })) as { content: { text: string }[] };
       expect(r.content[0]!.text).toContain("src/fresh.ts:freshlyAdded");
     } finally {
       await client.close();

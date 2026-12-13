@@ -34,7 +34,7 @@ export function renderMarkdown(packet: Packet): string {
       out.push(...s.lines.map(listItem), "");
     }
   }
-  const next = [...new Set(packet.next.map((n) => renderStep(n, "cli")))];
+  const next = [...new Set(packet.next.map((n) => renderStep(n, "cli")!))];
   if (next.length > 0) out.push("Next:", "", ...next.map((n) => `- \`${n}\``), "");
   return out.join("\n");
 }

@@ -164,6 +164,7 @@ describe("skim install", () => {
     expect(run("install", "--target", "cursor").code).toBe(0);
     const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
     expect(agents).toMatch(/^# Agents\n\nBe nice\.\n\n<!-- skim -->\n.*skim.*\n<!-- \/skim -->\n$/);
+    expect(agents).toContain("call skim_explore first");
     expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
     expect(run("install", "--target", "cursor").code).toBe(0);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(agents);

@@ -38,7 +38,8 @@ describe("packets", () => {
   test("Next lines are exact, deduplicated commands for each surface", () => {
     const text = renderText(packet(), "cli");
     expect(text.split("\n").slice(-3)).toEqual(["Next:", "  skim context src/a.ts:f", "  skim slice 'src/a b.ts:g' --forward --effects"]);
-    expect(renderStep({ tool: "callers", args: { target: "src/a.ts:f", depth: 3 } }, "mcp")).toBe('skim_callers {"target":"src/a.ts:f","depth":3}');
+    expect(renderStep({ tool: "callers", args: { target: "src/a.ts:f", depth: 3 } }, "mcp")).toBe('skim_trace {"mode":"callers","target":"src/a.ts:f","depth":3}');
+    expect(renderStep({ tool: "index", args: {} }, "mcp")).toBeNull();
   });
 
   test("a budget compacts deterministically: prefixes first, then low-priority sections", () => {

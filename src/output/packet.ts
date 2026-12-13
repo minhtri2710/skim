@@ -6,6 +6,7 @@ import type { ProvenanceSource } from "../model.ts";
  */
 
 type Tool =
+  | "explore"
   | "index"
   | "symbol_search"
   | "outline"
@@ -27,6 +28,10 @@ type Tool =
   | "review"
   | "graph"
   | "audit";
+
+/** The tools the MCP server serves; every other step is said with one of them, or has no MCP form. */
+export const MCP_TOOLS = ["explore", "discover", "context", "show", "refs", "trace", "slice", "review", "check", "audit"] as const;
+type McpTool = (typeof MCP_TOOLS)[number];
 
 type StepArgs = Record<string, string | number | boolean>;
 
@@ -90,6 +95,7 @@ function shellQuote(s: string): string {
 }
 
 const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> = {
+  explore: (a) => ["explore", a.query !== undefined && String(a.query), a.scope !== undefined && `--scope=${a.scope}`, a.depth !== undefined && `--depth=${a.depth}`],
   index: () => ["index"],
   symbol_search: (a) => ["query", "symbol", String(a.query)],
   outline: (a) => ["outline", String(a.file)],
@@ -113,14 +119,47 @@ const CLI_FORMS: Record<Tool, (a: StepArgs) => (string | false | undefined)[]> =
   review: (a) => ["review", a.mode === "staged" && "--staged", a.mode === "branch" && "--all"],
 };
 
-export function renderStep(step: NextStep, surface: Surface): string {
-  if (surface === "mcp") return `skim_${step.tool} ${JSON.stringify(step.args)}`;
+const defined = (a: Record<string, string | number | boolean | undefined>): StepArgs =>
+  Object.fromEntries(Object.entries(a).filter((e): e is [string, string | number | boolean] => e[1] !== undefined));
+
+/** The MCP call of a step; null when MCP has no such tool (the index refreshes itself, the guide is the server's instructions). */
+const MCP_FORMS: Record<Tool, (a: StepArgs) => [McpTool, StepArgs] | null> = {
+  explore: (a) => ["explore", a],
+  index: () => null,
+  guide: () => null,
+  compare: () => null,
+  symbol_search: (a) => ["discover", { query: a.query! }],
+  outline: (a) => ["explore", { scope: a.file! }],
+  overview: (a) => ["explore", defined({ scope: a.scope })],
+  map: () => ["explore", {}],
+  context: (a) => ["context", a],
+  refs: (a) => ["refs", a],
+  show: (a) => ["show", a],
+  discover: (a) => ["discover", a],
+  callers: (a) => ["trace", { mode: "callers", ...a }],
+  callees: (a) => ["trace", { mode: "callees", ...a }],
+  path: (a) => ["trace", defined({ mode: "path", target: a.from, to: a.to, depth: a.depth })],
+  deps: (a) => ["trace", { mode: "deps", target: a.file! }],
+  graph: (a) => ["trace", defined({ mode: "graph", level: a.level, target: a.focus })],
+  slice: (a) => ["slice", a],
+  blast: (a) => ["review", a],
+  review: (a) => ["review", a],
+  check: (a) => ["check", a],
+  audit: (a) => ["audit", a],
+};
+
+/** A step as a command of the surface; null when the surface has no form of it. */
+export function renderStep(step: NextStep, surface: Surface): string | null {
+  if (surface === "mcp") {
+    const call = MCP_FORMS[step.tool](step.args);
+    return call && `skim_${call[0]} ${JSON.stringify(call[1])}`;
+  }
   const words = CLI_FORMS[step.tool](step.args).filter((w): w is string => typeof w === "string");
   return ["skim", ...words.map(shellQuote)].join(" ");
 }
 
 function uniqueSteps(steps: readonly NextStep[], surface: Surface): string[] {
-  return [...new Set(steps.map((s) => renderStep(s, surface)))].slice(0, MAX_NEXT);
+  return [...new Set(steps.map((s) => renderStep(s, surface)).filter((s): s is string => s !== null))].slice(0, MAX_NEXT);
 }
 
 interface Layout {
@@ -175,13 +214,25 @@ export function renderText(packet: Packet, surface: Surface, budget?: number): s
   return text;
 }
 
-/** JSON rendering: the structured data with the packet's confidence, caveats and Next commands. */
-export function envelope(packet: Packet, surface: Surface): object {
-  return {
-    title: packet.title,
-    confidence: confidenceOf(packet.evidence),
-    caveats: packet.caveats,
-    next: uniqueSteps(packet.next, surface),
-    data: packet.data,
-  };
+/** Arrays cut to their first cap items and strings to cap * 50 characters, recursively. */
+function cutData(v: unknown, cap: number): unknown {
+  if (typeof v === "string") return v.length > cap * 50 ? `${v.slice(0, cap * 50)}...` : v;
+  if (Array.isArray(v)) return v.slice(0, cap).map((x) => cutData(x, cap));
+  if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutData(x, cap)]));
+  return v;
+}
+
+/**
+ * JSON rendering: the structured data with the packet's confidence, caveats and Next commands. With a budget
+ * (tokens, chars/4) the data is compacted like the text: every array is cut to a shrinking prefix (and long
+ * strings with it) until the envelope fits, and last the packet's own caveats are left to the text; a caveat
+ * records the cut. Title, confidence and Next are always kept, so a budget smaller than they are is exceeded.
+ */
+export function envelope(packet: Packet, surface: Surface, budget?: number): object {
+  const full = { title: packet.title, confidence: confidenceOf(packet.evidence), caveats: packet.caveats, next: uniqueSteps(packet.next, surface), data: packet.data };
+  if (budget === undefined || estimateTokens(JSON.stringify(full)) <= budget) return full;
+  const note = (cap: number) => `structured data compacted to fit a budget of ${budget} tokens: arrays cut to their first ${cap} items; narrow the target or raise the budget for more`;
+  const steps = [...LINE_STEPS, 0].map((cap) => ({ ...full, caveats: [...packet.caveats, note(cap)], data: cutData(packet.data, cap) }));
+  const last = { ...full, caveats: [`${note(0)}; the other caveats are in the text`], data: cutData(packet.data, 0) };
+  return steps.find((s) => estimateTokens(JSON.stringify(s)) <= budget) ?? last;
 }

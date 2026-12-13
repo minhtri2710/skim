@@ -3,19 +3,17 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import pkg from "../../package.json" with { type: "json" };
-import { compare } from "../nav/compare.ts";
 import { deps } from "../nav/deps.ts";
 import { discover } from "../nav/discover.ts";
-import { DEFAULT_MAP_BUDGET, repoMap } from "../nav/map.ts";
-import { outline } from "../nav/outline.ts";
-import { overview } from "../nav/overview.ts";
 import { show } from "../nav/show.ts";
 import { REF_FILTERS, refs } from "../refs/refs.ts";
-import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, Session, slice, symbolSearch } from "../ops.ts";
+import { MCP_INSTRUCTIONS } from "../guide.ts";
+import { audit, blast, callPath, check, context, explore, EXPLORE_BUDGET, EXPLORE_DEPTHS, neighbors, Session, slice } from "../ops.ts";
 import { review } from "../review/review.ts";
 import { GRAPH_LEVELS, graphPacket } from "../graph/graph.ts";
 import { envelope, renderText, type Packet } from "../output/packet.ts";
 import { DEFAULT_DEPTH } from "../slice/slice.ts";
+import { TargetError } from "../slice/target.ts";
 import { open } from "../store/db.ts";
 import { startWatch } from "../watch.ts";
 
@@ -23,18 +21,19 @@ const TARGET = z
   .string()
   .min(3)
   .describe('"<relpath>:<qualifiedName>", "<relpath>:<line>" or "<relpath>:<start>-<end>", e.g. "src/db.ts:saveOrder" or "src/db.ts:8"');
-const BUDGET = z.number().int().min(50).optional().describe("approximate token budget for the text answer (chars/4); output is compacted to fit");
+const BUDGET = z.number().int().min(50).optional().describe("approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit");
 const DEPTH = (fallback: number) => z.number().int().min(1).max(50).default(fallback);
+const TRACE_MODES = ["callers", "callees", "path", "deps", "graph"] as const;
 
 function log(message: string): void {
   process.stderr.write(`skim mcp: ${message}\n`);
 }
 
-/** A tool answer: the rendered packet as text plus the JSON envelope (data, confidence, caveats, Next). */
+/** A tool answer: the rendered packet as text plus the JSON envelope (data, confidence, caveats, Next), both within the budget. */
 function answer(packet: Packet, budget: number | undefined): CallToolResult {
   return {
     content: [{ type: "text", text: renderText(packet, "mcp", budget) }],
-    structuredContent: envelope(packet, "mcp") as Record<string, unknown>,
+    structuredContent: envelope(packet, "mcp", budget) as Record<string, unknown>,
   };
 }
 
@@ -44,16 +43,21 @@ function failure(err: unknown): CallToolResult {
   return { content: [{ type: "text", text: `error: ${message}` }], isError: true };
 }
 
-/** Builds the MCP server for one project root; read tools refresh the index first, so they never answer from stale facts. */
+function need<T>(value: T | undefined, what: string): T {
+  if (value === undefined) throw new TargetError(what);
+  return value;
+}
+
+/** Builds the MCP server for one project root; every tool refreshes the index first, so none answers from stale facts. */
 function createServer(root: string): { server: McpServer; session: Session; close: () => void } {
   const store = open(root);
   const session = new Session(root, store);
-  const server = new McpServer({ name: "skim", version: pkg.version });
+  const server = new McpServer({ name: "skim", version: pkg.version }, { instructions: MCP_INSTRUCTIONS });
 
-  const read = <A extends { budget?: number | undefined }>(build: (a: A) => Packet | Promise<Packet>) => async (args: A): Promise<CallToolResult> => {
+  const read = <A extends { budget?: number | undefined }>(build: (a: A) => Packet | Promise<Packet>, budgetOf: (a: A) => number | undefined = (a) => a.budget) => async (args: A): Promise<CallToolResult> => {
     try {
       await session.refresh();
-      return answer(await build(args), args.budget);
+      return answer(await build(args), budgetOf(args));
     } catch (err) {
       return failure(err);
     }
@@ -61,46 +65,24 @@ function createServer(root: string): { server: McpServer; session: Session; clos
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
   server.registerTool(
-    "skim_guide",
-    { title: "Usage guide", description: "Which skim tool answers which question, the target syntax, and how to read confidence, caveats and Next lines. Call this first.", inputSchema: {}, annotations: readOnly },
-    async () => answer(guide(), undefined),
-  );
-  server.registerTool(
-    "skim_index",
-    { title: "Index", description: "Incrementally re-index the project (only files whose Merkle hash changed) and return a summary.", inputSchema: {}, annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false } },
-    async () => {
-      try {
-        return answer(indexPacket(await session.refresh()), undefined);
-      } catch (err) {
-        return failure(err);
-      }
-    },
-  );
-  server.registerTool(
-    "skim_symbol_search",
-    { title: "Find symbols", description: "Find functions, methods, classes and variables by name, qualified name substring or path.", inputSchema: { query: z.string().min(1), limit: z.number().int().min(1).max(500).default(30), budget: BUDGET }, annotations: readOnly },
-    read((a: { query: string; limit: number; budget?: number | undefined }) => symbolSearch(session, a.query, a.limit)),
-  );
-  server.registerTool(
-    "skim_outline",
+    "skim_explore",
     {
-      title: "File outline",
-      description: "Structure of any workspace file: symbols of code (line ranges, signatures, entry points, side effects), markdown headings, YAML/JSON keys to depth 2, or the first lines of other text.",
-      inputSchema: { file: z.string().min(1).describe("root-relative file path"), budget: BUDGET },
-      annotations: readOnly,
-    },
-    read((a: { file: string; budget?: number | undefined }) => outline(session, a.file)),
-  );
-  server.registerTool(
-    "skim_show",
-    {
-      title: "Read source",
+      title: "Explore",
       description:
-        'Numbered lines of one or more comma-separated targets: a file, line ranges ("src/a.ts:3-9,20-25"), a symbol ("src/a.ts:Class.method"), a markdown section ("README.md:Install") or a YAML/JSON key ("config.yaml:server.port").',
-      inputSchema: { targets: z.string().min(1), budget: BUDGET },
+        "Start here. No query: a brief of the repository or of scope (a directory: overview and repo map; a file: outline, imports and dependents, exported symbols by callers and effects). query naming one symbol (a target or the only symbol of that name): its context, plus references and the file's imports with depth=deep. Any other query: matching symbols, files and lines, with the callers, callees and effects of the best matches and a repo map around them. The answer fits budget (default 2048 tokens brief, 6144 deep).",
+      inputSchema: {
+        query: z.string().optional().describe("a target, a symbol name or text to search; omit for a brief"),
+        scope: z.string().default("").describe("a directory or file (root-relative) to brief or to search under"),
+        depth: z.enum(EXPLORE_DEPTHS).default("brief"),
+        budget: BUDGET,
+      },
       annotations: readOnly,
     },
-    read((a: { targets: string; budget?: number | undefined }) => show(session, a.targets)),
+    read(
+      (a: { query?: string | undefined; scope: string; depth: (typeof EXPLORE_DEPTHS)[number]; budget?: number | undefined }) =>
+        explore(session, { query: a.query, scope: a.scope, depth: a.depth, budget: a.budget ?? EXPLORE_BUDGET[a.depth] }),
+      (a) => a.budget ?? EXPLORE_BUDGET[a.depth],
+    ),
   );
   server.registerTool(
     "skim_discover",
@@ -121,59 +103,6 @@ function createServer(root: string): { server: McpServer; session: Session; clos
     ),
   );
   server.registerTool(
-    "skim_deps",
-    { title: "File dependencies", description: "Project files a file imports, the external modules it uses, and the project files that import it, for any indexed language.", inputSchema: { file: z.string().min(1), budget: BUDGET }, annotations: readOnly },
-    read((a: { file: string; budget?: number | undefined }) => deps(session, a.file)),
-  );
-  server.registerTool(
-    "skim_graph",
-    {
-      title: "Dependency graph",
-      description:
-        "Dependency graph at symbol (calls), module (imports) or project level, as a Mermaid diagram (or JSON in structuredContent only), optionally limited to depth hops around a focus symbol, file or project.",
-      inputSchema: {
-        level: z.enum(GRAPH_LEVELS).default("module"),
-        format: z.enum(["mermaid", "json"]).default("mermaid"),
-        focus: z.string().min(1).optional().describe("symbol target (symbol level), file (module level) or project name (project level)"),
-        depth: DEPTH(2),
-        budget: BUDGET,
-      },
-      annotations: readOnly,
-    },
-    read((a: { level: (typeof GRAPH_LEVELS)[number]; format: "mermaid" | "json"; focus?: string | undefined; depth: number; budget?: number | undefined }) =>
-      graphPacket(session, { level: a.level, format: a.format, focus: a.focus, depth: a.depth }),
-    ),
-  );
-  server.registerTool(
-    "skim_overview",
-    {
-      title: "Codebase overview",
-      description: "Skeleton of each project: languages with file counts and analysis depth, directories, entry points, most-imported modules and side-effect summary. Start here in an unknown codebase.",
-      inputSchema: { scope: z.string().default("").describe("restrict to a directory (root-relative)"), budget: BUDGET },
-      annotations: readOnly,
-    },
-    read((a: { scope: string; budget?: number | undefined }) => overview(session, a.scope)),
-  );
-  server.registerTool(
-    "skim_map",
-    {
-      title: "Repo map",
-      description:
-        "Files ranked by PageRank over the references between them (calls, type uses, reads, imports), personalized toward focus targets or else the working-tree changes, each with the signatures of its most used symbols, filled in rank order until the token budget is used. Use it to pick what to read in a large codebase.",
-      inputSchema: {
-        focus: z.string().min(1).optional().describe("comma-separated files or symbol targets to rank around"),
-        budget: z.number().int().min(50).default(DEFAULT_MAP_BUDGET).describe("token budget of the map (chars/4)"),
-      },
-      annotations: readOnly,
-    },
-    read((a: { focus?: string | undefined; budget: number }) => repoMap(session, a.focus, a.budget)),
-  );
-  server.registerTool(
-    "skim_compare",
-    { title: "Compare targets", description: "Two targets side by side: signature, size, direct callers and callees (shared and distinct) and transitive side effects.", inputSchema: { a: TARGET, b: TARGET, budget: BUDGET }, annotations: readOnly },
-    read((a: { a: string; b: string; budget?: number | undefined }) => compare(session, a.a, a.b)),
-  );
-  server.registerTool(
     "skim_context",
     {
       title: "Symbol context",
@@ -182,6 +111,17 @@ function createServer(root: string): { server: McpServer; session: Session; clos
       annotations: readOnly,
     },
     read((a: { target: string; budget?: number | undefined }) => context(session, a.target)),
+  );
+  server.registerTool(
+    "skim_show",
+    {
+      title: "Read source",
+      description:
+        'Numbered lines of one or more comma-separated targets: a file, line ranges ("src/a.ts:3-9,20-25"), a symbol ("src/a.ts:Class.method"), a markdown section ("README.md:Install") or a YAML/JSON key ("config.yaml:server.port").',
+      inputSchema: { targets: z.string().min(1), budget: BUDGET },
+      annotations: readOnly,
+    },
+    read((a: { targets: string; budget?: number | undefined }) => show(session, a.targets)),
   );
   server.registerTool(
     "skim_refs",
@@ -193,17 +133,46 @@ function createServer(root: string): { server: McpServer; session: Session; clos
     },
     read((a: { target: string; kind: (typeof REF_FILTERS)[number]; budget?: number | undefined }) => refs(session, a.target, a.kind)),
   );
-  for (const direction of ["callers", "callees"] as const) {
-    server.registerTool(
-      `skim_${direction}`,
-      { title: direction === "callers" ? "Callers" : "Callees", description: `Transitive ${direction} of a target up to a depth, with the edge that reached each one.`, inputSchema: { target: TARGET, depth: DEPTH(1), budget: BUDGET }, annotations: readOnly },
-      read((a: { target: string; depth: number; budget?: number | undefined }) => neighbors(session, a.target, direction, a.depth)),
-    );
-  }
   server.registerTool(
-    "skim_path",
-    { title: "Call path", description: "Shortest call path from one target to another.", inputSchema: { from: TARGET, to: TARGET, depth: DEPTH(DEFAULT_DEPTH), budget: BUDGET }, annotations: readOnly },
-    read((a: { from: string; to: string; depth: number; budget?: number | undefined }) => callPath(session, a.from, a.to, a.depth)),
+    "skim_trace",
+    {
+      title: "Trace calls and dependencies",
+      description:
+        "mode=callers or callees: transitive callers or callees of target up to depth (default 1), with the edge that reached each. mode=path: shortest call path from target to to. mode=deps: project files a file (target) imports, its external modules and the files that import it. mode=graph: dependency graph at level symbol (calls), module (imports, default) or project, as Mermaid (or JSON in structuredContent only), within depth hops (default 2) of target when given.",
+      inputSchema: {
+        mode: z.enum(TRACE_MODES),
+        target: z.string().min(1).optional().describe("a symbol target (callers, callees, path, graph at symbol level), a file (deps, graph at module level) or a project name (graph at project level)"),
+        to: z.string().min(3).optional().describe("mode=path: the target to reach"),
+        depth: z.number().int().min(1).max(50).optional(),
+        level: z.enum(GRAPH_LEVELS).default("module").describe("mode=graph"),
+        format: z.enum(["mermaid", "json"]).default("mermaid").describe("mode=graph"),
+        budget: BUDGET,
+      },
+      annotations: readOnly,
+    },
+    read(
+      (a: {
+        mode: (typeof TRACE_MODES)[number];
+        target?: string | undefined;
+        to?: string | undefined;
+        depth?: number | undefined;
+        level: (typeof GRAPH_LEVELS)[number];
+        format: "mermaid" | "json";
+        budget?: number | undefined;
+      }) => {
+        switch (a.mode) {
+          case "callers":
+          case "callees":
+            return neighbors(session, need(a.target, `mode=${a.mode} needs a target`), a.mode, a.depth ?? 1);
+          case "path":
+            return callPath(session, need(a.target, "mode=path needs a target (the start)"), need(a.to, "mode=path needs to (the target to reach)"), a.depth ?? DEFAULT_DEPTH);
+          case "deps":
+            return deps(session, need(a.target, "mode=deps needs a target (a file)"));
+          case "graph":
+            return graphPacket(session, { level: a.level, format: a.format, focus: a.target, depth: a.depth ?? 2 });
+        }
+      },
+    ),
   );
   server.registerTool(
     "skim_slice",
@@ -216,21 +185,26 @@ function createServer(root: string): { server: McpServer; session: Session; clos
     read((a: { target: string; mode: "forward" | "backward" | "intra"; effects: boolean; depth: number; budget?: number | undefined }) => slice(session, a.target, a.mode, a.depth, a.effects)),
   );
   server.registerTool(
-    "skim_blast",
+    "skim_review",
     {
-      title: "Blast radius",
-      description: "Classify a change as SAFE, WATCH (reaches entry points or side effects) or BREAKING (changed exported contract with users in other files, removed route or topic). Default base: merge-base with origin/main, else main, else HEAD~1; default head: the working tree.",
-      inputSchema: { base: z.string().optional(), head: z.string().optional(), budget: BUDGET },
+      title: "Review a change",
+      description:
+        "Without base or head: evidence for reviewing uncommitted work: changed symbols with signatures before and after, outlines of untracked files, the blast classification, and rule findings the change introduces or resolves (mode worktree, the default: staged, unstaged and untracked changes against HEAD; staged: the git index against HEAD; branch: the working tree against the merge-base with origin/main, else main, else HEAD~1). With base and/or head (git refs; head defaults to the working tree): the blast radius of that range: SAFE, WATCH (reaches entry points or side effects) or BREAKING (changed exported contract with users in other files, removed route or topic).",
+      inputSchema: { mode: z.enum(["worktree", "staged", "branch"]).optional(), base: z.string().optional(), head: z.string().optional(), budget: BUDGET },
       annotations: readOnly,
     },
-    read((a: { base?: string | undefined; head?: string | undefined; budget?: number | undefined }) => blast(session, a.base, a.head)),
+    read((a: { mode?: "worktree" | "staged" | "branch" | undefined; base?: string | undefined; head?: string | undefined; budget?: number | undefined }) => {
+      if (a.base === undefined && a.head === undefined) return review(session, a.mode ?? "worktree");
+      if (a.mode !== undefined) throw new TargetError("give mode, or base/head for a blast radius, not both");
+      return blast(session, a.base, a.head);
+    }),
   );
   server.registerTool(
     "skim_check",
     {
       title: "Rule findings",
       description:
-        "Run every rule (architecture, idempotency, taint, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
+        "Run every rule (architecture, idempotency, taint, unused code, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
       inputSchema: {
         rule: z.string().optional().describe('rule id or family, e.g. "idempotency" or "forbidden:ui-not-to-db"'),
         hideRejected: z.boolean().default(false),
@@ -263,17 +237,6 @@ function createServer(root: string): { server: McpServer; session: Session; clos
       annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: true },
     },
     read((a: { refresh: boolean; budget?: number | undefined }) => audit(session, a.refresh)),
-  );
-  server.registerTool(
-    "skim_review",
-    {
-      title: "Review a change",
-      description:
-        "Evidence for reviewing uncommitted work: changed symbols with signatures before and after, outlines of untracked files, the blast classification, and rule findings the change introduces or resolves. mode worktree (default): staged, unstaged and untracked changes against HEAD; staged: the git index against HEAD; branch: the working tree against the blast base.",
-      inputSchema: { mode: z.enum(["worktree", "staged", "branch"]).default("worktree"), budget: BUDGET },
-      annotations: readOnly,
-    },
-    read((a: { mode: "worktree" | "staged" | "branch"; budget?: number | undefined }) => review(session, a.mode)),
   );
   return { server, session, close: () => store.close() };
 }

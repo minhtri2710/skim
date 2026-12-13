@@ -6,7 +6,13 @@ import { indexWorkspace, type IndexReport } from "./index/indexer.ts";
 import type { FindingFact, Provenance, SymbolFact } from "./model.ts";
 import { isTypeScriptFamily, languageOf } from "./lang/registry.ts";
 import { AST, symbolEvidence } from "./nav/context.ts";
-import { effectText } from "./nav/outline.ts";
+import { deps } from "./nav/deps.ts";
+import { discover } from "./nav/discover.ts";
+import { inScope, workspaceFiles } from "./nav/files.ts";
+import { repoMap } from "./nav/map.ts";
+import { effectText, outline } from "./nav/outline.ts";
+import { overview } from "./nav/overview.ts";
+import { refs } from "./refs/refs.ts";
 import { STATIC_CAVEAT, type EvidenceSource, type NextStep, type Packet, type Section } from "./output/packet.ts";
 import { analyzeChange, baseFindings, diffFindings } from "./review/change.ts";
 import { runAudit } from "./scan/audit.ts";
@@ -22,7 +28,7 @@ import { neighborhood, queryHits, searchSymbols, type QueryHit, type SymbolHit }
 import { backwardSlice, DEFAULT_DEPTH, forwardSlice, type Slice } from "./slice/slice.ts";
 import { loadStatementGrammars, NO_STATEMENTS_CAVEAT, SourceView } from "./slice/source.ts";
 import type { Grammars } from "./lang/treesitter.ts";
-import { displayTarget, lineTarget, resolveTarget, TargetError } from "./slice/target.ts";
+import { displayTarget, lineTarget, normalizeFile, parseTarget, resolveTarget, TargetError } from "./slice/target.ts";
 import type { Store } from "./store/db.ts";
 import { loadWorkspace, type Workspace } from "./workspace/workspace.ts";
 
@@ -637,6 +643,136 @@ export async function audit(session: Session, refresh: boolean): Promise<Packet<
     next: [...new Set(importers)].slice(0, 2).map((file) => ({ tool: "deps" as const, args: { file } })),
     data: { packages: run.packages.length, lockfiles, requests: { batch: run.stats.batchRequests, vulns: run.stats.vulnRequests }, findings },
   };
+}
+
+// ---------------------------------------------------------------- explore
+
+export const EXPLORE_DEPTHS = ["brief", "deep"] as const;
+export type ExploreDepth = (typeof EXPLORE_DEPTHS)[number];
+/** Token budget of an explore answer when none is given. */
+export const EXPLORE_BUDGET: Record<ExploreDepth, number> = { brief: 2048, deep: 6144 };
+const EXPLORE_SYMBOLS: Record<ExploreDepth, number> = { brief: 8, deep: 25 };
+const EXPLORE_MATCHES: Record<ExploreDepth, number> = { brief: 1, deep: 2 };
+/** The sections of a context packet kept for a search match: what it is, who calls it, what it calls and touches. */
+const MATCH_SECTIONS = /^(Symbol|Callers|Callees|Effects)\b/;
+
+interface ExploreOptions {
+  query: string | undefined;
+  scope: string;
+  depth: ExploreDepth;
+  /** The answer's token budget: the repo map gets a share of it. */
+  budget: number;
+}
+
+interface ExploreData {
+  kind: "repo" | "file" | "symbol" | "search";
+  query: string | null;
+  scope: string;
+  /** The data of each packet the answer combines, by name. */
+  parts: Record<string, unknown>;
+}
+
+/** One packet of a combined answer; weight raises its sections' priority, so compaction drops the lighter parts first. */
+interface Part {
+  name: string;
+  packet: Packet;
+  weight: number;
+  keep?: (s: Section) => boolean;
+}
+
+function combine(title: string, kind: ExploreData["kind"], opts: ExploreOptions, parts: readonly Part[]): Packet<ExploreData> {
+  return {
+    title,
+    sections: parts.flatMap((p) => p.packet.sections.filter((s) => p.keep?.(s) ?? true).map((s) => ({ ...s, title: `${p.name}: ${s.title}`, priority: (s.priority ?? 0) + p.weight }))),
+    evidence: parts.flatMap((p) => p.packet.evidence),
+    caveats: [...new Set(parts.flatMap((p) => p.packet.caveats))],
+    next: parts.flatMap((p) => p.packet.next),
+    data: { kind, query: opts.query ?? null, scope: opts.scope, parts: Object.fromEntries(parts.map((p) => [p.name, p.packet.data])) },
+  };
+}
+
+/** The symbol a query names: a target, or the one symbol (in scope) whose name it is exactly; undefined for a search. */
+function exploredSymbol(session: Session, query: string, scope: string): SymbolFact | undefined {
+  if (query.includes(":")) {
+    let file: string | undefined;
+    try {
+      file = parseTarget(query, session.workspace).file;
+    } catch {
+      file = undefined;
+    }
+    // a target in an indexed file is meant as one: a misspelled name fails with the file's candidates
+    if (file !== undefined && session.store.getFile(file)) return resolveTarget(session.store, session.workspace, query).symbol;
+  }
+  const hits = searchSymbols(session.store, query, 50).filter((h) => inScope(h.target.slice(0, h.target.lastIndexOf(":")), scope));
+  const exact = hits.filter((h) => h.target.slice(h.target.lastIndexOf(":") + 1).split(".").at(-1) === query);
+  const only = exact.length === 1 ? exact[0] : hits.length === 1 ? hits[0] : undefined;
+  return only && resolveTarget(session.store, session.workspace, only.target).symbol;
+}
+
+/** Exported symbols of a file by direct callers, with their own and transitive side effects. */
+function exportedSymbols(session: Session, file: string, depth: ExploreDepth): Packet {
+  const { graph } = session;
+  const rows = session.store
+    .listSymbols(file)
+    .filter((s) => s.exported && s.kind !== "module")
+    .map((s) => {
+      const callers = graph.neighbors(s.id, "callers");
+      const effects = [...new Set([...graph.effectsOf(s.id).map(effectText), ...graph.transitiveEffects(s.id, DEFAULT_DEPTH).map((t) => effectText(t.effect))])];
+      return { target: displayTarget(s.id), kind: s.kind, callers: callers.length, effects, evidence: callers.map((n) => ev(n.edge.provenance)) };
+    })
+    .sort((a, b) => b.callers - a.callers || (a.target < b.target ? -1 : 1));
+  const shown = rows.slice(0, EXPLORE_SYMBOLS[depth]);
+  return {
+    title: `exported symbols of ${file}`,
+    sections: [
+      {
+        title: `Exported symbols by callers (${rows.length})`,
+        lines: shown.length > 0 ? shown.map((r) => `${r.target}  [${r.kind}] ${r.callers} caller${r.callers === 1 ? "" : "s"}${r.effects.length > 0 ? `; effects: ${r.effects.join(", ")}` : ""}`) : ["no exported symbols"],
+      },
+    ],
+    evidence: [symbolEvidence(file), ...shown.flatMap((r) => r.evidence)],
+    caveats: rows.length > shown.length ? [`${rows.length - shown.length} less-called exported symbols not shown`] : [],
+    next: shown[0] ? [{ tool: "context", args: { target: shown[0].target } }, { tool: "callers", args: { target: shown[0].target, depth: 2 } }] : [],
+    data: shown.map(({ evidence: _, ...r }) => r),
+  };
+}
+
+/**
+ * One entry point for navigation, in a single refreshed session: no query gives a brief of the repository or a
+ * directory (overview and repo map) or of a file (outline, imports and dependents, exported symbols by callers and
+ * effects); a query naming one symbol (a target, or the only symbol of that name) gives its context, with its
+ * references and its file's imports when deep; any other query gives the discover matches, a repo map around them
+ * and the callers, callees and effects of the best matches.
+ */
+export async function explore(session: Session, opts: ExploreOptions): Promise<Packet<ExploreData>> {
+  const scope = opts.scope === "" ? "" : normalizeFile(opts.scope, session.workspace).replace(/\/+$/, "");
+  const o = { ...opts, scope };
+  const query = opts.query?.trim() || undefined;
+  const mapBudget = Math.max(256, Math.floor(opts.budget / 2));
+  if (query === undefined) {
+    if (scope !== "" && workspaceFiles(session.workspace).includes(scope)) {
+      const parts: Part[] = [{ name: "outline", packet: outline(session, scope), weight: 10 }];
+      if (session.store.getFile(scope)) parts.push({ name: "deps", packet: deps(session, scope), weight: 0 }, { name: "exports", packet: exportedSymbols(session, scope, opts.depth), weight: 5 });
+      return combine(`explore ${scope}`, "file", o, parts);
+    }
+    const indexed = session.store.listFiles().filter((f) => inScope(f.path, scope) && session.store.listSymbols(f.path).length > 0).map((f) => f.path);
+    const parts: Part[] = [{ name: "overview", packet: overview(session, scope), weight: 10 }];
+    if (indexed.length > 0) parts.push({ name: "map", packet: repoMap(session, scope === "" ? undefined : indexed.join(","), mapBudget), weight: 0 });
+    return combine(`explore ${scope || "the repository"}`, "repo", o, parts);
+  }
+  const symbol = exploredSymbol(session, query, scope);
+  if (symbol) {
+    const target = displayTarget(symbol.id);
+    const parts: Part[] = [{ name: "context", packet: await context(session, query.includes(":") ? query : target), weight: 10 }];
+    if (opts.depth === "deep") parts.push({ name: "refs", packet: await refs(session, target, "all"), weight: 0 }, { name: "deps", packet: deps(session, symbol.file), weight: -5 });
+    return combine(`explore ${target}`, "symbol", o, parts);
+  }
+  const found = await discover(session, query, { in: "all", regex: false, scope });
+  const top = found.data.symbols.slice(0, EXPLORE_MATCHES[opts.depth]).map((h) => h.target);
+  const parts: Part[] = [{ name: "discover", packet: found, weight: 10 }];
+  for (const t of top) parts.push({ name: `match ${t}`, packet: await context(session, t), weight: 0, keep: (s) => MATCH_SECTIONS.test(s.title) });
+  if (top.length > 0) parts.push({ name: "map", packet: repoMap(session, top.join(","), Math.floor(mapBudget / 2)), weight: -10 });
+  return combine(`explore "${query}"${scope ? ` under ${scope}` : ""}`, "search", o, parts);
 }
 
 // ---------------------------------------------------------------- guide

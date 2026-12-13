@@ -1,4 +1,4 @@
-/** The agent usage guide: printed by `skim guide` and returned by the skim_guide MCP tool. */
+/** The agent usage guide of the CLI, printed by `skim guide`; MCP clients get MCP_INSTRUCTIONS instead. */
 export const GUIDE = `skim answers questions about a codebase from a local fact graph (symbols, calls, imports,
 side effects, entry points). Depth per language:
   TS/JS: types (TypeScript compiler): exact call resolution, statement slices and flow maps.
@@ -31,11 +31,14 @@ Files: git-tracked and untracked-but-not-ignored files (a directory walk outside
 exclude regexes of .skim-rules.yaml.
 
 Which tool for which question (CLI command / MCP tool):
-  What is this codebase?              skim overview [--scope dir]   / skim_overview
-  What should I read first?           skim map [--focus=<t>,...] [--budget=n]   / skim_map
+  Where do I start?                   skim explore [query] [--scope p] [--depth brief|deep] / skim_explore
+      no query: brief of the repo, a directory or a file; a target or unique name: its context;
+      other text: matches with the best ones' callers, callees and effects; fits the budget
+  What is this codebase?              skim overview [--scope dir]   / skim_explore
+  What should I read first?           skim map [--focus=<t>,...] [--budget=n]   / skim_explore
       files ranked by PageRank over references, toward the focus or the working-tree changes,
       with their most used symbols' signatures, cut to the token budget (default 1024)
-  Where is X defined?                 skim query symbol X           / skim_symbol_search
+  Where is X defined?                 skim query symbol X           / skim_discover
   Where does X occur at all?          skim discover X [--in code|comments|strings|all] [--regex] [--scope dir]
                                                                     / skim_discover
       symbols first, then file paths, then text lines tagged code/comment/string
@@ -43,11 +46,11 @@ Which tool for which question (CLI command / MCP tool):
       files, line ranges (f:3-9,20-25), symbols (f:name), markdown sections (f.md:Heading),
       yaml/json keys (f.yaml:a.b)
   What does a file import / who imports it?
-                                      skim deps <file>              / skim_deps
-  How do two functions differ?        skim compare <a> <b>          / skim_compare
-  Draw the dependency graph?          skim graph [--level=module] [--focus=<t>] / skim_graph
+                                      skim deps <file>              / skim_trace mode=deps
+  How do two functions differ?        skim compare <a> <b>          (CLI only)
+  Draw the dependency graph?          skim graph [--level=module] [--focus=<t>] / skim_trace mode=graph
       symbol (calls), module (imports) or project level; dot, mermaid or json (MCP: mermaid, json)
-  What is in this file?               skim outline <file>            / skim_outline
+  What is in this file?               skim outline <file>            / skim_explore scope=<file>
       symbols of code, headings of markdown, keys of yaml/json, first lines of other text
   What does this code do and touch?   skim context <target>          / skim_context
       source, flow map (decisions, loops, actions, exits with reads/writes/calls),
@@ -55,14 +58,14 @@ Which tool for which question (CLI command / MCP tool):
   Where is this used at all?          skim refs <t> [--kind=type]    / skim_refs
       calls (also through implemented interface members), reads, writes, type names and
       import/export clauses, grouped by file; with lsp.enabled the language server's references
-  Who calls this (transitively)?      skim query callers <t> --depth=3 / skim_callers
-  What does this call?                skim query callees <t>         / skim_callees
-  How does A reach B?                 skim query path <a> <b>        / skim_path
+  Who calls this (transitively)?      skim query callers <t> --depth=3 / skim_trace mode=callers
+  What does this call?                skim query callees <t>         / skim_trace mode=callees
+  How does A reach B?                 skim query path <a> <b>        / skim_trace mode=path
   Which I/O does a handler cause?     skim slice <t> --forward --effects / skim_slice mode=forward effects=true
       only functions on a path to a side effect (db, queue, http, fs, process) are kept
   Which entry points reach this?      skim slice <t> --backward      / skim_slice mode=backward
   What feeds the call on this line?   skim slice <file>:<line> --intra / skim_slice mode=intra
-  What does my change break?          skim blast [--base=<ref>]      / skim_blast
+  What does my change break?          skim blast [--base=<ref>]      / skim_review base=<ref>
       SAFE (exit 0), WATCH (1: reaches entry points or side effects), BREAKING (2: removed or
       changed exported contract with users in other files, removed route or topic)
   Vulnerable dependencies?            skim audit [--refresh]         / skim_audit (uses the network)
@@ -135,4 +138,39 @@ Setup (CLI only):
   Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (polls sizes and mtimes)
 
 The index updates itself incrementally before every read, so answers always match the files on disk.
+`;
+
+/**
+ * Instructions the MCP server sends at initialization: the tools, the target syntax and how to read answers, so a
+ * client needs no extra call to learn them.
+ */
+export const MCP_INSTRUCTIONS = `skim answers code questions from a local fact graph (symbols, calls, imports, side effects, entry
+points; TS/JS through the TypeScript compiler, 16 more languages through tree-sitter scopes). The index refreshes
+itself before every call.
+
+Start with skim_explore: no query for a brief of the repository; scope=<dir or file> for a directory or a file;
+query=<target or name> for one symbol's context; query=<text> to search. depth=deep gives more; budget bounds it.
+
+Targets (paste them back verbatim): <relpath>:<qualifiedName> (src/db.ts:saveOrder, src/a.ts:Class.method,
+src/routes/orders.ts:callback@9), <relpath>:<line> or <relpath>:<start>-<end>.
+
+Tools:
+  skim_explore   start here: repo, directory, file, symbol or search brief
+  skim_discover  where a name or text occurs: symbols, then paths, then code/comment/string lines
+  skim_context   source, flow map, callers, callees and side effects of a target
+  skim_show      numbered lines of files, ranges, symbols, markdown sections or yaml/json keys
+  skim_refs      every reference to a symbol (calls, reads, writes, types, imports), grouped by file
+  skim_trace     mode=callers|callees (transitive), path (target -> to), deps (a file's imports and
+                 dependents), graph (symbol, module or project level, mermaid or json)
+  skim_slice     forward: call paths to side effects; backward: callers up to entry points; intra: the
+                 statement slice of the calls on a line
+  skim_review    uncommitted work (mode worktree|staged|branch), or with base/head the blast radius of a range:
+                 SAFE, WATCH (reaches entry points or effects), BREAKING (changed contract with outside users)
+  skim_check     rule findings (architecture, idempotency, taint, unused code, secrets, IaC, cached
+                 vulnerabilities) sorted by risk, with evidence and owners
+  skim_audit     USES THE NETWORK: OSV advisories for locked packages
+
+Every answer has confidence (from the provenance of the facts: ast, type, syntax, scope, lsp, ...), caveats
+(limits of the static evidence) and Next: lines, exact calls to continue with. Output over the budget is
+compacted; ask again with a narrower target or a larger budget.
 `;

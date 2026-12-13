@@ -12,7 +12,7 @@ import { outline } from "./nav/outline.ts";
 import { overview } from "./nav/overview.ts";
 import { show } from "./nav/show.ts";
 import { REF_FILTERS, refs, type RefFilter } from "./refs/refs.ts";
-import { audit, blast, callPath, check, context, guide, indexPacket, neighbors, openErrors, Session, slice, symbolSearch, triage, type SliceMode } from "./ops.ts";
+import { audit, blast, callPath, check, context, explore, EXPLORE_BUDGET, EXPLORE_DEPTHS, guide, indexPacket, neighbors, openErrors, Session, slice, symbolSearch, triage, type ExploreDepth, type SliceMode } from "./ops.ts";
 import { GRAPH_LEVELS, graphPacket, renderGraph, type GraphLevel } from "./graph/graph.ts";
 import { renderMarkdown } from "./output/markdown.ts";
 import { envelope, renderText, type Packet } from "./output/packet.ts";
@@ -40,13 +40,19 @@ interface ParsedArgs {
   global: GlobalOptions;
 }
 
-const COMMANDS = ["index", "query", "slice", "context", "refs", "outline", "show", "discover", "deps", "overview", "map", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
+const COMMANDS = ["index", "explore", "query", "slice", "context", "refs", "outline", "show", "discover", "deps", "overview", "map", "compare", "graph", "blast", "review", "check", "triage", "audit", "ci", "report", "watch", "mcp", "install", "uninstall", "guide"] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage: skim <command> [options]
 
 Commands:
   index [path]                                   Index the project into .skim/skim.db
+  explore [query] [--scope path] [--depth brief|deep] [--budget n]
+                                                 Start here: no query: a brief of the repo, a directory (overview and
+                                                 repo map) or a file (outline, deps, exported symbols by callers);
+                                                 a target or unique symbol name: its context (deep adds refs and
+                                                 deps); other text: matches with the best ones' callers, callees and
+                                                 effects; fits the budget (default ${EXPLORE_BUDGET.brief} brief, ${EXPLORE_BUDGET.deep} deep)
   query callers|callees <target> [--depth n]     Transitive callers or callees
   query symbol <text> [--limit n]                Find symbols by name or path
   query path <from-target> <to-target>           Shortest call path
@@ -230,8 +236,8 @@ function formatFlag(args: ParsedArgs, allowed: readonly Format[]): Format {
   return format as Format;
 }
 
-function emit(args: ParsedArgs, packet: Packet, code = 0, format: Format = args.global.json ? "json" : "text"): number {
-  const budget = args.flags.has("budget") ? intFlag(args, "budget", 1) : undefined;
+function emit(args: ParsedArgs, packet: Packet, code = 0, format: Format = args.global.json ? "json" : "text", fallbackBudget?: number): number {
+  const budget = args.flags.has("budget") ? intFlag(args, "budget", 1) : fallbackBudget;
   if (format === "json") process.stdout.write(`${JSON.stringify(envelope(packet, "cli"), null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(renderMarkdown(packet));
   else process.stdout.write(`${renderText(packet, "cli", budget)}\n`);
@@ -298,6 +304,13 @@ function runInstall(args: ParsedArgs, install: boolean): number {
 
 function runRead(command: Exclude<(typeof COMMANDS)[number], "index" | "guide" | "mcp" | "watch" | "install" | "uninstall">, args: ParsedArgs, session: Session): number | Promise<number> {
   switch (command) {
+    case "explore": {
+      noArgs(args, 1);
+      const depth = stringFlag(args, "depth") ?? "brief";
+      if (!(EXPLORE_DEPTHS as readonly string[]).includes(depth)) throw new UsageError(`--depth must be ${EXPLORE_DEPTHS.join(" or ")}`);
+      const budget = args.flags.has("budget") ? intFlag(args, "budget", 1) : EXPLORE_BUDGET[depth as ExploreDepth];
+      return explore(session, { query: args.positionals[0], scope: stringFlag(args, "scope") ?? "", depth: depth as ExploreDepth, budget }).then((p) => emit(args, p, 0, undefined, budget));
+    }
     case "outline":
       return emit(args, outline(session, one(args, "file")));
     case "show":

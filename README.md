@@ -91,6 +91,10 @@ ABI 15, installed with scripts blocked); Scala from `tree-sitter-scala` 0.24.0 (
 
 ```text
 skim index [path]                                  index incrementally (changed files and their dependents)
+skim explore [query] [--scope p] [--depth brief|deep] [--budget n]
+                                                   start here: brief of the repo, a directory or a file;
+                                                   a target or unique name: its context; text: matches
+                                                   with the best ones' callers, callees and effects
 skim query symbol <text> [--limit n]               find symbols
 skim query callers|callees <target> [--depth n]    transitive callers or callees
 skim query path <from> <to>                        shortest call path
@@ -348,11 +352,25 @@ makes `check` exit 3 with the endpoint in the message, and no verdict is invente
 
 ## MCP
 
-`skim mcp --root <repo>` serves these tools over stdio: `skim_guide`, `skim_index`, `skim_symbol_search`,
-`skim_outline`, `skim_show`, `skim_discover`, `skim_deps`, `skim_graph`, `skim_overview`, `skim_compare`,
-`skim_context`, `skim_refs`, `skim_map`, `skim_callers`, `skim_callees`, `skim_path`, `skim_slice`, `skim_blast`, `skim_check`,
-`skim_audit` and `skim_review`. Read tools accept `budget` and return text plus structured content with
-confidence, caveats and next calls. `skim mcp --watch` also keeps the index current between calls.
+`skim mcp --root <repo>` serves ten tools over stdio and sends their usage (targets, which tool for which
+question, how to read answers) as the server's instructions at initialization:
+
+| Tool | Answers | CLI equivalents |
+| --- | --- | --- |
+| `skim_explore` | start here: a brief of the repo, a directory or a file; one symbol's context; or a search with the best matches' callers, callees and effects (`query`, `scope`, `depth` brief or deep) | `explore`, `overview`, `map`, `outline` |
+| `skim_discover` | where a name or text occurs: symbols, paths, code/comment/string lines | `discover`, `query symbol` |
+| `skim_context` | source, flow map, callers, callees and side effects of a target | `context` |
+| `skim_show` | numbered lines of files, ranges, symbols, sections, keys | `show` |
+| `skim_refs` | every reference to a symbol, grouped by file | `refs` |
+| `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `graph` |
+| `skim_slice` | forward, backward and intra slices | `slice` |
+| `skim_review` | uncommitted work (`mode`), or with `base`/`head` the blast radius of a range | `review`, `blast` |
+| `skim_check` | rule findings by risk | `check` |
+| `skim_audit` | OSV advisories for locked packages (network) | `audit` |
+
+Every tool refreshes the index first and accepts `budget`: both the text and the structured content (data,
+confidence, caveats, Next calls) are compacted to fit it. Next lines name only these ten tools.
+`skim compare`, `index` and `guide` stay CLI only. `skim mcp --watch` also keeps the index current between calls.
 
 ## Install targets and watch
 
