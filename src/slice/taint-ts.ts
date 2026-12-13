@@ -45,7 +45,46 @@ interface Ctx {
   ret: Val;
   /** Access chains an equality check holds to a constant here (ctx.headers.host === "a.com"): clean to read. */
   pinned: Set<string>;
+  /** States at the break statements of the innermost loop or switch, joined after it. */
+  breaks: State[] | undefined;
+  /** States at the continue statements of the innermost loop, joined after it. */
+  continues: State[] | undefined;
+  /** Callback method calls evaluated here, by receiver value: walking a call and then taking its value runs its callbacks once. */
+  callbackRuns: Map<ts.Node, { key: string; out: Val }>;
 }
+
+/** What a branch can change and a join merges: the variables, the receiver and the pinned chains. */
+interface State {
+  env: Map<ts.Symbol, Val>;
+  self: Val;
+  pinned: Set<string>;
+}
+
+/** A memoized run, and whether the depth limit cut it (or a run it reused) short when it ran at depth. */
+interface Memo {
+  run: Run;
+  depth: number;
+  truncated: boolean;
+}
+
+/**
+ * Array and promise methods that call their function arguments: map, flatMap and then yield what the callback
+ * returns, reduce its accumulator, filter its receiver, find an element, catch the receiver or what its callback
+ * returns, forEach, some and every nothing tainted.
+ */
+const CALLBACK_METHODS = new Map<string, "ret" | "recv" | "item" | "none" | "reduce" | "then" | "catch">([
+  ["map", "ret"],
+  ["flatMap", "ret"],
+  ["forEach", "none"],
+  ["filter", "recv"],
+  ["find", "item"],
+  ["some", "none"],
+  ["every", "none"],
+  ["reduce", "reduce"],
+  ["reduceRight", "reduce"],
+  ["then", "then"],
+  ["catch", "catch"],
+]);
 
 /** What a run of a function yields: its return value, and its receiver afterwards (a constructor's new object). */
 interface Run {
@@ -105,6 +144,7 @@ function rootIdentifier(e: ts.Expression): ts.Identifier | undefined {
   return undefined;
 }
 
+/** Whether a statement always leaves the code after it: return, throw, break or continue (a break's state is kept by its loop or switch). */
 function exits(s: ts.Statement): boolean {
   if (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakOrContinueStatement(s)) return true;
   if (ts.isBlock(s)) {
@@ -186,8 +226,10 @@ function staticPrefix(e: ts.Expression): string {
  * a sink in a helper. Unknown external calls propagate the taint of their arguments and receiver.
  */
 export class TsTaintAnalyzer {
-  private readonly memo = new Map<string, Run>();
+  private readonly memo = new Map<string, Memo>();
   private readonly active = new Set<string>();
+  /** Runs cut short by the depth limit so far: a run that saw one may miss hits a shallower call would find. */
+  private truncations = 0;
 
   constructor(
     private readonly cfg: CompiledTaint,
@@ -212,16 +254,26 @@ export class TsTaintAnalyzer {
 
   /**
    * Analyzes a function with the given parameter values and receiver; returns its return value and its receiver
-   * afterwards. A constructor parameter property (constructor(private name: string)) writes this.name.
+   * afterwards. A constructor parameter property (constructor(private name: string)) writes this.name. A memoized
+   * run's hits are already in this file's hits (and the key holds the sources, so they are the same findings); a
+   * run the depth limit cut short is redone from a shallower call, which may reach sinks it missed.
    */
   analyze(fn: Fn & { body: ts.Node }, file: string, params: readonly Val[], frames: readonly Frame[], self: Val = CLEAN): Run {
     const key = `${file}:${fn.pos}:${params.map(valKey).join("|")}:${valKey(self)}`;
     const done = this.memo.get(key);
-    if (done) return done;
+    if (done && (!done.truncated || frames.length >= done.depth)) {
+      if (done.truncated) this.truncations++;
+      return done.run;
+    }
     // a recursive or too deep call is not followed: it leaves its receiver as it was
-    if (this.active.has(key) || frames.length >= MAX_DEPTH) return { ret: CLEAN, self };
+    if (this.active.has(key)) return { ret: CLEAN, self };
+    if (frames.length >= MAX_DEPTH) {
+      this.truncations++;
+      return { ret: CLEAN, self };
+    }
     this.active.add(key);
-    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), self, frames: [...frames], ret: CLEAN, pinned: new Set() };
+    const cuts = this.truncations;
+    const ctx: Ctx = { fn, file, fnStart: this.line(fn), env: new Map(), self, frames: [...frames], ret: CLEAN, pinned: new Set(), breaks: undefined, continues: undefined, callbackRuns: new Map() };
     fn.parameters.forEach((p, i) => {
       const source = this.paramSource(p, file);
       const v = source.size > 0 ? joinVals(params[i], val(source)) : (params[i] ?? CLEAN);
@@ -235,7 +287,7 @@ export class TsTaintAnalyzer {
     }
     this.active.delete(key);
     const run = { ret: ctx.ret, self: ctx.self };
-    this.memo.set(key, run);
+    this.memo.set(key, { run, depth: frames.length, truncated: this.truncations > cuts });
     return run;
   }
 
@@ -394,13 +446,18 @@ export class TsTaintAnalyzer {
 
   /** The project function a call runs (a new expression: the class's constructor), when the checker resolves it to one with a body. */
   private callee(call: ts.CallExpression | ts.NewExpression): { fn: Fn & { body: ts.Node }; file: string } | undefined {
-    const x = unwrap(call.expression);
+    return this.functionAt(call.expression, ts.isNewExpression(call));
+  }
+
+  /** The project function an expression names (constructed: the class's constructor), when it has a body. */
+  private functionAt(e: ts.Expression, constructed: boolean): { fn: Fn & { body: ts.Node }; file: string } | undefined {
+    const x = unwrap(e);
     const nameNode = ts.isPropertyAccessExpression(x) ? x.name : ts.isIdentifier(x) ? x : undefined;
     let sym = nameNode && this.checker.getSymbolAtLocation(nameNode);
     if (sym && sym.flags & ts.SymbolFlags.Alias) sym = this.checker.getAliasedSymbol(sym);
     let d: ts.Node | undefined = sym?.valueDeclaration;
     if (d && (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d)) && d.initializer) d = d.initializer;
-    if (d && ts.isNewExpression(call) && ts.isClassLike(d)) d = d.members.find((m) => ts.isConstructorDeclaration(m) && m.body !== undefined);
+    if (d && constructed && ts.isClassLike(d)) d = d.members.find((m) => ts.isConstructorDeclaration(m) && m.body !== undefined);
     if (!d || !hasBody(d)) return undefined;
     const file = this.project.relPath(d.getSourceFile().fileName);
     return file !== null && this.project.isProjectFile(file) ? { fn: d, file } : undefined;
@@ -413,6 +470,8 @@ export class TsTaintAnalyzer {
    * taint of their arguments and receiver.
    */
   private evalCall(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): Val {
+    const callbacks = this.callbacks(call, ctx);
+    if (callbacks) return this.evalCallbacks(call as ts.CallExpression, callbacks, ctx);
     const info = this.callInfo(call);
     const lang = this.lang(ctx.file);
     const values = (call.arguments ?? []).map((a) => this.value(a, ctx));
@@ -438,6 +497,101 @@ export class TsTaintAnalyzer {
       return run.ret;
     }
     return val(union(...args, whole(receiver)));
+  }
+
+  /**
+   * The function arguments an array or promise method calls (CALLBACK_METHODS), when they all are functions: a
+   * function literal, a value of a callable type, or a sanitizer. undefined for other calls and for a project method
+   * of the same name, which runs as itself.
+   */
+  private callbacks(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): ts.Expression[] | undefined {
+    if (!ts.isCallExpression(call)) return undefined;
+    const x = unwrap(call.expression);
+    if (!ts.isPropertyAccessExpression(x) || !CALLBACK_METHODS.has(x.name.text)) return undefined;
+    const fns = call.arguments.slice(0, x.name.text === "then" ? 2 : 1);
+    if (fns.length === 0 || !fns.every((a) => this.isFunction(a, ctx)) || this.callee(call)) return undefined;
+    return fns;
+  }
+
+  private isFunction(e: ts.Expression, ctx: Ctx): boolean {
+    const x = unwrap(e);
+    if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) return true;
+    if (!ts.isIdentifier(x) && !ts.isPropertyAccessExpression(x)) return false;
+    return this.checker.getTypeAtLocation(x).getCallSignatures().length > 0 || this.sanitizerOf(x, ctx) !== undefined;
+  }
+
+  private sanitizerOf(fn: ts.Expression, ctx: Ctx) {
+    const chain = chainOf(fn) ?? "";
+    const info = { chain, member: chain.slice(chain.lastIndexOf(".") + 1), module: this.moduleOf(fn) };
+    const lang = this.lang(ctx.file);
+    return this.cfg.sanitizers.find((s) => applies(s, lang) && matchesCall(s, info));
+  }
+
+  /** A CALLBACK_METHODS call: its callbacks run with the receiver's elements (a promise: its value) bound to their parameters. */
+  private evalCallbacks(call: ts.CallExpression, fns: readonly ts.Expression[], ctx: Ctx): Val {
+    const x = unwrap(call.expression) as ts.PropertyAccessExpression;
+    const receiver = this.value(x.expression, ctx);
+    const key = valKey(receiver);
+    const done = ctx.callbackRuns.get(call);
+    if (done?.key === key) return done.out;
+    const out = this.runCallbacks(call, x.name.text, fns, receiver, ctx);
+    ctx.callbackRuns.set(call, { key, out });
+    return out;
+  }
+
+  private runCallbacks(call: ts.CallExpression, method: string, fns: readonly ts.Expression[], receiver: Val, ctx: Ctx): Val {
+    const item = val(whole(receiver));
+    const frames = [...ctx.frames, { file: ctx.file, fnStart: ctx.fnStart, at: this.line(call) }];
+    const run = (fn: ts.Expression, params: readonly Val[]) => this.runCallback(fn, params, frames, ctx);
+    switch (CALLBACK_METHODS.get(method)!) {
+      case "ret":
+        return run(fns[0]!, [item, CLEAN, receiver]);
+      case "recv":
+        run(fns[0]!, [item, CLEAN, receiver]);
+        return receiver;
+      case "item":
+        run(fns[0]!, [item, CLEAN, receiver]);
+        return item;
+      case "none":
+        run(fns[0]!, [item, CLEAN, receiver]);
+        return CLEAN;
+      case "reduce": {
+        // the accumulator starts as the initial value (else the first element), then holds what the callback returned
+        const init = call.arguments[1] ? this.value(call.arguments[1], ctx) : item;
+        const first = run(fns[0]!, [init, item, CLEAN, receiver]);
+        const acc = joinVals(init, first);
+        return valKey(acc) === valKey(init) ? acc : joinVals(acc, run(fns[0]!, [acc, item, CLEAN, receiver]));
+      }
+      case "then":
+        // a rejection reason is not the promise's value
+        return joinVals(run(fns[0]!, [receiver]), fns[1] ? run(fns[1], [CLEAN]) : CLEAN);
+      case "catch":
+        return joinVals(receiver, run(fns[0]!, [CLEAN]));
+    }
+  }
+
+  /**
+   * Runs a callback with the given parameter values and returns what it returns. A function literal runs in the
+   * enclosing environment, as a closure; a sanitizer cleans its first argument; a project function runs as a call;
+   * any other function passes its arguments through.
+   */
+  private runCallback(fn: ts.Expression, params: readonly Val[], frames: readonly Frame[], ctx: Ctx): Val {
+    const x = unwrap(fn);
+    if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) {
+      const ret = ctx.ret;
+      ctx.ret = CLEAN;
+      x.parameters.forEach((p, i) => this.bind(p.name, params[i] ?? CLEAN, ctx));
+      this.walk(x.body, ctx);
+      if (!ts.isBlock(x.body)) ctx.ret = joinVals(ctx.ret, this.value(x.body, ctx));
+      const out = ctx.ret;
+      ctx.ret = ret;
+      return out;
+    }
+    const sanitizer = this.sanitizerOf(x, ctx);
+    if (sanitizer) return val(without(whole(params[0] ?? CLEAN), sanitizer.rules));
+    const target = this.functionAt(x, false);
+    if (target) return this.analyze(target.fn, target.file, params, frames).ret;
+    return val(union(...params.map(whole)));
   }
 
   // ---------------------------------------------------------------- statements
@@ -466,6 +620,12 @@ export class TsTaintAnalyzer {
       return;
     }
     if (ts.isIfStatement(n)) return this.walkIf(n, ctx);
+    if (ts.isSwitchStatement(n)) return this.walkSwitch(n, ctx);
+    if (ts.isIterationStatement(n, false)) return this.walkLoop(n, ctx);
+    if (ts.isBreakStatement(n) || ts.isContinueStatement(n)) {
+      (ts.isBreakStatement(n) ? ctx.breaks : ctx.continues)?.push(this.snapshot(ctx));
+      return;
+    }
     if (ts.isReturnStatement(n)) {
       if (n.expression) {
         this.walk(n.expression, ctx);
@@ -484,11 +644,85 @@ export class TsTaintAnalyzer {
       }
       return;
     }
-    ts.forEachChild(n, (c) => this.walk(c, ctx));
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      // callbacks of array and promise methods run when the call is evaluated, with their parameters bound
+      const callbacks = this.callbacks(n, ctx);
+      ts.forEachChild(n, (c) => {
+        if (!callbacks?.includes(c as ts.Expression)) this.walk(c, ctx);
+      });
       this.evalCall(n, ctx);
       this.callSinks(n, ctx);
+      return;
     }
+    ts.forEachChild(n, (c) => this.walk(c, ctx));
+  }
+
+  private snapshot(ctx: Ctx): State {
+    return { env: new Map(ctx.env), self: ctx.self, pinned: new Set(ctx.pinned) };
+  }
+
+  private restore(ctx: Ctx, s: State): void {
+    ctx.env = new Map(s.env);
+    ctx.self = s.self;
+    ctx.pinned = new Set(s.pinned);
+  }
+
+  /** The state after code that may have reached it in any of states: each variable may hold any of its values; a chain stays pinned only if pinned in all. */
+  private join(states: readonly State[], fallback: State): State {
+    if (states.length === 0) return fallback;
+    if (states.length === 1) return states[0]!;
+    const env = new Map<ts.Symbol, Val>();
+    for (const s of new Set(states.flatMap((st) => [...st.env.keys()]))) {
+      const vs = states.map((st) => st.env.get(s));
+      env.set(s, vs.every((v) => v === vs[0]) ? vs[0]! : joinVals(...vs));
+    }
+    const selfs = states.map((st) => st.self);
+    const self = selfs.every((v) => v === selfs[0]) ? selfs[0]! : joinVals(...selfs);
+    const pinned = new Set([...states[0]!.pinned].filter((c) => states.every((st) => st.pinned.has(c))));
+    return { env, self, pinned };
+  }
+
+  /** Runs each arm from the same state (its setup first, e.g. a guard); afterwards the state joins the arms that do not exit. */
+  private branches(ctx: Ctx, arms: readonly { setup: (() => void) | undefined; body: ts.Statement | undefined }[]): void {
+    const before = this.snapshot(ctx);
+    const out: State[] = [];
+    for (const arm of arms) {
+      this.restore(ctx, before);
+      arm.setup?.();
+      if (arm.body) this.walk(arm.body, ctx);
+      if (!arm.body || !exits(arm.body)) out.push(this.snapshot(ctx));
+    }
+    this.restore(ctx, this.join(out, before));
+  }
+
+  /** Each clause starts from the state before the switch, joined with the clause falling into it; after: the breaks, the last clause, and no match without a default. */
+  private walkSwitch(n: ts.SwitchStatement, ctx: Ctx): void {
+    this.walk(n.expression, ctx);
+    const outer = ctx.breaks;
+    const breaks: State[] = (ctx.breaks = []);
+    const before = this.snapshot(ctx);
+    let fall: State | undefined;
+    for (const clause of n.caseBlock.clauses) {
+      this.restore(ctx, fall ? this.join([before, fall], before) : before);
+      if (ts.isCaseClause(clause)) this.walk(clause.expression, ctx);
+      for (const s of clause.statements) this.walk(s, ctx);
+      const last = clause.statements[clause.statements.length - 1];
+      fall = last && exits(last) ? undefined : this.snapshot(ctx);
+    }
+    ctx.breaks = outer;
+    const none = n.caseBlock.clauses.some(ts.isDefaultClause) ? [] : [before];
+    this.restore(ctx, this.join([...breaks, ...(fall ? [fall] : []), ...none], before));
+  }
+
+  /** A loop's body runs once; afterwards the state joins its end, its breaks and continues, and (but for do-while) no iteration. */
+  private walkLoop(n: ts.IterationStatement, ctx: Ctx): void {
+    const outer = [ctx.breaks, ctx.continues] as const;
+    const breaks: State[] = (ctx.breaks = []);
+    const continues: State[] = (ctx.continues = []);
+    const before = this.snapshot(ctx);
+    ts.forEachChild(n, (c) => this.walk(c, ctx));
+    [ctx.breaks, ctx.continues] = outer;
+    this.restore(ctx, this.join([this.snapshot(ctx), ...breaks, ...continues, ...(ts.isDoStatement(n) ? [] : [before])], before));
   }
 
   /**
@@ -503,48 +737,41 @@ export class TsTaintAnalyzer {
       negated = !negated;
       cond = unwrap(cond.operand);
     }
+    // the setup of the arm where the check holds
+    let holds: (() => void) | undefined;
+    let onTrue = true;
     const pinned = this.constantCheck(cond);
     if (pinned) {
-      const equal = pinned.equal !== negated;
-      const pin = () => this.pin(pinned.subject, ctx);
-      if (equal) this.withRestore(ctx, pin, () => this.walk(n.thenStatement, ctx));
-      else this.walk(n.thenStatement, ctx);
-      if (n.elseStatement) {
-        if (equal) this.walk(n.elseStatement, ctx);
-        else this.withRestore(ctx, pin, () => this.walk(n.elseStatement!, ctx));
+      holds = () => this.pin(pinned.subject, ctx);
+      onTrue = pinned.equal !== negated;
+    } else {
+      const guards: { symbol: ts.Symbol; rules: readonly string[] }[] = [];
+      if (ts.isCallExpression(cond) && ts.isPropertyAccessExpression(cond.expression)) {
+        const name = cond.expression.name.text;
+        const arg = cond.arguments[0];
+        const recv = rootIdentifier(cond.expression.expression);
+        if ((name === "includes" || name === "has" || name === "test") && arg && ts.isIdentifier(unwrap(arg))) {
+          const s = this.symbolOf(unwrap(arg) as ts.Identifier);
+          if (s) guards.push({ symbol: s, rules: this.cfg.membershipGuard });
+        } else if ((name === "startsWith" || name === "includes") && recv) {
+          const s = this.symbolOf(recv);
+          if (s) guards.push({ symbol: s, rules: name === "startsWith" ? this.cfg.prefixGuard : [] });
+        }
       }
-      if (!equal && !n.elseStatement && exits(n.thenStatement)) pin();
-      return;
+      if (guards.length > 0) {
+        holds = () => {
+          for (const g of guards) {
+            const v = ctx.env.get(g.symbol);
+            if (v) ctx.env.set(g.symbol, mapVal(v, (t) => without(t, g.rules)));
+          }
+        };
+        onTrue = !negated;
+      }
     }
-    const guards: { symbol: ts.Symbol; rules: readonly string[] }[] = [];
-    const cutVal = (v: Val, rules: readonly string[]) => mapVal(v, (t) => without(t, rules));
-    if (ts.isCallExpression(cond) && ts.isPropertyAccessExpression(cond.expression)) {
-      const name = cond.expression.name.text;
-      const arg = cond.arguments[0];
-      const recv = rootIdentifier(cond.expression.expression);
-      if ((name === "includes" || name === "has" || name === "test") && arg && ts.isIdentifier(unwrap(arg))) {
-        const s = this.symbolOf(unwrap(arg) as ts.Identifier);
-        if (s) guards.push({ symbol: s, rules: this.cfg.membershipGuard });
-      } else if ((name === "startsWith" || name === "includes") && recv) {
-        const s = this.symbolOf(recv);
-        if (s) guards.push({ symbol: s, rules: name === "startsWith" ? this.cfg.prefixGuard : [] });
-      }
-    }
-    const cut = () => {
-      const saved = guards.map((g) => [g.symbol, ctx.env.get(g.symbol)] as const);
-      for (const g of guards) {
-        const v = ctx.env.get(g.symbol);
-        if (v) ctx.env.set(g.symbol, cutVal(v, g.rules));
-      }
-      return saved;
-    };
-    if (!negated && guards.length > 0) {
-      const saved = cut();
-      this.walk(n.thenStatement, ctx);
-      for (const [s, t] of saved) if (t) ctx.env.set(s, t);
-    } else this.walk(n.thenStatement, ctx);
-    if (n.elseStatement) this.walk(n.elseStatement, ctx);
-    if (negated && !n.elseStatement && exits(n.thenStatement)) cut();
+    this.branches(ctx, [
+      { setup: onTrue ? holds : undefined, body: n.thenStatement },
+      { setup: onTrue ? undefined : holds, body: n.elseStatement },
+    ]);
   }
 
   /** The subject of x === "lit" or "lit" !== x (either side), and whether the check is an equality. */
@@ -570,18 +797,6 @@ export class TsTaintAnalyzer {
     }
     const chain = chainOf(x);
     if (chain !== undefined) ctx.pinned.add(chain);
-  }
-
-  /** Runs body after setup, then restores the variables and pinned chains setup changed. */
-  private withRestore(ctx: Ctx, setup: () => void, body: () => void): void {
-    const env = new Map(ctx.env);
-    const pinned = new Set(ctx.pinned);
-    setup();
-    const changed = [...ctx.env].filter(([s, v]) => env.get(s) !== v).map(([s]) => s);
-    const added = [...ctx.pinned].filter((c) => !pinned.has(c));
-    body();
-    for (const s of changed) ctx.env.set(s, env.get(s)!);
-    for (const c of added) ctx.pinned.delete(c);
   }
 
   private callSinks(call: ts.CallExpression | ts.NewExpression, ctx: Ctx): void {

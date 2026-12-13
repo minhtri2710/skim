@@ -705,3 +705,113 @@ describe("open redirect", () => {
   });
 });
 
+describe("TS taint through callbacks, branches and reused runs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skim-taint-cb-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  // each sink line is marked FLAG (tainted input reaches it) or SAFE
+  const files: Record<string, string> = {
+    "package.json": '{"name":"cb","private":true,"dependencies":{"express":"4","escape-html":"1"}}',
+    "src/app.ts": [
+      'import express from "express";',
+      'import { exec } from "child_process";',
+      'import escape from "escape-html";',
+      'import { d1, mid, run } from "./deep";',
+      "declare const el: { innerHTML: string };",
+      "const app = express();",
+      'app.post("/cb", (req, res) => {',
+      "  const names: string[] = req.body.names;",
+      '  names.forEach((n) => exec("ls " + n)); // FLAG',
+      '  const cmds = names.map((n) => "echo " + n);',
+      '  exec(cmds.join(" ")); // FLAG',
+      "  const ids = names.map(Number);",
+      '  exec("kill " + ids.join(" ")); // SAFE',
+      "  const nums = names.map((n) => parseInt(n, 10));",
+      '  exec("kill " + nums.join(" ")); // SAFE',
+      '  el.innerHTML = names.map(escape).join(""); // SAFE',
+      '  el.innerHTML = names.filter((n) => n.length > 2).join(""); // FLAG',
+      "  Promise.resolve(req.body.cmd).then((c) => exec(c)); // FLAG",
+      "  Promise.resolve(req.body.cmd).catch((err) => exec(String(err))); // SAFE",
+      '  res.send("ok");',
+      "});",
+      'app.post("/if", (req, res) => {',
+      "  let a = req.body.a;",
+      "  if (req.body.flag) {",
+      '    a = "fixed";',
+      "  } else {",
+      "    exec(a); // FLAG",
+      "  }",
+      "  let b = req.body.b;",
+      '  if (req.body.flag) b = "fixed";',
+      "  exec(b); // FLAG",
+      '  let c = "safe";',
+      "  if (req.body.flag) {",
+      "    c = req.body.c;",
+      "    exec(c); // FLAG",
+      "    return;",
+      "  }",
+      "  exec(c); // SAFE",
+      '  res.send("ok");',
+      "});",
+      'app.post("/switch", (req, res) => {',
+      "  let e = req.body.e;",
+      "  switch (req.body.kind) {",
+      '    case "a":',
+      '      e = "fixed";',
+      "      break;",
+      '    case "b":',
+      "      exec(e); // FLAG",
+      "      break;",
+      "  }",
+      '  let g = "safe";',
+      "  switch (req.body.kind) {",
+      '    case "a":',
+      "      g = req.body.g;",
+      "      exec(g); // FLAG",
+      "      return;",
+      "    default:",
+      "      exec(g); // SAFE",
+      "  }",
+      "  exec(g); // SAFE",
+      '  res.send("ok");',
+      "});",
+      'app.post("/deep", (req, res) => {',
+      "  const x = req.body.x;",
+      "  d1(x);",
+      "  mid(x);",
+      "  run(req.body.y);",
+      '  res.send("ok");',
+      "});",
+    ].join("\n"),
+    // reached through d1 the sink is past the depth limit; the direct mid(x) call must not reuse that cut-short run
+    "src/deep.ts": [
+      'import { exec } from "child_process";',
+      "export function run(cmd: string) {",
+      "  exec(cmd); // FLAG",
+      "}",
+      "export function mid(c: string) { run(c); }",
+      "export function d4(c: string) { mid(c); }",
+      "export function d3(c: string) { d4(c); }",
+      "export function d2(c: string) { d3(c); }",
+      "export function d1(c: string) { d2(c); }",
+    ].join("\n"),
+  };
+
+  test("callbacks get their receiver's taint, branches do not leak into each other, and a run cut short is redone", async () => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    const store = openDatabase(":memory:");
+    await indexAt(dir, store);
+    const found = (await runChecks(loadWorkspace(dir), store)).filter((f) => f.ruleId.startsWith("taint:"));
+    const got = [...new Set(found.map((f) => `${f.location.file}:${f.location.startLine}`))].sort();
+    const marked = (marker: RegExp) =>
+      Object.entries(files)
+        .flatMap(([file, text]) => text.split("\n").flatMap((l, i) => (marker.test(l) ? [`${file}:${i + 1}`] : [])))
+        .sort();
+    expect(got).toEqual(marked(/\/\/ FLAG$/));
+    // the helper reached from three call sites reports each source that reaches it
+    const sources = found.filter((f) => f.location.file === "src/deep.ts").map((f) => (f.evidence as { source: { text: string } }).source.text);
+    expect(sources.sort()).toEqual(["req.body.x", "req.body.y"]);
+  });
+});
