@@ -1,0 +1,176 @@
+//! One change under analysis: its diff, blast radius, findings and drift (src/review/change.ts).
+
+use std::collections::HashMap;
+
+use super::drift::{ArchitectureDrift, CoChangeSource, architecture_drift};
+use crate::blast::blast::{BlastReport, blast_radius};
+use crate::blast::git::{FileDiff, Revision, diff, index_revision, path_map, revision_label};
+use crate::error::Result;
+use crate::git::{Repo, repo_of};
+use crate::jsre::JsRegex;
+use crate::model::FindingFact;
+use crate::slice::graph::CallGraph;
+use crate::store::Store;
+use crate::workspace::Workspace;
+
+/// The session state a change analysis reads.
+pub struct ChangeContext<'a> {
+    pub root: &'a str,
+    pub store: &'a Store,
+    pub workspace: &'a Workspace,
+}
+
+pub struct FindingDiff {
+    /// Findings of head that base does not have.
+    pub introduced: Vec<FindingFact>,
+    /// Findings of base that head no longer has.
+    pub resolved: Vec<FindingFact>,
+    /// Pairs with a new id but the same rule, file and message: the code moved, the finding did not change.
+    pub moved: usize,
+}
+
+/// Findings are matched by id first. An id covers the location, so an unmatched head finding whose rule, file
+/// and message equal an unmatched base finding is the same finding on shifted lines, not a new one.
+pub fn diff_findings(base: &[FindingFact], head: &[FindingFact]) -> FindingDiff {
+    let key = |f: &FindingFact| format!("{}\0{}\0{}", f.rule_id, f.location.file, f.message);
+    let base_ids: std::collections::HashSet<&str> = base.iter().map(|f| f.id.as_str()).collect();
+    let head_ids: std::collections::HashSet<&str> = head.iter().map(|f| f.id.as_str()).collect();
+    let left_base: Vec<&FindingFact> = base
+        .iter()
+        .filter(|f| !head_ids.contains(f.id.as_str()))
+        .collect();
+    let mut pool: HashMap<String, usize> = HashMap::new();
+    for f in &left_base {
+        *pool.entry(key(f)).or_default() += 1;
+    }
+    let mut consumed: HashMap<String, usize> = HashMap::new();
+    let mut introduced = Vec::new();
+    for f in head {
+        if base_ids.contains(f.id.as_str()) {
+            continue;
+        }
+        let k = key(f);
+        if pool.get(&k).copied().unwrap_or(0) > consumed.get(&k).copied().unwrap_or(0) {
+            *consumed.entry(k).or_default() += 1;
+        } else {
+            introduced.push(f.clone());
+        }
+    }
+    let moved = consumed.values().sum();
+    let mut resolved = Vec::new();
+    for f in left_base {
+        let k = key(f);
+        let left = consumed.get(&k).copied().unwrap_or(0);
+        if left == 0 {
+            resolved.push(f.clone());
+        } else {
+            consumed.insert(k, left - 1);
+        }
+    }
+    FindingDiff {
+        introduced,
+        resolved,
+        moved,
+    }
+}
+
+pub struct Change {
+    pub repo: Repo,
+    pub base: String,
+    pub head: Revision,
+    pub diffs: Vec<FileDiff>,
+    pub report: BlastReport,
+    /// Findings of the head revision (for the working tree: the current rules on the current index).
+    pub head_findings: Vec<FindingFact>,
+    pub findings: FindingDiff,
+    /// Architecture drift between the base and head indexes (with findings only).
+    pub drift: Option<ArchitectureDrift>,
+}
+
+/// Blast radius of one change, and with with_findings the finding diff; base (and committed or staged head)
+/// indexes and findings come from the per-revision cache.
+pub fn analyze_change(
+    session: &ChangeContext,
+    base: &str,
+    head: &Revision,
+    with_findings: bool,
+) -> Result<Change> {
+    let repo = repo_of(session.root)?;
+    let paths = path_map(session.workspace, &repo);
+    let diffs = diff(&repo, &paths, base, head)?;
+    let ws = session.workspace;
+    let base_store = index_revision(ws, &repo, &Revision::Commit(base.to_string()), "base")?;
+    let head_owned: Option<Store> = if *head == Revision::Worktree {
+        None
+    } else {
+        Some(index_revision(ws, &repo, head, "head")?)
+    };
+    let head_store: &Store = head_owned.as_ref().unwrap_or(session.store);
+    let tests = JsRegex::new(
+        &crate::js::to_display(session.workspace.config.get("testFiles")),
+        "",
+    )
+    .map_err(|e| e.to_string())?;
+    let report = blast_radius(
+        &base_store,
+        head_store,
+        &diffs,
+        base,
+        &revision_label(head),
+        &|file| tests.test(file),
+    )?;
+    if !with_findings {
+        return Ok(Change {
+            repo,
+            base: base.into(),
+            head: head.clone(),
+            diffs,
+            report,
+            head_findings: vec![],
+            findings: FindingDiff {
+                introduced: vec![],
+                resolved: vec![],
+                moved: 0,
+            },
+            drift: None,
+        });
+    }
+    let head_findings = if *head == Revision::Worktree {
+        let graph = CallGraph::new(session.store);
+        crate::rules::check::run_checks(ws, session.store, &ws.root, &graph)?
+    } else {
+        head_store.list_findings()?
+    };
+    let drift = architecture_drift(
+        &base_store,
+        head_store,
+        &report.changed_files,
+        Some(CoChangeSource {
+            repo: &repo,
+            base,
+            to_logical: &|p| paths.to_logical(p),
+        }),
+    )?;
+    let findings = diff_findings(&base_store.list_findings()?, &head_findings);
+    Ok(Change {
+        repo,
+        base: base.into(),
+        head: head.clone(),
+        diffs,
+        report,
+        head_findings,
+        findings,
+        drift: Some(drift),
+    })
+}
+
+/// Findings of the base revision (rules of that revision, run on its sources).
+pub fn base_findings(session: &ChangeContext, base: &str) -> Result<Vec<FindingFact>> {
+    let store = index_revision(
+        session.workspace,
+        &repo_of(session.root)?,
+        &Revision::Commit(base.to_string()),
+        "base",
+    )?;
+    Ok(store.list_findings()?)
+}

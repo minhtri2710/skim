@@ -5,6 +5,7 @@
   "main": "src/server.ts",
   "dependencies": {
     "express": "^4.21.2",
+    "kafkajs": "^2.2.4",
     "pg": "^8.13.1"
   },
   "devDependencies": {

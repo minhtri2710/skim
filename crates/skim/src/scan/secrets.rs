@@ -1,0 +1,312 @@
+//! Secret scanner (src/scan/secrets.ts): provider formats, generic credential assignments and committed env files.
+
+use super::{ScanHit, basename, entropy, redact};
+use crate::js::{self, Object, Value};
+use crate::jsre::{Captures, JsRegex};
+
+struct SecretPattern {
+    id: &'static str,
+    name: &'static str,
+    re: &'static JsRegex,
+    /// Capture group holding the secret; 0 for the whole match.
+    group: usize,
+    confidence: f64,
+}
+
+fn patterns() -> [SecretPattern; 9] {
+    [
+        SecretPattern {
+            id: "aws-access-key",
+            name: "AWS access key id",
+            re: crate::re!(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "github-token",
+            name: "GitHub token",
+            re: crate::re!(r"\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "gitlab-token",
+            name: "GitLab token",
+            re: crate::re!(r"\b(glpat-[A-Za-z0-9_-]{20})\b"),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "slack-token",
+            name: "Slack token or webhook",
+            re: crate::re!(
+                r"\b(xox[abprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,})"
+            ),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "stripe-key",
+            name: "Stripe secret key",
+            re: crate::re!(r"\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b"),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "openai-key",
+            name: "OpenAI API key",
+            re: crate::re!(
+                r"\b(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,})\b"
+            ),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "google-api-key",
+            name: "Google API key",
+            re: crate::re!(r"\b(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "private-key",
+            name: "private key block",
+            re: crate::re!(
+                r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----)"
+            ),
+            group: 1,
+            confidence: 1.0,
+        },
+        SecretPattern {
+            id: "jwt",
+            name: "JSON Web Token",
+            re: crate::re!(r"\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"),
+            group: 1,
+            confidence: 0.9,
+        },
+    ]
+}
+
+const SECRET_KEY: &str = r"[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth)[\w.-]*";
+
+/// key = "value" or key: 'value' in code and config.
+fn generic_quoted() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        JsRegex::new(
+            &format!(r#"["']?({SECRET_KEY})["']?\s*(?::=|=>|[:=])\s*(["'`])([^"'`\s]{{16,}})\2"#),
+            "gi",
+        )
+        .unwrap()
+    });
+    &R
+}
+
+/// KEY=value in env, properties and ini files, where values are unquoted.
+fn generic_bare() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        JsRegex::new(
+            &format!(r#"^\s*(?:export\s+)?({SECRET_KEY})\s*[:=]\s*["']?([^"'\s#]{{16,}})"#),
+            "gi",
+        )
+        .unwrap()
+    });
+    &R
+}
+
+const MIN_ENTROPY: f64 = 3.5;
+
+/// Values a credential-named key holds that are not credentials: endpoints, addresses, file paths and identifier words.
+fn not_a_credential(value: &str) -> bool {
+    crate::re!(r"[()[\]{}\\|<>;,\s]|^\$|^%\(").test(value)
+        || crate::re!(r"^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)", "i").test(value)
+        || crate::re!(r"^[^@\s]+@[\w-]+(\.[\w-]+)+$").test(value)
+        || crate::re!(r"^(?:\.{1,2}\/)?(?:[\w@.-]+\/)+[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,5}$")
+            .test(value)
+        || crate::re!(r"^(?:[A-Za-z]+(?:[_.-][A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]*)+)$")
+            .test(value)
+}
+
+pub fn is_env_file(file: &str) -> bool {
+    let name = basename(file);
+    crate::re!(r"^\.env(\..+)?$").test(name)
+        && !crate::re!(r"\.(example|sample|template|dist|defaults)$").test(name)
+}
+
+pub struct SecretOptions<'a> {
+    pub severity: String,
+    pub allow: &'a [JsRegex],
+}
+
+/// Every match of a global regex (String.prototype.matchAll).
+pub fn match_all(re: &JsRegex, text: &str) -> Vec<Captures> {
+    let len = js::utf16_len(text);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at <= len {
+        let Some(m) = re.exec_at(text, at) else { break };
+        at = if m.end() == m.start() {
+            m.end() + 1
+        } else {
+            m.end()
+        };
+        out.push(m);
+    }
+    out
+}
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn index_of(hay: &[u16], needle: &[u16], last: bool) -> usize {
+    if needle.is_empty() {
+        return if last { hay.len() } else { 0 };
+    }
+    let mut it = (0..=hay.len().saturating_sub(needle.len()))
+        .filter(|i| hay[*i..*i + needle.len()] == *needle);
+    if last {
+        it.next_back().unwrap_or(0)
+    } else {
+        it.next().unwrap_or(0)
+    }
+}
+
+/// Number(x.toFixed(2)) for a non-negative x.
+fn to_fixed2(x: f64) -> f64 {
+    let eighths = x * 8.0;
+    if eighths.fract() == 0.0 && (eighths as i64) % 2 == 1 {
+        return (x * 100.0).ceil() / 100.0;
+    }
+    format!("{x:.2}").parse().unwrap()
+}
+
+fn hit(
+    file: &str,
+    line: i64,
+    col: i64,
+    id: &str,
+    name: &str,
+    value: &str,
+    opts: &SecretOptions,
+    confidence: f64,
+    extra: Vec<(&str, Value)>,
+) -> ScanHit {
+    let shown = redact(value);
+    let mut evidence = Object::new();
+    evidence.insert("kind".into(), Value::str(name));
+    evidence.insert("redacted".into(), Value::str(shown.clone()));
+    evidence.insert("length".into(), Value::Number(js::utf16_len(value) as f64));
+    for (k, v) in extra {
+        evidence.insert(k.into(), v);
+    }
+    ScanHit {
+        rule_id: format!("secrets:{id}"),
+        severity: opts.severity.clone(),
+        file: file.to_string(),
+        line,
+        col,
+        message: format!(
+            "{name} {shown} in {file}:{line}; rotate it and load it from the environment or a secret store"
+        ),
+        evidence,
+        confidence,
+        detail: None,
+    }
+}
+
+/// Secret findings in one text file; values matching an allow regex (known test values) are skipped.
+pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit> {
+    let mut out = Vec::new();
+    let env_like = crate::re!(r"^\.env(\..+)?$|\.(properties|ini|cfg|conf)$").test(basename(file));
+    let allowed = |v: &str| opts.allow.iter().any(|re| re.test(v));
+    let pats = patterns();
+    for (i, line_text) in crate::re!(r"\r?\n")
+        .split(text)
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .enumerate()
+    {
+        let line = i as i64 + 1;
+        let mut taken: Vec<(usize, usize)> = Vec::new();
+        for p in &pats {
+            for m in match_all(p.re, &line_text) {
+                let value = m.get(p.group).unwrap_or_default();
+                let whole = units(&m.get(0).unwrap_or_default());
+                let start = m.start() + index_of(&whole, &units(&value), false);
+                if allowed(&value) {
+                    continue;
+                }
+                taken.push((start, start + js::utf16_len(&value)));
+                out.push(hit(
+                    file,
+                    line,
+                    start as i64 + 1,
+                    p.id,
+                    p.name,
+                    &value,
+                    opts,
+                    p.confidence,
+                    vec![],
+                ));
+            }
+        }
+        let quoted = generic_quoted();
+        let generic: Vec<&JsRegex> = if env_like {
+            vec![quoted, generic_bare()]
+        } else {
+            vec![quoted]
+        };
+        for re in generic {
+            let is_quoted = std::ptr::eq(re, quoted);
+            for m in match_all(re, &line_text) {
+                let value = m.get(if is_quoted { 3 } else { 2 }).unwrap_or_default();
+                let whole = units(&m.get(0).unwrap_or_default());
+                let start = m.start() + index_of(&whole, &units(&value), true);
+                let len = js::utf16_len(&value);
+                if taken.iter().any(|(a, b)| start < *b && *a < start + len) {
+                    continue;
+                }
+                if allowed(&value) || entropy(&value) < MIN_ENTROPY || not_a_credential(&value) {
+                    continue;
+                }
+                taken.push((start, start + len));
+                let key = m.get(1).unwrap_or_default();
+                let extra = vec![
+                    ("key", Value::str(key.clone())),
+                    ("entropy", Value::Number(to_fixed2(entropy(&value)))),
+                ];
+                out.push(hit(
+                    file,
+                    line,
+                    start as i64 + 1,
+                    "generic",
+                    &format!("hard-coded credential in {key}"),
+                    &value,
+                    opts,
+                    0.7,
+                    extra,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A committed env file is a secret leak even when its values are not recognized.
+pub fn env_file_hit(file: &str, severity: &str) -> ScanHit {
+    let mut evidence = Object::new();
+    evidence.insert("kind".into(), Value::str("env file committed to git"));
+    ScanHit {
+        rule_id: "secrets:env-file".into(),
+        severity: severity.to_string(),
+        file: file.to_string(),
+        line: 1,
+        col: 1,
+        message: format!(
+            "{file} is committed to git; env files hold credentials and belong in .gitignore (commit a .env.example instead)"
+        ),
+        evidence,
+        confidence: 1.0,
+        detail: None,
+    }
+}

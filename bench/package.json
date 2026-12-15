@@ -1,0 +1,19 @@
+{
+  "name": "skim-bench",
+  "private": true,
+  "type": "module",
+  "description": "Benchmark harness only; the product is the Rust binary built from the repository root.",
+  "scripts": {
+    "bench": "bun run.ts",
+    "bench:sample": "bun sample.ts",
+    "bench:mcp": "bun mcp.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "*"
+  }
+}

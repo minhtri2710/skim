@@ -1,0 +1,1128 @@
+[
+ {
+  "name": "single",
+  "files": {
+   "a.css": "a{}",
+   "b/c.pl": "print 1;",
+   "b/d.pm": "1;",
+   "package.json": "{\"name\":\"x\",\"dependencies\":{\"y\":\"1\"}}",
+   "yarn.lock": "# lock",
+   "go.mod": "module x",
+   "x.toString": "t",
+   "ignored/z.css": "z{}",
+   ".skim-rules.yaml": "exclude: ['^ignored/']\nexoticRequireStrings: [load]\n",
+   "openapi.yaml": "openapi: 3\npaths:\n  /p/{id}:\n    post: {}\n"
+  },
+  "steps": [
+   {},
+   {},
+   {
+    "write": {
+     "a.css": "a{b:c}"
+    },
+    "mtime": 1000000050
+   },
+   {
+    "remove": [
+     "b/d.pm"
+    ]
+   },
+   {
+    "write": {
+     "go.mod": "module y"
+    },
+    "mtime": 1000000060
+   },
+   {
+    "write": {
+     "n.css": "n{}"
+    },
+    "mtime": 1000000070
+   }
+  ],
+  "results": [
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [
+      "a.css",
+      "b/c.pl",
+      "b/d.pm"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": [
+      "a.css",
+      "b/c.pl",
+      "b/d.pm"
+     ]
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "5f546eb4606b5c2b7d2a449a5cc2bbb477ed5a246c7051ce871b12f2dbfc8419",
+       "merkle_hash": "82308b378fc775134bf13716086fdda108e19756d99e7a398221478089376f83"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "b13efb1436b9c0c7ac430d54f881bf37d2149e985b346d9e6475d55181d818da"
+      },
+      {
+       "path": "b/d.pm",
+       "project": "",
+       "language": "perl",
+       "content_hash": "0889a34434e586e918436027c4e8b4c3380f84643731bdeb57024adb8745cf53",
+       "merkle_hash": "5ce385b1fbb1f1d664662fb157097aeb69f25801b187d1bd2d4169acd08b9458"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/d.pm",
+      "size": 2,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": []
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "5f546eb4606b5c2b7d2a449a5cc2bbb477ed5a246c7051ce871b12f2dbfc8419",
+       "merkle_hash": "82308b378fc775134bf13716086fdda108e19756d99e7a398221478089376f83"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "b13efb1436b9c0c7ac430d54f881bf37d2149e985b346d9e6475d55181d818da"
+      },
+      {
+       "path": "b/d.pm",
+       "project": "",
+       "language": "perl",
+       "content_hash": "0889a34434e586e918436027c4e8b4c3380f84643731bdeb57024adb8745cf53",
+       "merkle_hash": "5ce385b1fbb1f1d664662fb157097aeb69f25801b187d1bd2d4169acd08b9458"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/d.pm",
+      "size": 2,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [
+      "a.css"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": [
+      "a.css"
+     ]
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "d1c45455844ac0dc279758647e43c68e486dd7a6f4dfd4e315d2739977c52b6a",
+       "merkle_hash": "0be77e14fc17dc710b5e6331882a50f7c13e76740d7b9010bd83496ac9a02764"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "b13efb1436b9c0c7ac430d54f881bf37d2149e985b346d9e6475d55181d818da"
+      },
+      {
+       "path": "b/d.pm",
+       "project": "",
+       "language": "perl",
+       "content_hash": "0889a34434e586e918436027c4e8b4c3380f84643731bdeb57024adb8745cf53",
+       "merkle_hash": "5ce385b1fbb1f1d664662fb157097aeb69f25801b187d1bd2d4169acd08b9458"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 6,
+      "mtimeMs": 1000000050000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     },
+     {
+      "path": "b/d.pm",
+      "size": 2,
+      "mtimeMs": 1000000000000,
+      "depsKey": "00e0d1a059699068f47ab253fb3c02c6192021ecc75bd4493568e6015558ebb1",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 2,
+     "reextracted": [],
+     "removed": [
+      "b/d.pm"
+     ],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": []
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "d1c45455844ac0dc279758647e43c68e486dd7a6f4dfd4e315d2739977c52b6a",
+       "merkle_hash": "0be77e14fc17dc710b5e6331882a50f7c13e76740d7b9010bd83496ac9a02764"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "b13efb1436b9c0c7ac430d54f881bf37d2149e985b346d9e6475d55181d818da"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 6,
+      "mtimeMs": 1000000050000,
+      "depsKey": "360a8a314fd2de8a604ad2839efd572510de31049384cf7ad676613cfe6d74ba",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "360a8a314fd2de8a604ad2839efd572510de31049384cf7ad676613cfe6d74ba",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 2,
+     "reextracted": [
+      "a.css",
+      "b/c.pl"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": []
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "d1c45455844ac0dc279758647e43c68e486dd7a6f4dfd4e315d2739977c52b6a",
+       "merkle_hash": "22ccb49f109aacb579cdff5e049f2552a0defcae4da62db70303ada1c255c2a8"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "189a9184b13ff55d4cb0584af9b108ef00722fb4484b9234242497bc4d5d76a0"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 6,
+      "mtimeMs": 1000000050000,
+      "depsKey": "e742221ec180d557922fe6c1cd5dfefc78bd9c8bda850bcd503efe7fb87167a3",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "e742221ec180d557922fe6c1cd5dfefc78bd9c8bda850bcd503efe7fb87167a3",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [
+      "n.css"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": [
+      "n.css"
+     ]
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "d1c45455844ac0dc279758647e43c68e486dd7a6f4dfd4e315d2739977c52b6a",
+       "merkle_hash": "22ccb49f109aacb579cdff5e049f2552a0defcae4da62db70303ada1c255c2a8"
+      },
+      {
+       "path": "b/c.pl",
+       "project": "",
+       "language": "perl",
+       "content_hash": "8790edfe187b07fa9bc29f08cef49f0002ef85cc2db1ff42a98307f4835a8165",
+       "merkle_hash": "189a9184b13ff55d4cb0584af9b108ef00722fb4484b9234242497bc4d5d76a0"
+      },
+      {
+       "path": "n.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "4ced666aba92fe7cc6ae8655c97800046b86a33b12c48a6289d78f1306048315",
+       "merkle_hash": "0003ff80eb2885dff6335e9f8b4fbe2faaf23cb4cc3ea88ed57efa0a3b0bc06f"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": "package.json"
+      }
+     ],
+     "components": [],
+     "routes": [
+      {
+       "service": "(root)",
+       "method": "POST",
+       "path": "/p/{}",
+       "handler_id": "",
+       "api": "",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "openapi.yaml",
+       "prov_start_line": 4,
+       "prov_end_line": 4,
+       "prov_confidence": 1,
+       "prov_detail": "POST /p/{id}"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 6,
+      "mtimeMs": 1000000050000,
+      "depsKey": "b487e653e2f1f5b97b4e4cf6ac04fbc8fe25e3261516c6844b616f96706e68c8",
+      "deps": []
+     },
+     {
+      "path": "b/c.pl",
+      "size": 8,
+      "mtimeMs": 1000000000000,
+      "depsKey": "b487e653e2f1f5b97b4e4cf6ac04fbc8fe25e3261516c6844b616f96706e68c8",
+      "deps": []
+     },
+     {
+      "path": "n.css",
+      "size": 3,
+      "mtimeMs": 1000000070000,
+      "depsKey": "b487e653e2f1f5b97b4e4cf6ac04fbc8fe25e3261516c6844b616f96706e68c8",
+      "deps": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "multi",
+  "files": {
+   "package.json": "{\"workspaces\":[\"apps/*\"]}",
+   "skim.workspace.yaml": "projects:\n  - { name: web, path: apps/web }\n  - { name: api, path: apps/api }\n",
+   "apps/web/package.json": "{}",
+   "apps/web/s.css": "s{}",
+   "apps/web/bun.lock": "{}",
+   "apps/api/s.css": "s{}",
+   "apps/api/catalog-info.yaml": "kind: Component\nmetadata: {name: api-svc}\nspec: {owner: team-a, providesApis: [api]}\n---\nkind: API\nmetadata: {name: api}\nspec:\n  definition: |\n    openapi: 3\n    paths:\n      /a:\n        get: {}\n",
+   "apps/api/lib/m.pl": "1"
+  },
+  "steps": [
+   {},
+   {
+    "write": {
+     "package.json": "{\"workspaces\":[\"apps/**\"]}"
+    },
+    "mtime": 1000000080
+   },
+   {
+    "write": {
+     "skim.workspace.yaml": "projects:\n  - { name: web, path: apps/web }\n"
+    }
+   }
+  ],
+  "results": [
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [
+      "api/lib/m.pl",
+      "api/s.css",
+      "web/s.css"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 2,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": [
+      "api/lib/m.pl",
+      "api/s.css",
+      "web/s.css"
+     ]
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "api",
+       "path": "apps/api"
+      },
+      {
+       "name": "web",
+       "path": "apps/web"
+      }
+     ],
+     "files": [
+      {
+       "path": "api/lib/m.pl",
+       "project": "api",
+       "language": "perl",
+       "content_hash": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+       "merkle_hash": "8e61b54bb62194a821aaf0ca64cbeb9d1695606148c2d2866112eea84f355701"
+      },
+      {
+       "path": "api/s.css",
+       "project": "api",
+       "language": "css",
+       "content_hash": "db42bb8c91b2a090542c6dc97a3477b206a8d36f27a96c3f06645afa7dc669cf",
+       "merkle_hash": "43abe2c387bbadb478b8f6aaeabd3eab43fc719beed9286fb1c046bce1d119c5"
+      },
+      {
+       "path": "web/s.css",
+       "project": "web",
+       "language": "css",
+       "content_hash": "db42bb8c91b2a090542c6dc97a3477b206a8d36f27a96c3f06645afa7dc669cf",
+       "merkle_hash": "a48ddfa6b72bf7b04afe26b02f0b30cf88cfc85a8a3882ac657b1d0d3c558910"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "api-svc",
+       "dir": "api/",
+       "manifest": ""
+      },
+      {
+       "name": "web",
+       "dir": "web/",
+       "manifest": "web/package.json"
+      }
+     ],
+     "components": [
+      {
+       "service": "api-svc",
+       "owner": "team-a",
+       "system": "",
+       "lifecycle": "",
+       "provides_apis": "[\"api\"]",
+       "consumes_apis": "[]",
+       "prov_source": "declaration",
+       "prov_file": "api/catalog-info.yaml",
+       "prov_start_line": 1,
+       "prov_end_line": 3,
+       "prov_confidence": 1,
+       "prov_detail": "Component api-svc"
+      }
+     ],
+     "routes": [
+      {
+       "service": "api-svc",
+       "method": "GET",
+       "path": "/a",
+       "handler_id": "",
+       "api": "api",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "api/catalog-info.yaml",
+       "prov_start_line": 12,
+       "prov_end_line": 12,
+       "prov_confidence": 1,
+       "prov_detail": "GET /a"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "api/lib/m.pl",
+      "size": 1,
+      "mtimeMs": 1000000000000,
+      "depsKey": "b4c12ccbe0eb5e268776c8579529862f27cc628ed44f930de266f407bd4a828c",
+      "deps": []
+     },
+     {
+      "path": "api/s.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "b4c12ccbe0eb5e268776c8579529862f27cc628ed44f930de266f407bd4a828c",
+      "deps": []
+     },
+     {
+      "path": "web/s.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "6fc79b9fa029699279e68651156ab04170089738d2888dc0541733d335bafcb8",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 3,
+     "reextracted": [
+      "api/lib/m.pl",
+      "api/s.css",
+      "web/s.css"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 2,
+     "routes": 1,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": []
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "api",
+       "path": "apps/api"
+      },
+      {
+       "name": "web",
+       "path": "apps/web"
+      }
+     ],
+     "files": [
+      {
+       "path": "api/lib/m.pl",
+       "project": "api",
+       "language": "perl",
+       "content_hash": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+       "merkle_hash": "56df1fb9aa57a14f7ec4f6e6e161bce7def85c1f1db96e3d693ae4c0110c698b"
+      },
+      {
+       "path": "api/s.css",
+       "project": "api",
+       "language": "css",
+       "content_hash": "db42bb8c91b2a090542c6dc97a3477b206a8d36f27a96c3f06645afa7dc669cf",
+       "merkle_hash": "cd11f4a25282836736389669708274c878767d64556c10c2a43ccde352759ae8"
+      },
+      {
+       "path": "web/s.css",
+       "project": "web",
+       "language": "css",
+       "content_hash": "db42bb8c91b2a090542c6dc97a3477b206a8d36f27a96c3f06645afa7dc669cf",
+       "merkle_hash": "f72e1e33d73fdf40ac51efb6f4ef45dadf90990264e346fa0a77d53fe6943b42"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "api-svc",
+       "dir": "api/",
+       "manifest": ""
+      },
+      {
+       "name": "web",
+       "dir": "web/",
+       "manifest": "web/package.json"
+      }
+     ],
+     "components": [
+      {
+       "service": "api-svc",
+       "owner": "team-a",
+       "system": "",
+       "lifecycle": "",
+       "provides_apis": "[\"api\"]",
+       "consumes_apis": "[]",
+       "prov_source": "declaration",
+       "prov_file": "api/catalog-info.yaml",
+       "prov_start_line": 1,
+       "prov_end_line": 3,
+       "prov_confidence": 1,
+       "prov_detail": "Component api-svc"
+      }
+     ],
+     "routes": [
+      {
+       "service": "api-svc",
+       "method": "GET",
+       "path": "/a",
+       "handler_id": "",
+       "api": "api",
+       "deprecated": 0,
+       "schema_hash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+       "prov_source": "declaration",
+       "prov_file": "api/catalog-info.yaml",
+       "prov_start_line": 12,
+       "prov_end_line": 12,
+       "prov_confidence": 1,
+       "prov_detail": "GET /a"
+      }
+     ],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "api/lib/m.pl",
+      "size": 1,
+      "mtimeMs": 1000000000000,
+      "depsKey": "b7a9c23615991618d1d66db9cb84b67bdcb794c16e72869b538c4f0afffc7564",
+      "deps": []
+     },
+     {
+      "path": "api/s.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "b7a9c23615991618d1d66db9cb84b67bdcb794c16e72869b538c4f0afffc7564",
+      "deps": []
+     },
+     {
+      "path": "web/s.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "2a2688f14ed0f3d4e6eeb932032602df27765f93eb18000e08fdfd3f84baebff",
+      "deps": []
+     }
+    ]
+   },
+   {
+    "report": {
+     "scanned": 1,
+     "reextracted": [],
+     "removed": [
+      "api/lib/m.pl",
+      "api/s.css"
+     ],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 0,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": []
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "web",
+       "path": "apps/web"
+      }
+     ],
+     "files": [
+      {
+       "path": "web/s.css",
+       "project": "web",
+       "language": "css",
+       "content_hash": "db42bb8c91b2a090542c6dc97a3477b206a8d36f27a96c3f06645afa7dc669cf",
+       "merkle_hash": "f72e1e33d73fdf40ac51efb6f4ef45dadf90990264e346fa0a77d53fe6943b42"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "web",
+       "dir": "web/",
+       "manifest": "web/package.json"
+      }
+     ],
+     "components": [],
+     "routes": [],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "web/s.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "2a2688f14ed0f3d4e6eeb932032602df27765f93eb18000e08fdfd3f84baebff",
+      "deps": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "lsp",
+  "files": {
+   ".skim-rules.yaml": "lsp:\n  enabled: true\n  servers: { python: { command: [sh, -c] }, go: { command: [/bin/ls] } }\n",
+   "a.css": "a{}"
+  },
+  "steps": [
+   {}
+  ],
+  "results": [
+   {
+    "report": {
+     "scanned": 1,
+     "reextracted": [
+      "a.css"
+     ],
+     "removed": [],
+     "symbols": 0,
+     "edges": 0,
+     "effects": 0,
+     "entryPoints": 0,
+     "services": 1,
+     "routes": 0,
+     "links": 0,
+     "warnings": [],
+     "caveats": [],
+     "lspRequests": 0,
+     "read": [
+      "a.css"
+     ]
+    },
+    "dump": {
+     "projects": [
+      {
+       "name": "",
+       "path": "."
+      }
+     ],
+     "files": [
+      {
+       "path": "a.css",
+       "project": "",
+       "language": "css",
+       "content_hash": "5f546eb4606b5c2b7d2a449a5cc2bbb477ed5a246c7051ce871b12f2dbfc8419",
+       "merkle_hash": "fb180db75e44cf0c14c39a2a339f1e78fb26d2a291da0490d6ccf722f294d11d"
+      }
+     ],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [
+      {
+       "name": "(root)",
+       "dir": "",
+       "manifest": ""
+      }
+     ],
+     "components": [],
+     "routes": [],
+     "findings": [],
+     "verdicts": []
+    },
+    "stats": [
+     {
+      "path": "a.css",
+      "size": 3,
+      "mtimeMs": 1000000000000,
+      "depsKey": "8ba9d8f61a81bcb0bcb0533f85911f804aecc7e465c9689a09bf70d88165b3bc",
+      "deps": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "proto",
+  "files": {
+   "b.constructor": "x",
+   "a.css": "a{}"
+  },
+  "steps": [
+   {}
+  ],
+  "results": [
+   {
+    "error": "Binding expected string, TypedArray, boolean, number, bigint or null",
+    "dump": {
+     "projects": [],
+     "files": [],
+     "symbols": [],
+     "edges": [],
+     "refs": [],
+     "effects": [],
+     "entry_points": [],
+     "services": [],
+     "components": [],
+     "routes": [],
+     "findings": [],
+     "verdicts": []
+    }
+   }
+  ]
+ }
+]

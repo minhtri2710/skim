@@ -87,7 +87,7 @@ export function skimFindings(stdout: string, target: string): Finding[] {
 export class SkimSymbols {
   private readonly db: Database;
   constructor(root: string) {
-    this.db = new Database(join(root, ".skim", "skim.db"), { readonly: true });
+    this.db = new Database(join(root, ".skim", "skim.db"));
   }
   line(target: string): number | null {
     const i = target.indexOf(":");

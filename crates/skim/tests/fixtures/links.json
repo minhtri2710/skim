@@ -1,0 +1,1774 @@
+[
+ {
+  "name": "catalog",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: orders, path: orders }\n  - { name: payments, path: payments }\n",
+   "orders/catalog-info.yaml": "apiVersion: backstage.io/v1alpha1\nkind: Component\nmetadata:\n  name: checkout\nspec:\n  type: service\n  owner: group:orders-team\n  system: shop\n  lifecycle: production\n  providesApis: [orders-api]\n  consumesApis: [api:default/payments-api]\n---\napiVersion: backstage.io/v1alpha1\nkind: API\nmetadata:\n  name: orders-api\nspec:\n  type: openapi\n  owner: group:orders-team\n  definition: |\n    openapi: 3.0.3\n    info: { title: orders, version: \"1\" }\n    paths:\n      /orders:\n        post:\n          responses:\n            \"201\": { description: created }\n",
+   "payments/catalog-info.yaml": "apiVersion: backstage.io/v1alpha1\nkind: Component\nmetadata:\n  name: payments-service\nspec:\n  type: service\n  owner: group:payments-team\n  system: shop\n  lifecycle: experimental\n  providesApis: [payments-api]\n---\napiVersion: backstage.io/v1alpha1\nkind: API\nmetadata:\n  name: payments-api\nspec:\n  type: openapi\n  owner: group:payments-team\n  definition:\n    $text: ./api/payments.yaml\n",
+   "payments/api/payments.yaml": "openapi: 3.0.3\ninfo:\n  title: payments\n  version: \"1\"\npaths:\n  /payments:\n    post:\n      responses:\n        \"201\":\n          description: created\n",
+   "orders/app/client.py": "",
+   "payments/app/main.py": ""
+  },
+  "facts": {
+   "symbols": [
+    {
+     "id": "orders/app/client.py#charge",
+     "kind": "function",
+     "name": "charge",
+     "file": "orders/app/client.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/app/main.py#create_payment",
+     "kind": "function",
+     "name": "create_payment",
+     "file": "payments/app/main.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    }
+   ],
+   "effects": [
+    {
+     "symbolId": "orders/app/client.py#charge",
+     "kind": "http-out",
+     "target": "http://payments-service/payments",
+     "operation": "post",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 3,
+      "startCol": 1,
+      "endLine": 3,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/app/client.py",
+      "startLine": 3,
+      "endLine": 3,
+      "confidence": 1,
+      "detail": "call"
+     }
+    }
+   ],
+   "entryPoints": [
+    {
+     "symbolId": "payments/app/main.py#create_payment",
+     "kind": "http",
+     "retryable": false,
+     "detail": "POST /payments",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    }
+   ]
+  },
+  "expected": {
+   "services": [
+    {
+     "name": "checkout",
+     "dir": "orders/",
+     "manifest": "",
+     "component": {
+      "owner": "group:orders-team",
+      "system": "shop",
+      "lifecycle": "production",
+      "providesApis": [
+       "orders-api"
+      ],
+      "consumesApis": [
+       "payments-api"
+      ],
+      "provenance": {
+       "source": "declaration",
+       "file": "orders/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 11,
+       "confidence": 1,
+       "detail": "Component checkout"
+      }
+     }
+    },
+    {
+     "name": "payments-service",
+     "dir": "payments/",
+     "manifest": "",
+     "component": {
+      "owner": "group:payments-team",
+      "system": "shop",
+      "lifecycle": "experimental",
+      "providesApis": [
+       "payments-api"
+      ],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "payments/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 10,
+       "confidence": 1,
+       "detail": "Component payments-service"
+      }
+     }
+    }
+   ],
+   "routes": [
+    {
+     "service": "payments-service",
+     "method": "POST",
+     "path": "/payments",
+     "handlerId": "payments/app/main.py#create_payment",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "service": "checkout",
+     "method": "POST",
+     "path": "/orders",
+     "handlerId": "",
+     "api": "orders-api",
+     "deprecated": false,
+     "schemaHash": "eb2307bbfcb2821f875986e9873f348331754be84e1bfac168b39352f4dd3746",
+     "provenance": {
+      "source": "declaration",
+      "file": "orders/catalog-info.yaml",
+      "startLine": 25,
+      "endLine": 28,
+      "confidence": 1,
+      "detail": "POST /orders"
+     }
+    },
+    {
+     "service": "payments-service",
+     "method": "POST",
+     "path": "/payments",
+     "handlerId": "",
+     "api": "payments-api",
+     "deprecated": false,
+     "schemaHash": "eb2307bbfcb2821f875986e9873f348331754be84e1bfac168b39352f4dd3746",
+     "provenance": {
+      "source": "declaration",
+      "file": "payments/api/payments.yaml",
+      "startLine": 7,
+      "endLine": 11,
+      "confidence": 1,
+      "detail": "POST /payments"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "fromId": "orders/app/client.py#charge",
+     "toId": "route:payments-service POST /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/app/client.py",
+      "startLine": 3,
+      "endLine": 3,
+      "confidence": 0.9,
+      "detail": "POST http://payments-service/payments; api payments-api (owner group:payments-team)"
+     }
+    }
+   ],
+   "warnings": []
+  }
+ },
+ {
+  "name": "workspace",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: orders, path: orders }\n  - { name: payments, path: payments }\nservices:\n  payments: [payments.internal, Pay.Example.com:443]\n",
+   "payments/openapi.yaml": "openapi: 3.0.3\ninfo:\n  title: payments\n  version: \"1\"\npaths:\n  /payments:\n    post:\n      summary: Create a payment\n      requestBody:\n        content:\n          application/json:\n            schema:\n              $ref: \"#/components/schemas/PaymentRequest\"\n      responses:\n        \"201\":\n          description: created\n  /payments/{payment_id}/refund:\n    post:\n      deprecated: true\n      summary: Refund (use POST /refunds)\n      parameters:\n        - { name: payment_id, in: path, required: true, schema: { type: string } }\n      responses:\n        \"202\":\n          description: accepted\ncomponents:\n  schemas:\n    PaymentRequest:\n      type: object\n      required: [orderId, cents]\n      properties:\n        orderId: { type: string }\n        cents: { type: integer }\n",
+   "orders/package.json": "{}",
+   "payments/pyproject.toml": "",
+   "payments/sub/go.mod": "",
+   "orders/lib/pyproject.toml": "",
+   "orders/src/a.ts": "",
+   "payments/app/main.py": "",
+   "payments/db/schema.sql": "",
+   "payments/db/other.sql": "",
+   "payments/sub/x.go": ""
+  },
+  "facts": {
+   "symbols": [
+    {
+     "id": "orders/src/a.ts#pay",
+     "kind": "function",
+     "name": "pay",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "orders/src/a.ts#refund",
+     "kind": "function",
+     "name": "refund",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "orders/src/a.ts#ext",
+     "kind": "function",
+     "name": "ext",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "orders/src/a.ts#any",
+     "kind": "function",
+     "name": "any",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "orders/src/a.ts#pub",
+     "kind": "function",
+     "name": "pub",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "orders/src/a.ts#consume",
+     "kind": "function",
+     "name": "consume",
+     "file": "orders/src/a.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/app/main.py#create_payment",
+     "kind": "function",
+     "name": "create_payment",
+     "file": "payments/app/main.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/app/main.py#refund",
+     "kind": "function",
+     "name": "refund",
+     "file": "payments/app/main.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/app/main.py#worker",
+     "kind": "function",
+     "name": "worker",
+     "file": "payments/app/main.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/app/main.py#all",
+     "kind": "function",
+     "name": "all",
+     "file": "payments/app/main.py",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/db/schema.sql#public.orders",
+     "kind": "table",
+     "name": "orders",
+     "file": "payments/db/schema.sql",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/db/schema.sql#orders_v",
+     "kind": "view",
+     "name": "orders_v",
+     "file": "payments/db/schema.sql",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/db/other.sql#audit.orders",
+     "kind": "table",
+     "name": "orders",
+     "file": "payments/db/other.sql",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/db/other.sql#Items",
+     "kind": "table",
+     "name": "Items",
+     "file": "payments/db/other.sql",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    },
+    {
+     "id": "payments/sub/x.go#H",
+     "kind": "function",
+     "name": "H",
+     "file": "payments/sub/x.go",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    }
+   ],
+   "effects": [
+    {
+     "symbolId": "orders/src/a.ts#pay",
+     "kind": "http-out",
+     "target": "http://payments.internal/payments",
+     "operation": "post",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 4,
+      "startCol": 1,
+      "endLine": 4,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 4,
+      "endLine": 4,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#pay",
+     "kind": "http-out",
+     "target": "${process.env.PAY_URL}/payments/${id}/refund",
+     "operation": "request",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 5,
+      "startCol": 1,
+      "endLine": 5,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 5,
+      "endLine": 5,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#refund",
+     "kind": "http-out",
+     "target": "http://pay.example.com:443/payments/7/refund?x=1",
+     "operation": "post",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 6,
+      "startCol": 1,
+      "endLine": 6,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 6,
+      "endLine": 6,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#ext",
+     "kind": "http-out",
+     "target": "https://api.stripe.com/v1/charges",
+     "operation": "post",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 7,
+      "startCol": 1,
+      "endLine": 7,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 7,
+      "endLine": 7,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#ext",
+     "kind": "http-out",
+     "target": "http://localhost:8000/payments",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 8,
+      "startCol": 1,
+      "endLine": 8,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 8,
+      "endLine": 8,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#ext",
+     "kind": "http-out",
+     "target": "http://payments:8000/payments",
+     "operation": "post",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 9,
+      "startCol": 1,
+      "endLine": 9,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 9,
+      "endLine": 9,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#ext",
+     "kind": "http-out",
+     "target": "http://payments/sub/h",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 10,
+      "startCol": 1,
+      "endLine": 10,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 10,
+      "endLine": 10,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#any",
+     "kind": "http-out",
+     "target": "/payments",
+     "operation": "delete",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 11,
+      "startCol": 1,
+      "endLine": 11,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 11,
+      "endLine": 11,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#any",
+     "kind": "http-out",
+     "target": "url",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 12,
+      "startCol": 1,
+      "endLine": 12,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 12,
+      "endLine": 12,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#any",
+     "kind": "http-out",
+     "target": "http://x/\"q\"",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 13,
+      "startCol": 1,
+      "endLine": 13,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 13,
+      "endLine": 13,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#pub",
+     "kind": "queue-publish",
+     "target": "kafka:orders.created, orders.paid",
+     "operation": "publish",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 14,
+      "startCol": 1,
+      "endLine": 14,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 14,
+      "endLine": 14,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#pub",
+     "kind": "queue-publish",
+     "target": "${topic}",
+     "operation": "publish",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 15,
+      "startCol": 1,
+      "endLine": 15,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 15,
+      "endLine": 15,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#pub",
+     "kind": "queue-publish",
+     "target": "jobs",
+     "operation": "publish",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 16,
+      "startCol": 1,
+      "endLine": 16,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 16,
+      "endLine": 16,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#consume",
+     "kind": "queue-consume",
+     "target": "orders.paid",
+     "operation": "consume",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 17,
+      "startCol": 1,
+      "endLine": 17,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 17,
+      "endLine": 17,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/src/a.ts#consume",
+     "kind": "queue-consume",
+     "target": "jobs",
+     "operation": "consume",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 18,
+      "startCol": 1,
+      "endLine": 18,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 18,
+      "endLine": 18,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "queue-consume",
+     "target": "client",
+     "operation": "consume",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 19,
+      "startCol": 1,
+      "endLine": 19,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 19,
+      "endLine": 19,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "db-write",
+     "target": "orders",
+     "operation": "insert",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 20,
+      "startCol": 1,
+      "endLine": 20,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 20,
+      "endLine": 20,
+      "confidence": 0.9,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "db-read",
+     "target": "orders",
+     "operation": "select",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 20,
+      "startCol": 1,
+      "endLine": 20,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 20,
+      "endLine": 20,
+      "confidence": 0.8,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "db-read",
+     "target": "ORDERS_V",
+     "operation": "select",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 21,
+      "startCol": 1,
+      "endLine": 21,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 21,
+      "endLine": 21,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "db-read",
+     "target": "items",
+     "operation": "select",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 22,
+      "startCol": 1,
+      "endLine": 22,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "type",
+      "file": "payments/app/main.py",
+      "startLine": 22,
+      "endLine": 22,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "db-read",
+     "target": "?",
+     "operation": "select",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 23,
+      "startCol": 1,
+      "endLine": 23,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 23,
+      "endLine": 23,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "payments/db/schema.sql#orders_v",
+     "kind": "db-read",
+     "target": "orders_v",
+     "operation": "select",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 24,
+      "startCol": 1,
+      "endLine": 24,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "payments/db/schema.sql",
+      "startLine": 24,
+      "endLine": 24,
+      "confidence": 1,
+      "detail": "call"
+     }
+    }
+   ],
+   "entryPoints": [
+    {
+     "symbolId": "payments/app/main.py#create_payment",
+     "kind": "http",
+     "retryable": false,
+     "detail": "POST /payments/",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#refund",
+     "kind": "webhook",
+     "retryable": false,
+     "detail": "POST /payments/:id/refund",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#all",
+     "kind": "http",
+     "retryable": false,
+     "detail": "ALL /payments",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "queue",
+     "retryable": false,
+     "detail": "kafka:orders.created,orders.paid",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#worker",
+     "kind": "queue",
+     "retryable": false,
+     "detail": "celery:${x}",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#create_payment",
+     "kind": "http",
+     "retryable": false,
+     "detail": "post /bad",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/app/main.py#create_payment",
+     "kind": "cron",
+     "retryable": false,
+     "detail": "GET /x",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "symbolId": "payments/sub/x.go#H",
+     "kind": "http",
+     "retryable": false,
+     "detail": "GET /sub/h",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/sub/x.go",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "fromId": "orders/src/a.ts#consume",
+     "toId": "ext:kafkajs#Consumer",
+     "kind": "consumes-queue",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 17,
+      "endLine": 17,
+      "confidence": 1,
+      "detail": ""
+     }
+    }
+   ]
+  },
+  "expected": {
+   "services": [
+    {
+     "name": "orders",
+     "dir": "orders/",
+     "manifest": "orders/package.json",
+     "component": null
+    },
+    {
+     "name": "orders/lib",
+     "dir": "orders/lib/",
+     "manifest": "orders/lib/pyproject.toml",
+     "component": null
+    },
+    {
+     "name": "payments",
+     "dir": "payments/",
+     "manifest": "payments/pyproject.toml",
+     "component": null
+    },
+    {
+     "name": "payments/sub",
+     "dir": "payments/sub/",
+     "manifest": "payments/sub/go.mod",
+     "component": null
+    }
+   ],
+   "routes": [
+    {
+     "service": "payments",
+     "method": "ALL",
+     "path": "/payments",
+     "handlerId": "payments/app/main.py#all",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "service": "payments",
+     "method": "POST",
+     "path": "/payments",
+     "handlerId": "payments/app/main.py#create_payment",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "service": "payments",
+     "method": "POST",
+     "path": "/payments/{}/refund",
+     "handlerId": "payments/app/main.py#refund",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "service": "payments/sub",
+     "method": "GET",
+     "path": "/sub/h",
+     "handlerId": "payments/sub/x.go#H",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/sub/x.go",
+      "startLine": 2,
+      "endLine": 2,
+      "confidence": 1,
+      "detail": "decorator"
+     }
+    },
+    {
+     "service": "payments",
+     "method": "POST",
+     "path": "/payments",
+     "handlerId": "",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "c37a9d575d752f8eacfac06b5c03ff4f981e68e3e92b992fd51f1aa23e2e758c",
+     "provenance": {
+      "source": "declaration",
+      "file": "payments/openapi.yaml",
+      "startLine": 7,
+      "endLine": 17,
+      "confidence": 1,
+      "detail": "POST /payments"
+     }
+    },
+    {
+     "service": "payments",
+     "method": "POST",
+     "path": "/payments/{}/refund",
+     "handlerId": "",
+     "api": "",
+     "deprecated": true,
+     "schemaHash": "60cffee49dbae5594b3daeacd02355902365c39f7124032f1d4efb51f6a12fd9",
+     "provenance": {
+      "source": "declaration",
+      "file": "payments/openapi.yaml",
+      "startLine": 18,
+      "endLine": 26,
+      "confidence": 1,
+      "detail": "POST /payments/{payment_id}/refund"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "fromId": "orders/src/a.ts#any",
+     "toId": "route:payments ALL /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 11,
+      "endLine": 11,
+      "confidence": 0.8,
+      "detail": "DELETE /payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#ext",
+     "toId": "route:payments ALL /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 8,
+      "endLine": 8,
+      "confidence": 0.6,
+      "detail": "GET http://localhost:8000/payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#ext",
+     "toId": "route:payments ALL /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 9,
+      "endLine": 9,
+      "confidence": 0.45,
+      "detail": "POST http://payments:8000/payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#ext",
+     "toId": "route:payments POST /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 9,
+      "endLine": 9,
+      "confidence": 0.45,
+      "detail": "POST http://payments:8000/payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#pay",
+     "toId": "route:payments ALL /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 4,
+      "endLine": 4,
+      "confidence": 0.5,
+      "detail": "POST http://payments.internal/payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#pay",
+     "toId": "route:payments POST /payments",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 4,
+      "endLine": 4,
+      "confidence": 0.5,
+      "detail": "POST http://payments.internal/payments"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#pay",
+     "toId": "route:payments POST /payments/{}/refund",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 5,
+      "endLine": 5,
+      "confidence": 0.56,
+      "detail": "? ${process.env.PAY_URL}/payments/${id}/refund"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#refund",
+     "toId": "route:payments POST /payments/{}/refund",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 6,
+      "endLine": 6,
+      "confidence": 1,
+      "detail": "POST http://pay.example.com:443/payments/7/refund?x=1"
+     }
+    },
+    {
+     "fromId": "payments/app/main.py#worker",
+     "toId": "payments/db/other.sql#audit.orders",
+     "kind": "uses-table",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 20,
+      "endLine": 20,
+      "confidence": 0.4,
+      "detail": "insert,select orders (ambiguous: 2 tables named orders)"
+     }
+    },
+    {
+     "fromId": "payments/app/main.py#worker",
+     "toId": "payments/db/schema.sql#public.orders",
+     "kind": "uses-table",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 20,
+      "endLine": 20,
+      "confidence": 0.4,
+      "detail": "insert,select orders (ambiguous: 2 tables named orders)"
+     }
+    },
+    {
+     "fromId": "payments/app/main.py#worker",
+     "toId": "payments/db/schema.sql#orders_v",
+     "kind": "uses-table",
+     "provenance": {
+      "source": "ast",
+      "file": "payments/app/main.py",
+      "startLine": 21,
+      "endLine": 21,
+      "confidence": 1,
+      "detail": "select ORDERS_V"
+     }
+    },
+    {
+     "fromId": "payments/app/main.py#worker",
+     "toId": "payments/db/other.sql#Items",
+     "kind": "uses-table",
+     "provenance": {
+      "source": "type",
+      "file": "payments/app/main.py",
+      "startLine": 22,
+      "endLine": 22,
+      "confidence": 1,
+      "detail": "select items"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#pub",
+     "toId": "payments/app/main.py#worker",
+     "kind": "publishes-to",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 14,
+      "endLine": 14,
+      "confidence": 1,
+      "detail": "orders.created"
+     }
+    },
+    {
+     "fromId": "orders/src/a.ts#pub",
+     "toId": "payments/app/main.py#worker",
+     "kind": "publishes-to",
+     "provenance": {
+      "source": "ast",
+      "file": "orders/src/a.ts",
+      "startLine": 14,
+      "endLine": 14,
+      "confidence": 1,
+      "detail": "orders.paid"
+     }
+    }
+   ],
+   "warnings": []
+  }
+ },
+ {
+  "name": "edgecases",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: orders, path: orders }\n  - { name: payments, path: payments }\n",
+   "orders/catalog-info.yaml": "kind: Component\nmetadata: {name: payments}\nspec: {owner: o1, providesApis: [shared, 'api:team/x', 1, shared], consumesApis: nope}\n---\nkind: Component\nmetadata: {name: dup}\n---\nkind: API\nmetadata: {name: shared}\nspec: {definition: {$yaml: 'https://x/y.yaml'}}\n---\nkind: API\nmetadata: {name: shared}\n---\nkind: API\nmetadata: {name: x, namespace: team}\nspec:\n  definition: \"openapi: 3\\npaths:\\n  /x:\\n    get: {}\\n\"\n---\nkind: API\nmetadata: {}\n---\nkind: Group\nmetadata: {name: g}\n---\n- 1\n---\nkind: API\nmetadata: {name: num}\nspec: {definition: 5}\n---\nkind: API\nmetadata: {name: missing}\nspec: {definition: {$json: ../nope.json}}\n---\nkind: API\nmetadata: {name: dflt, namespace: default}\nspec:\n  definition: {$yaml: ./spec.yml, $text: ./ignored}\n",
+   "orders/spec.yml": "openapi: 3\npaths:\n  /y:\n    put: {}\n  /bad:\n    get:\n",
+   "orders/lib/catalog-info.yml": "kind: Component\nmetadata: {name: orders}\nspec: {providesApis: [x, dflt]}\n",
+   "orders/sub/catalog-info.yaml": "kind: Component\nmetadata: {name: newsvc}\nspec: {providesApis: [x]}\n",
+   "payments/catalog-info.yaml": "a: [\n",
+   "payments/swagger.json": "{\"swagger\": \"2.0\", \"basePath\": \"/v1\", \"paths\": {\"/z\": {\"get\": {}}}}",
+   "payments/openapi-broken.yaml": "openapi: [\n",
+   "payments/OpenAPI.v2.YML": "openapi: 3\npaths:\n  /w:\n    get:\n",
+   "orders/x.ts": ""
+  },
+  "facts": {
+   "symbols": [
+    {
+     "id": "orders/x.ts#f",
+     "kind": "function",
+     "name": "f",
+     "file": "orders/x.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    }
+   ],
+   "effects": [
+    {
+     "symbolId": "orders/x.ts#f",
+     "kind": "http-out",
+     "target": "http://orders/x",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 3,
+      "startCol": 1,
+      "endLine": 3,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/x.ts",
+      "startLine": 3,
+      "endLine": 3,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/x.ts#f",
+     "kind": "http-out",
+     "target": "http://newsvc.svc.cluster.local/x",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 4,
+      "startCol": 1,
+      "endLine": 4,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/x.ts",
+      "startLine": 4,
+      "endLine": 4,
+      "confidence": 1,
+      "detail": "call"
+     }
+    },
+    {
+     "symbolId": "orders/x.ts#f",
+     "kind": "http-out",
+     "target": "{base}/y",
+     "operation": "put",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 5,
+      "startCol": 1,
+      "endLine": 5,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/x.ts",
+      "startLine": 5,
+      "endLine": 5,
+      "confidence": 1,
+      "detail": "call"
+     }
+    }
+   ],
+   "entryPoints": []
+  },
+  "expected": {
+   "services": [
+    {
+     "name": "newsvc",
+     "dir": "orders/sub/",
+     "manifest": "",
+     "component": {
+      "owner": "",
+      "system": "",
+      "lifecycle": "",
+      "providesApis": [
+       "x"
+      ],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "orders/sub/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 3,
+       "confidence": 1,
+       "detail": "Component newsvc"
+      }
+     }
+    },
+    {
+     "name": "orders",
+     "dir": "orders/",
+     "manifest": "",
+     "component": {
+      "owner": "o1",
+      "system": "",
+      "lifecycle": "",
+      "providesApis": [
+       "shared",
+       "team/x"
+      ],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "orders/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 3,
+       "confidence": 1,
+       "detail": "Component payments"
+      }
+     }
+    },
+    {
+     "name": "orders/lib",
+     "dir": "orders/lib/",
+     "manifest": "",
+     "component": {
+      "owner": "",
+      "system": "",
+      "lifecycle": "",
+      "providesApis": [
+       "dflt",
+       "x"
+      ],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "orders/lib/catalog-info.yml",
+       "startLine": 1,
+       "endLine": 3,
+       "confidence": 1,
+       "detail": "Component orders"
+      }
+     }
+    },
+    {
+     "name": "payments",
+     "dir": "payments/",
+     "manifest": "",
+     "component": null
+    }
+   ],
+   "routes": [
+    {
+     "service": "orders",
+     "method": "GET",
+     "path": "/x",
+     "handlerId": "",
+     "api": "team/x",
+     "deprecated": false,
+     "schemaHash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+     "provenance": {
+      "source": "declaration",
+      "file": "orders/catalog-info.yaml",
+      "startLine": 21,
+      "endLine": 21,
+      "confidence": 1,
+      "detail": "GET /x"
+     }
+    },
+    {
+     "service": "payments",
+     "method": "GET",
+     "path": "/v1/z",
+     "handlerId": "",
+     "api": "",
+     "deprecated": false,
+     "schemaHash": "a665c888f1c446d2afdfa92e4ffe96b73e8ff281bc29dc315a95d047cd10db8b",
+     "provenance": {
+      "source": "declaration",
+      "file": "payments/swagger.json",
+      "startLine": 1,
+      "endLine": 1,
+      "confidence": 1,
+      "detail": "GET /v1/z"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "fromId": "orders/x.ts#f",
+     "toId": "route:orders GET /x",
+     "kind": "calls-route",
+     "provenance": {
+      "source": "declaration",
+      "file": "orders/x.ts",
+      "startLine": 3,
+      "endLine": 3,
+      "confidence": 0.9,
+      "detail": "GET http://orders/x; api team/x (owner o1)"
+     }
+    }
+   ],
+   "warnings": [
+    "catalog: orders/catalog-info.yaml: API shared definition $yaml https://x/y.yaml is not a local file; skim does not fetch it",
+    "catalog: orders/catalog-info.yaml:11: API shared is declared again (first at orders/catalog-info.yaml:7); skipped",
+    "catalog: orders/catalog-info.yaml:19: API entity without metadata.name skipped",
+    "catalog: orders/catalog-info.yaml: API num definition is neither text nor a $text/$yaml/$json file reference",
+    "catalog: orders/catalog-info.yaml: API missing definition $json ../nope.json names no indexed file (nope.json)",
+    "catalog: orders/catalog-info.yaml: API dflt definition $text ./ignored names no indexed file (orders/ignored)",
+    "catalog: cannot parse payments/catalog-info.yaml: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:",
+    "catalog: orders/catalog-info.yaml:4: Component dup skipped; orders/catalog-info.yaml:1 already describes this directory",
+    "catalog: orders/catalog-info.yaml:1: Component name payments is already a service name; the service keeps the name orders",
+    "catalog: orders/lib/catalog-info.yml:1: Component name orders is already a service name; the service keeps the name orders/lib",
+    "catalog: orders/sub/catalog-info.yaml: Component newsvc names API x, which no catalog-info.yaml declares",
+    "catalog: orders/lib/catalog-info.yml: Component orders/lib names API x, which no catalog-info.yaml declares",
+    "API document skipped: null is not an object (evaluating 'op.parameters')",
+    "API document skipped: cannot parse payments/openapi-broken.yaml: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\nopenapi: [\n\n^\n"
+   ]
+  }
+ },
+ {
+  "name": "badhosts",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: orders, path: orders }\n  - { name: payments, path: payments }\nservices:\n  billing: [b.internal]\n",
+   "orders/x.ts": "",
+   "payments/y.py": ""
+  },
+  "facts": {
+   "symbols": [
+    {
+     "id": "orders/x.ts#f",
+     "kind": "function",
+     "name": "f",
+     "file": "orders/x.ts",
+     "range": {
+      "startLine": 1,
+      "startCol": 1,
+      "endLine": 1,
+      "endCol": 9
+     },
+     "exported": true,
+     "signature": "",
+     "bodyHash": "h",
+     "decorators": []
+    }
+   ],
+   "effects": [
+    {
+     "symbolId": "orders/x.ts#f",
+     "kind": "http-out",
+     "target": "http://b.internal/x",
+     "operation": "get",
+     "idempotent": false,
+     "columns": [],
+     "callSite": {
+      "startLine": 3,
+      "startCol": 1,
+      "endLine": 3,
+      "endCol": 9
+     },
+     "provenance": {
+      "source": "ast",
+      "file": "orders/x.ts",
+      "startLine": 3,
+      "endLine": 3,
+      "confidence": 1,
+      "detail": "call"
+     }
+    }
+   ],
+   "entryPoints": []
+  },
+  "expected": "ERR skim.workspace.yaml: services.billing names no service; services are orders, payments"
+ },
+ {
+  "name": "rootproject",
+  "files": {
+   "package.json": "{}",
+   "svc/go.mod": "",
+   "svc/catalog-info.yaml": "kind: Component\nmetadata: {name: (root)}\n",
+   "lib/catalog-info.yaml": "kind: Component\nmetadata: {name: svc}\n",
+   "x.ts": ""
+  },
+  "facts": {
+   "symbols": [],
+   "effects": [],
+   "entryPoints": []
+  },
+  "expected": {
+   "services": [
+    {
+     "name": "(root)",
+     "dir": "",
+     "manifest": "package.json",
+     "component": null
+    },
+    {
+     "name": "lib",
+     "dir": "lib/",
+     "manifest": "",
+     "component": {
+      "owner": "",
+      "system": "",
+      "lifecycle": "",
+      "providesApis": [],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "lib/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 2,
+       "confidence": 1,
+       "detail": "Component svc"
+      }
+     }
+    },
+    {
+     "name": "svc",
+     "dir": "svc/",
+     "manifest": "svc/go.mod",
+     "component": {
+      "owner": "",
+      "system": "",
+      "lifecycle": "",
+      "providesApis": [],
+      "consumesApis": [],
+      "provenance": {
+       "source": "declaration",
+       "file": "svc/catalog-info.yaml",
+       "startLine": 1,
+       "endLine": 2,
+       "confidence": 1,
+       "detail": "Component (root)"
+      }
+     }
+    }
+   ],
+   "routes": [],
+   "edges": [],
+   "warnings": [
+    "catalog: lib/catalog-info.yaml:1: Component name svc is already a service name; the service keeps the name lib",
+    "catalog: svc/catalog-info.yaml:1: Component name (root) is already a service name; the service keeps the name svc"
+   ]
+  }
+ }
+]

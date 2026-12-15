@@ -476,9 +476,182 @@ Performance (skim check, cold / warm median, peak RSS cold / warm):
 - The OWASP Benchmark cold check is unchanged; its time goes to Java taint, which none of these commits touched.
 - This run had a load average of about 3. Earlier notes on run-to-run noise apply.
 
+## Re-run of index and MCP sessions after the cold-index fix (skim at 759c294 and the working tree on it)
+
+Measured on 2026-12-13 on the same machine and pinned clones. skim was built with `bun run build` from 759c294 and
+from the working tree on top of it, which has two step-2 changes:
+
+- The schema gets the index `refs_from` on `refs(from_id)` ([src/store/schema.ts](../src/store/schema.ts)). Since
+  5825fe1 the indexer writes each file as it is extracted, with foreign keys deferred to commit. While a deferred
+  violation is outstanding, SQLite looks up a parent's child rows on every insert into `symbols`. Without an index on
+  `refs.from_id` that lookup scans all of `refs`, so the cost grows with the square of the repo. A CPU profile of a
+  cold ts-outline index spent 75% of its 102 s in `upsertSymbol`'s statement. Bisecting the cold index gave
+  c61fba4 28.9 s, a98fe2d 23.0 s, e851995 23.9 s, 5825fe1 103.3 s and 759c294 96.8 s. Opening an index whose
+  SQLite indexes or triggers differ from the build's DDL now fails with the usual "delete .skim" error
+  ([src/store/db.ts](../src/store/db.ts), `initSchema`).
+- Symbol signatures are printed in full and then cut at 300 characters with a hash of the whole text
+  ([src/extract/symbols.ts](../src/extract/symbols.ts)). 5825fe1 dropped `NoTruncation`, and the checker's
+  "... n more ..." depends on what it has already resolved. An edit, rename and delete of `app/utils/history.ts`
+  then left one ts-outline signature different from a fresh index of the same tree. EXTRACTOR_VERSION is 15.
+
+Harness: `bun run bench:mcp <work-dir> --bin <skim> --label <name>` ([bench/mcp.ts](../bench/mcp.ts)) works on scratch
+copies, made without any `.skim` the clones hold. For each repo it runs:
+
+- the CLI index 3 times cold (no `.skim`) and 3 times warm;
+- an MCP server whose first call builds the index;
+- a new server over that index;
+- one persistent server that asks 6 questions 5 times each, interleaved, at budget 2048. The questions are the repo
+  overview, one file, one symbol, a name search, `skim_context` and `skim_trace` callers at depth 2.
+
+Each answer is checked to be no error, within its token budget, of the expected `data.kind`, and identical across the
+repetitions. The same persistent server then answers after an edit, a rename and a delete of the sampled file. Its
+fact tables are compared row by row with a fresh index of a copy given the same changes. The sampled symbols are
+picked once into `targets.json`, so both builds answer the same questions. Wall times include the stdio round trip.
+Peak RSS comes from `/usr/bin/time -l`, and the RSS during queries was sampled after each call. Full results are in
+`skimSession` in [summary.json](../bench/results/summary.json).
+
+Index, median of 3 and the highest peak RSS:
+
+| repo | cold index, 759c294 | cold index, this tree | warm index, 759c294 | warm index, this tree |
+| --- | --- | --- | --- | --- |
+| ts-realworld | 857 ms, 0.33 GB | 599 ms, 0.32 GB | 77 ms, 0.07 GB | 71 ms, 0.07 GB |
+| ts-outline | 132.9 s, 1.84 GB | 19.8 s, 2.07 GB | 313 ms, 0.11 GB | 165 ms, 0.11 GB |
+| py-fastapi-template | 1.54 s, 0.56 GB | 1.96 s, 0.53 GB | 77 ms, 0.07 GB | 90 ms, 0.07 GB |
+| go-gin-realworld | 335 ms, 0.30 GB | 335 ms, 0.30 GB | 62 ms, 0.07 GB | 61 ms, 0.07 GB |
+| java-petclinic | 310 ms, 0.26 GB | 273 ms, 0.26 GB | 67 ms, 0.07 GB | 63 ms, 0.07 GB |
+| java-owasp-benchmark | 10.3 s, 1.38 GB | 12.5 s, 1.21 GB | 766 ms, 0.42 GB | 773 ms, 0.42 GB |
+
+MCP session, median / p90 of 5 calls in ms, and the incremental answers in the same session:
+
+| repo | build | repo | file | symbol | search | context | trace | edit / rename / delete | peak RSS (queries / with edits) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ts-realworld | 759c294 | 111 / 138 | 61 / 62 | 26 / 371 | 29 / 58 | 36 / 56 | 35 / 61 | 529 ms / 293 ms / 93 ms | 0.50 / 0.64 GB |
+|  | this tree | 67 / 91 | 41 / 52 | 22 / 360 | 23 / 27 | 22 / 23 | 22 / 23 | 326 ms / 248 ms / 76 ms | 0.47 / 0.61 GB |
+| ts-outline | 759c294 | 562 / 582 | 131 / 132 | 96 / 1714 | 93 / 137 | 91 / 94 | 88 / 94 | 462.5 s / 486.8 s / 1.67 s | 1.44 / 2.41 GB |
+|  | this tree | 468 / 621 | 125 / 288 | 86 / 1972 | 90 / 118 | 83 / 141 | 88 / 106 | 26.6 s / 22.6 s / 1.58 s | 1.33 / 2.74 GB |
+| py-fastapi-template | 759c294 | 80 / 95 | 43 / 56 | 24 / 63 | 66 / 92 | 25 / 26 | 24 / 24 | 190 ms / 312 ms / 196 ms | 0.38 / 0.48 GB |
+|  | this tree | 80 / 93 | 43 / 50 | 24 / 60 | 67 / 89 | 26 / 27 | 25 / 25 | 166 ms / 217 ms / 167 ms | 0.38 / 0.49 GB |
+| go-gin-realworld | 759c294 | 65 / 73 | 38 / 41 | 20 / 65 | 57 / 68 | 20 / 22 | 19 / 20 | 297 ms / 277 ms / 279 ms | 0.35 / 0.52 GB |
+|  | this tree | 65 / 72 | 37 / 42 | 19 / 66 | 56 / 65 | 20 / 21 | 19 / 20 | 263 ms / 250 ms / 235 ms | 0.34 / 0.49 GB |
+| java-petclinic | 759c294 | 79 / 260 | 42 / 50 | 24 / 56 | 24 / 25 | 23 / 31 | 23 / 60 | 241 ms / 333 ms / 229 ms | 0.30 / 0.38 GB |
+|  | this tree | 69 / 77 | 38 / 40 | 20 / 55 | 21 / 22 | 20 / 22 | 20 / 26 | 219 ms / 294 ms / 206 ms | 0.30 / 0.52 GB |
+| java-owasp-benchmark | 759c294 | 1036 / 1506 | 850 / 1077 | 777 / 816 | 1018 / 1363 | 722 / 865 | 774 / 1011 | 49.0 s / 50.1 s / 42.5 s | 0.92 / 0.94 GB |
+|  | this tree | 924 / 1128 | 779 / 931 | 709 / 1030 | 942 / 1073 | 721 / 782 | 726 / 1104 | 11.1 s / 10.0 s / 10.5 s | 0.80 / 0.93 GB |
+
+Correctness: every answer of both builds was valid and stable. The incremental facts equal a fresh index on all six
+repos for this tree. For 759c294 they differ on ts-outline, in one signature, which is the second fix above.
+
+Against the targets for ts-outline (cold under 20 s and 1.5 GB, warm under 0.5 s and 400 MB, queries under 100 ms):
+
+- Cold index: met in time, missed in memory. The runs were 22.5, 19.8 and 18.7 s at 2.07 GB peak. An earlier
+  attempt at a load average of 8 to 12 measured 22.1 to 27.3 s. Nearly all of the memory is the TypeScript checker
+  on the one 2,482-file program.
+- Warm index: met, at 165 ms and 0.11 GB. A warm MCP server peaks at 1.33 GB, above the target, because a session
+  keeps the call graph and source caches.
+- Queries: missed for the overview and the file. The overview takes 468 ms; most of it is reading every edge and
+  reference for the repo map (`listEdges`, `listRefs`), plus `git` and the workspace scan of the refresh. The
+  file takes 125 ms. Symbol (86 ms), search (90 ms), context (83 ms) and trace (88 ms) are under 100 ms at the
+  median. The first symbol answer of each server takes 1.5 to 2.0 s, at both builds; this was not profiled, and
+  loading the statement grammars on first use is the likely cause.
+- An edit of `app/utils/history.ts` re-extracts 1,752 files: their Merkle hashes include every file they import,
+  transitively. It took 26.6 s in the session, against 462 s at 759c294.
+
+The OWASP Benchmark's incremental answers fell from 42 to 50 s to 10 to 11 s, also because of the `refs_from` index.
+Its warm questions take 0.7 to 0.9 s, most of it in refreshing a 5,727-file workspace: file listing, Merkle hashes
+and strongly connected components. That is no better than at 759c294.
+
+`bun run bench --reps 3` with only skim installed gives the same corpus rows (F1 1.000), OWASP TPR 1.000 and FPR
+0.000, and the same skim callers on every call-graph sample as c61fba4. Finding counts differ from c61fba4 on
+ts-realworld, ts-outline and the OWASP Benchmark. A `skim check` of 759c294 and of this tree report the same unused
+findings on those three repos, so the change comes from commits between c61fba4 and 759c294, not from this step.
+The agreement rows that involve skim still use the earlier counts.
+
+The cold `check` timings vary with load. In one run, ts-outline took 42.1 s cold and 1.0 s warm. Interleaved
+ts-outline cold checks, three each, gave 759c294 158 / 113 / 115 s, this tree 38.0 / 41.7 / 37.0 s, and c61fba4
+42.3 / 35.1 / 40.5 s, at load averages of 4 to 10. The cold check therefore matches c61fba4 again, and 759c294 is
+about three times slower: `check` indexes first. Peak RSS was 2.0 to 2.2 GB for this tree.
+
+## Native Rust build (skim 0.1.0, Rust, after the cutover)
+
+Measured on 2026-12-16 on the same machine (Apple M2) and the same pinned clones, with the release binary built by
+`cargo build --release --locked`. The Bun implementation and its compiled binary were removed in this change; the Bun
+numbers below are the retained ones from the sections above (HEAD's [summary.json](../bench/results/summary.json)),
+not a fresh run. The competitor tools were not installed in this work dir, so their numbers also stand as measured
+earlier. Rust raw results are in [rust-final.json](../bench/results/rust-final.json) (`bench/run.ts`, `--reps 3`) and
+the MCP session run was `bench/mcp.ts --label rust-final --reps 5 --index-reps 3`.
+The load average was 6 to 18 during these runs, so every time below is noisy and the largest repos are the least
+reliable.
+
+Correctness:
+
+- Corpus, against the expected findings: taint 16/0/0, architecture 4/0/0, unused 5/0/0, idempotency 10/0/0 and
+  call graph 56/0/0 (tp/fp/fn); precision and recall 1.000 in each.
+- OWASP Benchmark (2,740 cases): TPR 1.000 and FPR 0.000 for sqli, cmdi, xss and pathtraver.
+- The Rust binary and the retained reference binary report the same finding counts on all seven corpus targets.
+- Through MCP, every answer on all six repos was valid and stable, and the facts after an edit, a rename and a delete
+  equal a fresh index (`parity.equal` true on all six).
+- `skim check --root .` on this repository exits 0 with no findings.
+
+`skim check`, cold / warm median, Rust against the earlier Bun build (compiled binary):
+
+| repo | Bun cold | Rust cold | Bun warm | Rust warm |
+| --- | --- | --- | --- | --- |
+| ts-realworld | not retained here | 3.3 s | not retained here | 572 ms |
+| ts-outline | 30.9 s, 2.26 GB | 59.1 s, 0.80 GB | 1012 ms | 1175 ms |
+| py-fastapi-template | not retained here | 2.2 s | not retained here | 230 ms |
+| go-gin-realworld | not retained here | 1.1 s | not retained here | 147 ms |
+| java-petclinic | not retained here | 1.0 s | not retained here | 143 ms |
+| java-owasp-benchmark | 43.5 s, 1.36 GB | 56.9 s, 0.68 GB | 1433 ms | 1599 ms |
+
+Index and MCP sessions of the Rust build (median of 3 index runs; median of 5 calls on one persistent server):
+
+| repo | cold index | warm index | repo call | file | symbol | search | context | trace | edit / rename / delete | peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ts-realworld | 1.8 s | 99 ms | 491 ms | 240 ms | 219 ms | 266 ms | 243 ms | 202 ms | 1.0 s / 1.4 s / 0.3 s | 84 MB |
+| ts-outline | 7.2 s | 133 ms | 490 ms | 156 ms | 144 ms | 133 ms | 130 ms | 133 ms | 101.7 s / 10.1 s / 0.8 s | 818 MB |
+| py-fastapi-template | 407 ms | 52 ms | 93 ms | 66 ms | 59 ms | 121 ms | 49 ms | 41 ms | 188 / 181 / 239 ms | 36 MB |
+| go-gin-realworld | 324 ms | 41 ms | 84 ms | 51 ms | 59 ms | 94 ms | 43 ms | 41 ms | 257 / 338 / 360 ms | 36 MB |
+| java-petclinic | 218 ms | 49 ms | 93 ms | 46 ms | 40 ms | 38 ms | 40 ms | 41 ms | 150 / 160 / 191 ms | 27 MB |
+| java-owasp-benchmark | 8.0 s | 690 ms | 812 ms | 658 ms | 629 ms | 827 ms | 628 ms | 630 ms | 8.9 s / 8.6 s / 8.6 s | 845 MB |
+
+Against the Bun build's index and session numbers in the previous section (this tree): cold index is faster on the
+two largest repos (ts-outline 19.8 s to 7.2 s, java-owasp-benchmark 12.5 s to 8.0 s), peak memory is several times
+lower (ts-outline cold 2.07 GB to 0.35 GB), and the small repos are about equal. Where the Rust build is not better:
+
+- `skim check` cold and warm on the two largest repos are slower than the Bun build (ts-outline 59 s against 31 s;
+  java-owasp-benchmark 57 s against 43 s). The profile of a slow check is in the taint pass of the syntax-level
+  languages (`SyntaxTaintAnalyzer::walk`, tree-sitter child iteration and regex matching). It also made
+  `skim check --root .` of this repository take over ten minutes until the vendored grammars and embedded TypeScript
+  libraries were excluded in `.skim-rules.yaml`; with the excludes it takes about 2 minutes. This is a performance
+  bug to fix, not a measured design limit.
+- The MCP edit of ts-outline took 101.7 s (rename 10.1 s), against 26.6 s / 22.6 s for the Bun build, and the
+  explore-repo question takes about 490 ms against 468 ms. Small repos are unaffected.
+- ts-realworld cold index is slower than the Bun tree (1.8 s against 0.6 s) at this load.
+- Run-to-run noise at a load of 6 to 18 is large; none of these comparisons was repeated on an idle machine.
+
+Competitors: unchanged from the sections above. Those runs compared the Bun build with semgrep, dependency-cruiser,
+knip, codegraph and srcwalk, and were not repeated for the Rust build, so no new Rust-against-competitor claim is made
+here.
+
+Limitations of this build, in addition to the earlier ones:
+
+- Rust macros are not expanded, so calls made only through macros stay unresolved.
+- Java `@Qualifier` is not honoured: with several implementations of an injected interface, all of them are shown as
+  dispatch candidates.
+- `compile_commands.json` is read as text and never run. Flags decide only `#if`/`#ifdef`/`#elif` conditions made of
+  `-D`/`-U` macros; a macro defined in a header is undecided and both branches are kept. Entries that disagree for
+  one file, response files (`@file`) and malformed files leave resolution as without a database, with a caveat.
+- Three reference-comparison tests read the repository's own `node_modules` (`@types/node`, `bun-types`); a fresh
+  clone needs `bun install` in `bench/` and a `node_modules` link to it before they pass.
+
 ## Reproducing
 
+The harness is Bun tooling in `bench/` (run `bun install` there once); the product needs none of it.
+
 ```sh
-bun run bench <work-dir> --reps 3        # work-dir holds tools/ and repos/ as described in bench/run.ts
+cargo build --release --locked
+cd bench
+bun run bench <work-dir> --bin ../target/release/skim --reps 3   # work-dir holds tools/ and repos/ as described in run.ts
 bun run bench:sample <work-dir> 15       # review candidates
+bun run bench:mcp <work-dir> --bin ../target/release/skim --label <name> --reps 5 --index-reps 3   # index and MCP sessions
 ```

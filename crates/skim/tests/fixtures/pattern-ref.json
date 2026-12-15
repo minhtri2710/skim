@@ -1,0 +1,4182 @@
+{
+ "runs": [
+  {
+   "files": {
+    "src/q.ts": "declare const db: { query(q: string): void };\nconst id = 1;\ndb.query(`SELECT ${id}`);\ndb.query(`SELECT 1`);\ndb.query(\"SELECT 1\");\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: query on $DB\n    language: typescript\n    pattern: $DB.query(`$$$`)\n",
+   "findings": [
+    {
+     "id": "089803e9c245cbb9d3a0622ed1a630416147b4bdde2239f278a866b8e658e7f1",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "query on db",
+     "location": {
+      "file": "src/q.ts",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "db.query(`SELECT ${id}`)",
+       "at": "src/q.ts:3:1"
+      },
+      "bindings": {
+       "DB": "db"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "572b724db075a99f3d778ef562700c970166cd91d8fba0deaadf836d87e45f93",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "query on db",
+     "location": {
+      "file": "src/q.ts",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "db.query(`SELECT 1`)",
+       "at": "src/q.ts:4:1"
+      },
+      "bindings": {
+       "DB": "db"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "src/q.ts"
+   ]
+  },
+  {
+   "files": {
+    "app.py": "def a(cursor, x):\n    cursor.execute('SELECT %s' % x)\n    cursor.execute('SELECT %s', (x,))\n\ndef b(cursor, x):\n    try:\n        cursor.execute('SELECT %s' % x)\n    except Exception as e:\n        pass\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: python\n    pattern: cursor.execute($Q % $X)\n",
+   "findings": [
+    {
+     "id": "3f37498f8dbb05012dd2f806ea2fb87b2f25e4aa158966a53ea9c441f1edd2ad",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "python",
+      "match": {
+       "text": "cursor.execute('SELECT %s' % x)",
+       "at": "app.py:2:5"
+      },
+      "bindings": {
+       "Q": "'SELECT %s'",
+       "X": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "956801d4f7eed9e9dcb0fd988e0457fd26fc6ec4220de985197e6be9f5c8bdf6",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.py",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "python",
+      "match": {
+       "text": "cursor.execute('SELECT %s' % x)",
+       "at": "app.py:7:9"
+      },
+      "bindings": {
+       "Q": "'SELECT %s'",
+       "X": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "app.py"
+   ]
+  },
+  {
+   "files": {
+    "app.py": "def a(cursor, x):\n    cursor.execute('SELECT %s' % x)\n    cursor.execute('SELECT %s', (x,))\n\ndef b(cursor, x):\n    try:\n        cursor.execute('SELECT %s' % x)\n    except Exception as e:\n        pass\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: python\n    pattern: cursor.execute($Q % $X)\n    notInside: |-\n      try:\n          $$$\n      except:\n          $$$\n",
+   "findings": [
+    {
+     "id": "3f37498f8dbb05012dd2f806ea2fb87b2f25e4aa158966a53ea9c441f1edd2ad",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "python",
+      "match": {
+       "text": "cursor.execute('SELECT %s' % x)",
+       "at": "app.py:2:5"
+      },
+      "bindings": {
+       "Q": "'SELECT %s'",
+       "X": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "app.py"
+   ]
+  },
+  {
+   "files": {
+    "src/eq.ts": "declare const x: number, y: number;\nexport const a = x == x;\nexport const b = x == y;\nexport const c = x  ==  x;\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: typescript\n    pattern: $A == $A\n",
+   "findings": [
+    {
+     "id": "c8ef450d4d789d05164db6c1d02eb0043b547bb822855d945a29f1375218c494",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/eq.ts",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "x == x",
+       "at": "src/eq.ts:2:18"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "691e4e37eb49c73a92d7b42a74d9eada8298594f380aeab8a1e3ffd1abe213fb",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/eq.ts",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "x == x",
+       "at": "src/eq.ts:4:18"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "src/eq.ts"
+   ]
+  },
+  {
+   "files": {
+    "src/w.ts": "class Db { run(q: string) {} }\nclass Log { run(q: string) {} }\nconst db = new Db();\nconst log = new Log();\ndb.run('a');\nlog.run('b');\ndb.run('c');\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: typescript\n    pattern: $R.run($S)\n    where:\n      S:\n        regex: ^'[ac]'$\n",
+   "findings": [
+    {
+     "id": "fb6926de110ed797a970b0320cec6a482fce5dba3bf510be9167b61dbcdced0a",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/w.ts",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "db.run('a')",
+       "at": "src/w.ts:5:1"
+      },
+      "bindings": {
+       "R": "db",
+       "S": "'a'"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "cf35fabbc228eae0dca5b5d5a7df19a54cb1f4a6c7b392b65d11d71feab3b812",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/w.ts",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "db.run('c')",
+       "at": "src/w.ts:7:1"
+      },
+      "bindings": {
+       "R": "db",
+       "S": "'c'"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "src/w.ts"
+   ]
+  },
+  {
+   "files": {
+    "src/w.ts": "class Db { run(q: string) {} }\nclass Log { run(q: string) {} }\nconst db = new Db();\nconst log = new Log();\ndb.run('a');\nlog.run('b');\ndb.run('c');\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: typescript\n    pattern: $R.run($S)\n    where:\n      R:\n        type: ^Log$\n",
+   "findings": [
+    {
+     "id": "7f9cece3659b43a93bb8d48ccc9169f197c9b8262ac5aa3d98c2803a40b1397d",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/w.ts",
+      "startLine": 6,
+      "endLine": 6
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "typescript",
+      "match": {
+       "text": "log.run('b')",
+       "at": "src/w.ts:6:1"
+      },
+      "bindings": {
+       "R": "log",
+       "S": "'b'"
+      },
+      "provenance": {
+       "source": "type",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "src/w.ts"
+   ]
+  },
+  {
+   "files": {
+    "src/p/App.java": "package p;\nclass Db { void run(String q) {} }\nclass Log { void run(String q) {} }\nclass App {\n  void go(Db db, Log log) {\n    db.run(\"a\");\n    log.run(\"b\");\n  }\n}\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: java\n    pattern: $R.run($S)\n    where:\n      R:\n        type: ^Db$\n",
+   "findings": [
+    {
+     "id": "ecdb872e3756828f2e60b07bd800314c1af92c9b584db6deb6c554a0f12915d5",
+     "ruleId": "pattern:r",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "src/p/App.java",
+      "startLine": 6,
+      "endLine": 6
+     },
+     "evidence": {
+      "rule": "r",
+      "language": "java",
+      "match": {
+       "text": "db.run(\"a\")",
+       "at": "src/p/App.java:6:5"
+      },
+      "bindings": {
+       "R": "db",
+       "S": "\"a\""
+      },
+      "provenance": {
+       "source": "scope",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "src/p/App.java"
+   ]
+  },
+  {
+   "files": {
+    "a.py": "x = 1\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: python\n    pattern: \"def (:\"\n",
+   "error": "pattern rule r (python): \"def (:\" does not parse as one python expression, statement or declaration"
+  },
+  {
+   "files": {
+    "a.py": "x = 1\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    severity: error\n    message: m\n    language: python\n    pattern: f($X)\n    where:\n      Y:\n        regex: a\n",
+   "error": "pattern rule r (python): Y is not a metavariable of pattern or inside"
+  },
+  {
+   "files": {
+    "App.kt": "fun f(db: Db, r: R, q: String, x: Int, y: Int) {\n  db.query(q, 1, 2)\n  db.query(q)\n  db.queryAll(q)\n  val a = x == x\n  val b = x == y\n  r.send(\"$name\")\n  r.send(\"$other\")\n  r.send(\"plain\")\n}\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: kotlin\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: kotlin\n    pattern: $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: kotlin\n    pattern: $R.send(\"$name\")\n",
+   "findings": [
+    {
+     "id": "ea4ed30d683e96d287d6023625c5e2566e8f993b8f2ee49978019f14109968a9",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.kt",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "kotlin",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "App.kt:2:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "7ccce7c146120899c7d1b22a822538d04149179ec81a41b032f1182c0db64e0a",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.kt",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "kotlin",
+      "match": {
+       "text": "db.query(q)",
+       "at": "App.kt:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "1bcc4bdcc1b73869c28267c17587e6bdc46fc75799b9d618a3fb05df1a016b32",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.kt",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "kotlin",
+      "match": {
+       "text": "x == x",
+       "at": "App.kt:5:11"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "049fa271cd39432a688d52bd344e1c2334f667b09f8dde7928fc94deaa9a8a5c",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.kt",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "kotlin",
+      "match": {
+       "text": "r.send(\"$name\")",
+       "at": "App.kt:7:3"
+      },
+      "bindings": {
+       "R": "r"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "App.kt"
+   ]
+  },
+  {
+   "files": {
+    "App.swift": "func f(db: Db, r: R, q: String, x: Int, y: Int) {\n  db.query(q, 1, 2)\n  db.query(q)\n  db.queryAll(q)\n  let a = x == x\n  let b = x == y\n  r.send(\"\\(name)\")\n  r.send(\"\\(other)\")\n  r.send(\"plain\")\n}\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: swift\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: swift\n    pattern: $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: swift\n    pattern: $R.send(\"\\(name)\")\n",
+   "findings": [
+    {
+     "id": "ca61a87ade4e37ef1d76e142fd95120c9d6882e526d3cef24216dfd76b00e2fc",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.swift",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "swift",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "App.swift:2:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "44f6df9f0701003bdec08040d2393f140c521a9c09fc6ddb735dc262f12d1be5",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.swift",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "swift",
+      "match": {
+       "text": "db.query(q)",
+       "at": "App.swift:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "9015d9fac3773d580a90bcfea701da26c764a8235bee6d230cce674946c73367",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.swift",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "swift",
+      "match": {
+       "text": "x == x",
+       "at": "App.swift:5:11"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "6f5b7917c3c1bf80b7bb49559839f4c2d22a8b6df708d6538aff59d038381b1f",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.swift",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "swift",
+      "match": {
+       "text": "r.send(\"\\(name)\")",
+       "at": "App.swift:7:3"
+      },
+      "bindings": {
+       "R": "r"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "App.swift"
+   ]
+  },
+  {
+   "files": {
+    "App.scala": "object App {\n  def f(db: Db, r: R, q: String, x: Int, y: Int) = {\n  db.query(q, 1, 2)\n  db.query(q)\n  db.queryAll(q)\n  val a = x == x\n  val b = x == y\n  r.send(s\"$name\")\n  r.send(s\"$other\")\n  r.send(\"plain\")\n}\n}\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: scala\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: scala\n    pattern: $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: scala\n    pattern: $R.send(s\"$name\")\n",
+   "findings": [
+    {
+     "id": "576684eada8f9014a6ab1a32382ef11efc0903893f0fb113e547bcb3187ce2d6",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.scala",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "scala",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "App.scala:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "3a23761c70194931a51c730489da59f361c27c68010ad8b23a53681c5ed5f328",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.scala",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "scala",
+      "match": {
+       "text": "db.query(q)",
+       "at": "App.scala:4:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "2bd485219f31a5b84302d6b15b1dec9b9ea2adca0db20ad3e2456939ede7a38d",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.scala",
+      "startLine": 6,
+      "endLine": 6
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "scala",
+      "match": {
+       "text": "x == x",
+       "at": "App.scala:6:11"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "bf67b8077e1f8ee71f9f12019aa6af69b9bf36c3d3e3288a7ff2a87d27080000",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "App.scala",
+      "startLine": 8,
+      "endLine": 8
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "scala",
+      "match": {
+       "text": "r.send(s\"$name\")",
+       "at": "App.scala:8:3"
+      },
+      "bindings": {
+       "R": "r"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "App.scala"
+   ]
+  },
+  {
+   "files": {
+    "app.dart": "void f(Db db, R r, String q, int x, int y) {\n  db.query(q, 1, 2);\n  db.query(q);\n  db.queryAll(q);\n  var a = x == x;\n  var b = x == y;\n  r.send(\"$name\");\n  r.send(\"$other\");\n  r.send(\"plain\");\n}\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: dart\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: dart\n    pattern: $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: dart\n    pattern: $R.send(\"$name\")\n",
+   "findings": [
+    {
+     "id": "167cc368b2ac5c89a2e33b4bcd75c47d66795ac5e15bef658ee350f4daf00511",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.dart",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "dart",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "app.dart:2:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "73e6d9438858db6fa751cfd7fa27b07a3c985c8aa22b8a7114853e94543d3297",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.dart",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "dart",
+      "match": {
+       "text": "db.query(q)",
+       "at": "app.dart:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "45582165b641e3b3d3ebed2ad4abc38ef17cefcae18dd013bd8f2b0c6c3e6412",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.dart",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "dart",
+      "match": {
+       "text": "x == x",
+       "at": "app.dart:5:11"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "39917f3c290ea8a20d0d0b272463cf46bec1218c1311088019dd2772bc51fa33",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.dart",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "dart",
+      "match": {
+       "text": "r.send(\"$name\")",
+       "at": "app.dart:7:3"
+      },
+      "bindings": {
+       "R": "r"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "app.dart"
+   ]
+  },
+  {
+   "files": {
+    "app.ex": "defmodule App do\n  def f(db, r, q, x, y) do\n  db.query(q, 1, 2)\n  db.query(q)\n  db.queryAll(q)\n  a = x == x\n  b = x == y\n  r.send(\"#{name}\")\n  r.send(\"#{other}\")\n  r.send(\"plain\")\nend\nend\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: elixir\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: elixir\n    pattern: $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: elixir\n    pattern: $R.send(\"#{name}\")\n",
+   "findings": [
+    {
+     "id": "0c3e9c12bd3b5eb845b69905105da8b442670a588b1df3fc8c2b2c3a8b63d6fb",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.ex",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "elixir",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "app.ex:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "d340ec9a6982e9b91fdb9ffa431e85d66c4778d5307f394fa0e3093c9382ff27",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.ex",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "elixir",
+      "match": {
+       "text": "db.query(q)",
+       "at": "app.ex:4:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "485c3a352d57f5d138810cf3cf42f3b92179095a77a451468ac03a40b08ede60",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.ex",
+      "startLine": 6,
+      "endLine": 6
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "elixir",
+      "match": {
+       "text": "x == x",
+       "at": "app.ex:6:7"
+      },
+      "bindings": {
+       "A": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "7b89b45c802f350ce0cf1bf62d0ed3235d5838d03a32e61b691feccc6b73bc73",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.ex",
+      "startLine": 8,
+      "endLine": 8
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "elixir",
+      "match": {
+       "text": "r.send(\"#{name}\")",
+       "at": "app.ex:8:3"
+      },
+      "bindings": {
+       "R": "r"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "app.ex"
+   ]
+  },
+  {
+   "files": {
+    "app.lua": "local function f(db, r, q, x, y)\n  db.query(q, 1, 2)\n  db.query(q)\n  db.queryAll(q)\n  local a = x == x\n  local b = x == y\n  r.send(\"$name\")\n  r.send(\"other\")\nend\n"
+   },
+   "yaml": "builtinPatterns: false\npatterns:\n  - id: q\n    severity: error\n    message: m\n    language: lua\n    pattern: $DB.query($Q, $$$REST)\n  - id: eq\n    severity: error\n    message: m\n    language: lua\n    pattern: local $V = $A == $A\n  - id: str\n    severity: error\n    message: m\n    language: lua\n    pattern: $R.send(\"$S\")\n    where:\n      S:\n        regex: ^.\\$name.$\n",
+   "findings": [
+    {
+     "id": "04b1827f09cc5d515632f31c8d8deb68f08c108061c5423f64373fe560416a02",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.lua",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "lua",
+      "match": {
+       "text": "db.query(q, 1, 2)",
+       "at": "app.lua:2:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": "1, 2"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "5f00df18a29e2c6681883bcf14d26f3bc079d354221ae447d1e57e1cbd28a0c8",
+     "ruleId": "pattern:q",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.lua",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "q",
+      "language": "lua",
+      "match": {
+       "text": "db.query(q)",
+       "at": "app.lua:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "Q": "q",
+       "REST": ""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "9c9dee84a6808c17ed8d3fabb75893d147be00a1bb69d9756bef3607180baa26",
+     "ruleId": "pattern:eq",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.lua",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "eq",
+      "language": "lua",
+      "match": {
+       "text": "local a = x == x",
+       "at": "app.lua:5:3"
+      },
+      "bindings": {
+       "A": "x",
+       "V": "a"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "873a35440f796915e3e1b367d0750b9f988656d0296540b655c6f055583409e6",
+     "ruleId": "pattern:str",
+     "severity": "error",
+     "message": "m",
+     "location": {
+      "file": "app.lua",
+      "startLine": 7,
+      "endLine": 7
+     },
+     "evidence": {
+      "rule": "str",
+      "language": "lua",
+      "match": {
+       "text": "r.send(\"$name\")",
+       "at": "app.lua:7:3"
+      },
+      "bindings": {
+       "R": "r",
+       "S": "\"$name\""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "app.lua"
+   ]
+  },
+  {
+   "files": {
+    "src/auth.ts": "import jwt from \"jsonwebtoken\";\ndeclare const key: string;\nexport const a = jwt.sign({ sub: 1 }, \"hunter2-very-secret\");\nexport const b = jwt.sign({ sub: 1 }, key);\n",
+    "auth.py": "import jwt, os\na = jwt.encode({'sub': 1}, 'hunter2-very-secret', algorithm='HS256')\nb = jwt.encode({'sub': 1}, os.environ['KEY'], algorithm='HS256')\n",
+    "go/auth.go": "package auth\nfunc a(t *jwt.Token) { t.SignedString([]byte(\"hunter2-very-secret\")) }\nfunc b(t *jwt.Token, k []byte) { t.SignedString(k) }\n",
+    "src/p/Auth.java": "package p;\nclass Auth {\n  Object a = Algorithm.HMAC256(\"hunter2-very-secret\");\n  Object b = Algorithm.HMAC256(System.getenv(\"KEY\"));\n}\n",
+    "kt/Auth.kt": "val a = Algorithm.HMAC256(\"hunter2-very-secret\")\nval b = Algorithm.HMAC256(System.getenv(\"KEY\"))\n",
+    "ex/auth.ex": "defmodule Auth do\n  def a, do: Joken.Signer.create(\"HS256\", \"hunter2-very-secret\")\n  def b, do: Joken.Signer.create(\"HS256\", System.get_env(\"KEY\"))\nend\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "f23a5a1a21c491dd6f2bf3ea248d7b13516cced430cff79701a46504f79e0000",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal ('hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "auth.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "python",
+      "match": {
+       "text": "jwt.encode({'sub': 1}, 'hun...[21 chars], algorithm='HS256')",
+       "at": "auth.py:2:5"
+      },
+      "bindings": {
+       "P": "{'sub': 1}",
+       "S": "'hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "5ff36bb451511db87d8ea5d7809691cf4ea6d6b70067574100d9732091f71cd0",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal (\"hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "ex/auth.ex",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "elixir",
+      "match": {
+       "text": "Joken.Signer.create(\"HS256\", \"hun...[21 chars])",
+       "at": "ex/auth.ex:2:14"
+      },
+      "bindings": {
+       "ALG": "\"HS256\"",
+       "S": "\"hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "e407fbf56b325b16db054c4b2bcd9e9d338d8a2b00b54457df5c99f7e178c28e",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal (\"hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "go/auth.go",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "go",
+      "match": {
+       "text": "t.SignedString([]byte(\"hun...[21 chars]))",
+       "at": "go/auth.go:2:24"
+      },
+      "bindings": {
+       "S": "\"hun...[21 chars]",
+       "T": "t"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "3d7326a042e2d9ef6da1d1f9ffc0834ec8d5171a64b10c1059227d559c3069aa",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal (\"hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "kt/Auth.kt",
+      "startLine": 1,
+      "endLine": 1
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "kotlin",
+      "match": {
+       "text": "Algorithm.HMAC256(\"hun...[21 chars])",
+       "at": "kt/Auth.kt:1:9"
+      },
+      "bindings": {
+       "H": "HMAC256",
+       "S": "\"hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "0d881523c09212a71a9b368fe7a993ba3cfa99e5569e8ca94d630e79a6690f3a",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal (\"hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "src/auth.ts",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "typescript",
+      "match": {
+       "text": "jwt.sign({ sub: 1 }, \"hun...[21 chars])",
+       "at": "src/auth.ts:3:18"
+      },
+      "bindings": {
+       "F": "sign",
+       "J": "jwt",
+       "P": "{ sub: 1 }",
+       "S": "\"hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "f9805751f326b02e05403d3746801181cfff04363ac6de188003d6c0d793a335",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal (\"hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "src/p/Auth.java",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "java",
+      "match": {
+       "text": "Algorithm.HMAC256(\"hun...[21 chars])",
+       "at": "src/p/Auth.java:3:14"
+      },
+      "bindings": {
+       "H": "HMAC256",
+       "S": "\"hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "auth.py",
+    "ex/auth.ex",
+    "go/auth.go",
+    "kt/Auth.kt",
+    "src/auth.ts",
+    "src/p/Auth.java"
+   ]
+  },
+  {
+   "files": {
+    "src/tls.ts": "import https from \"https\";\nexport const a = new https.Agent({ keepAlive: true, rejectUnauthorized: false });\nexport const b = new https.Agent({ rejectUnauthorized: true });\n",
+    "tls.py": "import requests\nrequests.get('https://x', verify=False)\nrequests.get('https://x', verify=True)\n",
+    "go/tls.go": "package tls\nvar a = &tls.Config{MinVersion: 1, InsecureSkipVerify: true}\nvar b = &tls.Config{InsecureSkipVerify: false}\n",
+    "kt/Tls.kt": "class Tm : X509TrustManager {\n  override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}\n  override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { check(chain) }\n}\nval a = OkHttpClient.Builder().hostnameVerifier { _, _ -> true }\nval b = OkHttpClient.Builder().hostnameVerifier { h, _ -> h == \"x\" }\n",
+    "ios/Tls.swift": "let a = ServerTrustManager(evaluators: [\"x\": DisabledTrustEvaluator()])\nlet b = ServerTrustManager(evaluators: [\"x\": PinnedCertificatesTrustEvaluator()])\n",
+    "dart/tls.dart": "void f(HttpClient c) {\n  c.badCertificateCallback = (cert, host, port) => true;\n  c.badCertificateCallback = (cert, host, port) => host == 'x';\n}\n",
+    "ex/tls.ex": "defmodule Tls do\n  def a(u), do: HTTPoison.get(u, [], ssl: [verify: :verify_none])\n  def b(u), do: HTTPoison.get(u, [], ssl: [verify: :verify_peer])\nend\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "fab3892c3da8c00956ac3caf7abe10d1340b6479193a83f19454af888f5e22c6",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (badCertificateCallback returns true)",
+     "location": {
+      "file": "dart/tls.dart",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "dart",
+      "match": {
+       "text": "c.badCertificateCallback = (cert, host, port) => true",
+       "at": "dart/tls.dart:2:3"
+      },
+      "bindings": {
+       "C": "c"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "427324074a71b2a13647a009774c241824b5a1a5e0fe9cbfd5c6dbea03db0faa",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (verify: :verify_none)",
+     "location": {
+      "file": "ex/tls.ex",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "elixir",
+      "match": {
+       "text": ":verify_none",
+       "at": "ex/tls.ex:2:52"
+      },
+      "bindings": {},
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "ef8606f5c28ee5b4ee9992a45261c6bb8ededda217a5b6640ebdfc73ef4d6693",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (InsecureSkipVerify)",
+     "location": {
+      "file": "go/tls.go",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "go",
+      "match": {
+       "text": "tls.Config{MinVersion: 1, InsecureSkipVerify: true}",
+       "at": "go/tls.go:2:10"
+      },
+      "bindings": {},
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "8367eb8c2435bd6e2c34105535503dd09ad6a5b3ff285aab6a5b3dad02a13a10",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (DisabledTrustEvaluator)",
+     "location": {
+      "file": "ios/Tls.swift",
+      "startLine": 1,
+      "endLine": 1
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "swift",
+      "match": {
+       "text": "DisabledTrustEvaluator()",
+       "at": "ios/Tls.swift:1:46"
+      },
+      "bindings": {
+       "E": "DisabledTrustEvaluator"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "b5baf0eadbfa3042c33115945824e67aac335b94154c37fdd92839baa1c3cdf3",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (hostnameVerifier accepts every host)",
+     "location": {
+      "file": "kt/Tls.kt",
+      "startLine": 5,
+      "endLine": 5
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "kotlin",
+      "match": {
+       "text": "OkHttpClient.Builder().hostnameVerifier { _, _ -> true }",
+       "at": "kt/Tls.kt:5:9"
+      },
+      "bindings": {
+       "C": "OkHttpClient.Builder()",
+       "M": "hostnameVerifier"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "b31a5b4e91ab77dd09ef27f1297e2b6b7dbb8cdf7b28d907b052597ddda39a88",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (checkServerTrusted accepts every certificate)",
+     "location": {
+      "file": "kt/Tls.kt",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "kotlin",
+      "match": {
+       "text": "override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}",
+       "at": "kt/Tls.kt:2:3"
+      },
+      "bindings": {
+       "A": "chain",
+       "B": "authType",
+       "T": "Array<X509Certificate>",
+       "U": "String"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "06c4eba5f40d59f208ef2f19807037b26cec562bd55e2fdc26bfa74f05603774",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled",
+     "location": {
+      "file": "src/tls.ts",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "typescript",
+      "match": {
+       "text": "{ keepAlive: true, rejectUnauthorized: false }",
+       "at": "src/tls.ts:2:34"
+      },
+      "bindings": {},
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "77ae4db79f8ff1920729d8150ea66a9884557d6a7ee5fb628df427b07039bb37",
+     "ruleId": "pattern:builtin/tls-verification-disabled",
+     "severity": "error",
+     "message": "TLS certificate verification is disabled (verify=False in requests.get)",
+     "location": {
+      "file": "tls.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/tls-verification-disabled",
+      "language": "python",
+      "match": {
+       "text": "requests.get('https://x', verify=False)",
+       "at": "tls.py:2:1"
+      },
+      "bindings": {
+       "M": "get",
+       "R": "requests"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "dart/tls.dart",
+    "ex/tls.ex",
+    "go/tls.go",
+    "ios/Tls.swift",
+    "kt/Tls.kt",
+    "src/tls.ts",
+    "tls.py"
+   ]
+  },
+  {
+   "files": {
+    "src/hash.ts": "import crypto from \"crypto\";\ndeclare const password: string, body: string;\nexport const a = crypto.createHash(\"md5\").update(password).digest(\"hex\");\nexport const b = crypto.createHash(\"md5\").update(body).digest(\"hex\");\nexport const c = crypto.createHash(\"sha256\").update(password).digest(\"hex\");\n",
+    "hash.py": "import hashlib\ndef h(password, data):\n    a = hashlib.sha1(password.encode())\n    b = hashlib.md5(data)\n",
+    "go/hash.go": "package hash\nfunc h(password string, data string) {\n  _ = md5.Sum([]byte(password))\n  _ = md5.Sum([]byte(data))\n}\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "8f516dda1c4ae47b579d8c2f38fed4f2e7fca05a944fa95bdfc8bc34e6e3056b",
+     "ruleId": "pattern:builtin/weak-password-hash",
+     "severity": "error",
+     "message": "password hashed with md5: use bcrypt, scrypt or argon2",
+     "location": {
+      "file": "go/hash.go",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/weak-password-hash",
+      "language": "go",
+      "match": {
+       "text": "md5.Sum([]byte(password))",
+       "at": "go/hash.go:3:7"
+      },
+      "bindings": {
+       "ALG": "md5",
+       "PW": "password"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "c357ab967349d4daea613c8f925ee899664d946fac97981ff7a589c1b33aed47",
+     "ruleId": "pattern:builtin/weak-password-hash",
+     "severity": "error",
+     "message": "password hashed with sha1: use bcrypt, scrypt or argon2",
+     "location": {
+      "file": "hash.py",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/weak-password-hash",
+      "language": "python",
+      "match": {
+       "text": "hashlib.sha1(password.encode())",
+       "at": "hash.py:3:9"
+      },
+      "bindings": {
+       "ALG": "sha1",
+       "PW": "password.encode()"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "ca1f5833c188a387f5e2829173b2ee67886f8ef7e14571a3a19130b087b14a6c",
+     "ruleId": "pattern:builtin/weak-password-hash",
+     "severity": "error",
+     "message": "password hashed with \"md5\": use bcrypt, scrypt or argon2",
+     "location": {
+      "file": "src/hash.ts",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/weak-password-hash",
+      "language": "typescript",
+      "match": {
+       "text": "crypto.createHash(\"md5\").update(password)",
+       "at": "src/hash.ts:3:18"
+      },
+      "bindings": {
+       "ALG": "\"md5\"",
+       "C": "crypto",
+       "PW": "password"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "go/hash.go",
+    "hash.py",
+    "src/hash.ts"
+   ]
+  },
+  {
+   "files": {
+    "src/tok.ts": "export const resetToken = Math.random().toString(36);\nexport const jitter = Math.random() * 100;\n",
+    "tok.py": "import random\nsession_id = random.getrandbits(64)\ndelay = random.random()\n",
+    "kt/Tok.kt": "val resetToken = Random.nextLong()\nval jitter = Random.nextInt(100)\n",
+    "sc/Tok.scala": "object Tok {\n  val sessionToken = Random.alphanumeric.take(16).mkString\n  val delay = Random.nextInt(9)\n}\n",
+    "dart/tok.dart": "void f() {\n  final otp = Random().nextInt(999999);\n  final roll = Random().nextInt(6);\n  final nonce = Random.secure().nextInt(999999);\n}\n",
+    "ex/tok.ex": "defmodule Tok do\n  def a do\n    token = :rand.uniform(1_000_000)\n    delay = :rand.uniform(10)\n    {token, delay}\n  end\nend\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "641f29949578884c2dd2b87aaddc0e61419c1ccab863a13fff21a4a6c0e7d08c",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "otp comes from Random(), which is predictable: use Random.secure()",
+     "location": {
+      "file": "dart/tok.dart",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "dart",
+      "match": {
+       "text": "Random().nextInt(999999)",
+       "at": "dart/tok.dart:2:15"
+      },
+      "bindings": {
+       "F": "nextInt",
+       "V": "otp"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "0de137b8c2c027c1d2b934755ff91ce189888e4a7fc181a8e405298e2ca41af4",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "token comes from :rand, which is predictable: use :crypto.strong_rand_bytes",
+     "location": {
+      "file": "ex/tok.ex",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "elixir",
+      "match": {
+       "text": ":rand.uniform(1_000_000)",
+       "at": "ex/tok.ex:3:13"
+      },
+      "bindings": {
+       "F": "uniform",
+       "V": "token"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "0ad171e5c0b6277c990e2bd353d9ca02da96aff78e8806f645dc6810e1573dee",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "resetToken comes from Random, which is predictable: use java.security.SecureRandom",
+     "location": {
+      "file": "kt/Tok.kt",
+      "startLine": 1,
+      "endLine": 1
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "kotlin",
+      "match": {
+       "text": "Random.nextLong()",
+       "at": "kt/Tok.kt:1:18"
+      },
+      "bindings": {
+       "F": "nextLong",
+       "V": "resetToken"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "4e7ea988f03050bb933b3de34aca9cfc64d6ce5350daf557ea910552820284d1",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "sessionToken comes from scala.util.Random, which is predictable: use java.security.SecureRandom",
+     "location": {
+      "file": "sc/Tok.scala",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "scala",
+      "match": {
+       "text": "Random.alphanumeric",
+       "at": "sc/Tok.scala:2:22"
+      },
+      "bindings": {
+       "F": "alphanumeric",
+       "V": "sessionToken"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "e403567ccf5fceac12497b6c31af7ca129fa665ffb69700c2679e3a54b3cb265",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "resetToken comes from Math.random(), which is predictable: use crypto.randomBytes or crypto.randomUUID",
+     "location": {
+      "file": "src/tok.ts",
+      "startLine": 1,
+      "endLine": 1
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "typescript",
+      "match": {
+       "text": "Math.random()",
+       "at": "src/tok.ts:1:27"
+      },
+      "bindings": {
+       "V": "resetToken"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "9e5ea9433e8e28e20962c92f240ee9565dd045b7ab03d4628c68f8033ee1b1d4",
+     "ruleId": "pattern:builtin/insecure-random-token",
+     "severity": "warning",
+     "message": "session_id comes from random.getrandbits, which is predictable: use the secrets module",
+     "location": {
+      "file": "tok.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/insecure-random-token",
+      "language": "python",
+      "match": {
+       "text": "random.getrandbits(64)",
+       "at": "tok.py:2:14"
+      },
+      "bindings": {
+       "F": "getrandbits",
+       "V": "session_id"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "dart/tok.dart",
+    "ex/tok.ex",
+    "kt/Tok.kt",
+    "sc/Tok.scala",
+    "src/tok.ts",
+    "tok.py"
+   ]
+  },
+  {
+   "files": {
+    "src/sql.ts": "declare const pool: { query(q: string, v?: unknown[]): void };\ndeclare const id: string;\npool.query(`SELECT * FROM t WHERE id = ${id}`);\npool.query(\"SELECT * FROM t WHERE id = '\" + id + \"'\");\npool.query(\"SELECT * FROM t WHERE id = $1\", [id]);\npool.query(`SELECT * FROM t`);\nconst ORDER = \"ORDER BY id\";\npool.query(`SELECT * FROM t ${ORDER}`);\n",
+    "sql.py": "def q(cur, x):\n    cur.execute('SELECT * FROM t WHERE id = %s' % x)\n    cur.execute(f'DELETE FROM t WHERE id = {x}')\n    cur.execute('SELECT * FROM t WHERE id = %s', (x,))\n",
+    "go/sql.go": "package sql\nfunc q(db *sql.DB, id string) {\n  db.Query(fmt.Sprintf(\"SELECT * FROM t WHERE id = '%s'\", id))\n  db.Query(\"SELECT * FROM t WHERE id = $1\", id)\n}\n",
+    "src/p/Repo.java": "package p;\nclass Repo {\n  void q(java.sql.Statement s, String id) throws Exception {\n    s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\");\n    s.executeQuery(\"SELECT * FROM t\");\n  }\n}\n",
+    "kt/Repo.kt": "fun q(s: java.sql.Statement, id: String) {\n  s.executeQuery(\"SELECT * FROM t WHERE id = '$id'\")\n  s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")\n  s.executeQuery(\"SELECT * FROM t WHERE id = '${ORDER}'\")\n  s.executeQuery(\"SELECT * FROM t\")\n}\n",
+    "sc/Repo.scala": "object Repo {\n  def q(s: java.sql.Statement, id: String) = {\n    s.executeQuery(s\"SELECT * FROM t WHERE id = '$id'\")\n    s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")\n    s.executeQuery(\"SELECT * FROM t WHERE id = '$id'\")\n  }\n}\n",
+    "dart/repo.dart": "void q(Database db, String id) {\n  db.rawQuery(\"SELECT * FROM t WHERE id = '$id'\");\n  db.rawQuery('SELECT * FROM t WHERE id = ' + id);\n  db.rawQuery('SELECT * FROM t WHERE id = ?', [id]);\n}\n",
+    "ex/repo.ex": "defmodule RepoQ do\n  def a(id), do: Repo.query(\"SELECT * FROM t WHERE id = #{id}\")\n  def b(id), do: Repo.query(\"SELECT * FROM t WHERE id = $1\", [id])\n  def c(id), do: Ecto.Adapters.SQL.query!(Repo, \"DELETE FROM t WHERE id = #{id}\", [])\nend\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "a03dd1383bef47ddf7f7b7d618c514291cde68c1f82f0ad2ef9749087828f670",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation or concatenation in rawQuery: pass values as query arguments",
+     "location": {
+      "file": "dart/repo.dart",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "dart",
+      "match": {
+       "text": "db.rawQuery(\"SELECT * FROM t WHERE id = '$id'\")",
+       "at": "dart/repo.dart:2:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "M": "rawQuery",
+       "Q": "\"SELECT * FROM t WHERE id = '$id'\""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "41307ba50885532a36c4acca96010bbc1472c565886797057bf9bab3a95f5df4",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation or concatenation in rawQuery: pass values as query arguments",
+     "location": {
+      "file": "dart/repo.dart",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "dart",
+      "match": {
+       "text": "db.rawQuery('SELECT * FROM t WHERE id = ' + id)",
+       "at": "dart/repo.dart:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "M": "rawQuery",
+       "Q": "'SELECT * FROM t WHERE id = ' + id"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "fb22d5a79cc14bb4c387a3233a20acc627db73be79bcd6907c657cc5a958fcb9",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation in query: pass values as query parameters",
+     "location": {
+      "file": "ex/repo.ex",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "elixir",
+      "match": {
+       "text": "Repo.query(\"SELECT * FROM t WHERE id = #{id}\")",
+       "at": "ex/repo.ex:2:18"
+      },
+      "bindings": {
+       "M": "query",
+       "Q": "\"SELECT * FROM t WHERE id = #{id}\"",
+       "R": "Repo"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "249197df1ede3eeb30df37cb265650362ca66d8cf5d93f0261b8f8cec259f6f8",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation in query!: pass values as query parameters",
+     "location": {
+      "file": "ex/repo.ex",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "elixir",
+      "match": {
+       "text": "Ecto.Adapters.SQL.query!(Repo, \"DELETE FROM t WHERE id = #{id}\", [])",
+       "at": "ex/repo.ex:4:18"
+      },
+      "bindings": {
+       "M": "query!",
+       "Q": "\"DELETE FROM t WHERE id = #{id}\"",
+       "R": "Repo"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "3576a2e5082406c498758e748453684d8fda409a322ee76c28b4552481b02778",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built with fmt.Sprintf in Query: pass values as query arguments",
+     "location": {
+      "file": "go/sql.go",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "go",
+      "match": {
+       "text": "db.Query(fmt.Sprintf(\"SELECT * FROM t WHERE id = '%s'\", id))",
+       "at": "go/sql.go:3:3"
+      },
+      "bindings": {
+       "DB": "db",
+       "M": "Query",
+       "Q": "\"SELECT * FROM t WHERE id = '%s'\""
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "7789b6571c757eb0a3eca528487b2e012016434aa98809844947d9ebd99cdcb6",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string templates or concatenation in executeQuery: use a PreparedStatement with parameters",
+     "location": {
+      "file": "kt/Repo.kt",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "kotlin",
+      "match": {
+       "text": "s.executeQuery(\"SELECT * FROM t WHERE id = '$id'\")",
+       "at": "kt/Repo.kt:2:3"
+      },
+      "bindings": {
+       "M": "executeQuery",
+       "Q": "\"SELECT * FROM t WHERE id = '$id'\"",
+       "S": "s"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "d6bd8e17bea443c3329977c315104493faed2486c7bcf55a56d3c5f9f7956e3c",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string templates or concatenation in executeQuery: use a PreparedStatement with parameters",
+     "location": {
+      "file": "kt/Repo.kt",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "kotlin",
+      "match": {
+       "text": "s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")",
+       "at": "kt/Repo.kt:3:3"
+      },
+      "bindings": {
+       "M": "executeQuery",
+       "Q": "\"SELECT * FROM t WHERE id = '\" + id + \"'\"",
+       "S": "s"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "648827b9170433e5f578d3eb66cbb1e15c19fd03d7e00a354c6a1e785690aaa7",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by an s/f interpolator or concatenation in executeQuery: use parameters (or a sql\"\" interpolator that binds them)",
+     "location": {
+      "file": "sc/Repo.scala",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "scala",
+      "match": {
+       "text": "s.executeQuery(s\"SELECT * FROM t WHERE id = '$id'\")",
+       "at": "sc/Repo.scala:3:5"
+      },
+      "bindings": {
+       "M": "executeQuery",
+       "Q": "s\"SELECT * FROM t WHERE id = '$id'\"",
+       "S": "s"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "be49ae66a6df959b855920b1011b08ecc51c4ea13d61ee38339df7b9b8d4097a",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by an s/f interpolator or concatenation in executeQuery: use parameters (or a sql\"\" interpolator that binds them)",
+     "location": {
+      "file": "sc/Repo.scala",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "scala",
+      "match": {
+       "text": "s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")",
+       "at": "sc/Repo.scala:4:5"
+      },
+      "bindings": {
+       "M": "executeQuery",
+       "Q": "\"SELECT * FROM t WHERE id = '\" + id + \"'\"",
+       "S": "s"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "d31839ef966b6d50d44c1028f92867f9f42bd7a32ccc9ebade341c1053ad6bfe",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string formatting in execute: pass values as query parameters",
+     "location": {
+      "file": "sql.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "python",
+      "match": {
+       "text": "cur.execute('SELECT * FROM t WHERE id = %s' % x)",
+       "at": "sql.py:2:5"
+      },
+      "bindings": {
+       "C": "cur",
+       "M": "execute",
+       "Q": "'SELECT * FROM t WHERE id = %s'",
+       "X": "x"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "ea4ac0a554924581c4367cf63b75da8b4bd55258a7cb83c28ce89edc9a8d0f7a",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string formatting in execute: pass values as query parameters",
+     "location": {
+      "file": "sql.py",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "python",
+      "match": {
+       "text": "cur.execute(f'DELETE FROM t WHERE id = {x}')",
+       "at": "sql.py:3:5"
+      },
+      "bindings": {
+       "C": "cur",
+       "M": "execute",
+       "Q": "f'DELETE FROM t WHERE id = {x}'"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "de4bf3eb682c88352c5417e4b56664cb465a7c73c7a5368d184a68024fb0dba0",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string concatenation in executeQuery: use a PreparedStatement with parameters",
+     "location": {
+      "file": "src/p/Repo.java",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "java",
+      "match": {
+       "text": "s.executeQuery(\"SELECT * FROM t WHERE id = '\" + id + \"'\")",
+       "at": "src/p/Repo.java:4:5"
+      },
+      "bindings": {
+       "M": "executeQuery",
+       "Q": "\"SELECT * FROM t WHERE id = '\" + id + \"'\"",
+       "S": "s"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "b0451f970957b9cf2147403b1f26c6901895baf4ebed12e13f3c70c8d5c2e4fe",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation or concatenation in query: pass values as query parameters",
+     "location": {
+      "file": "src/sql.ts",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "typescript",
+      "match": {
+       "text": "pool.query(`SELECT * FROM t WHERE id = ${id}`)",
+       "at": "src/sql.ts:3:1"
+      },
+      "bindings": {
+       "DB": "pool",
+       "M": "query",
+       "Q": "`SELECT * FROM t WHERE id = ${id}`"
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "bb993af99c10eb81490099e70607be6be708f1a9d7deb74e33816e2f4eb8c718",
+     "ruleId": "pattern:builtin/sql-string-building",
+     "severity": "warning",
+     "message": "SQL built by string interpolation or concatenation in query: pass values as query parameters",
+     "location": {
+      "file": "src/sql.ts",
+      "startLine": 4,
+      "endLine": 4
+     },
+     "evidence": {
+      "rule": "builtin/sql-string-building",
+      "language": "typescript",
+      "match": {
+       "text": "pool.query(\"SELECT * FROM t WHERE id = '\" + id + \"'\")",
+       "at": "src/sql.ts:4:1"
+      },
+      "bindings": {
+       "DB": "pool",
+       "M": "query",
+       "Q": "\"SELECT * FROM t WHERE id = '\" + id + \"'\""
+      },
+      "provenance": {
+       "source": "ast",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "dart/repo.dart",
+    "ex/repo.ex",
+    "go/sql.go",
+    "kt/Repo.kt",
+    "sc/Repo.scala",
+    "sql.py",
+    "src/p/Repo.java",
+    "src/sql.ts"
+   ]
+  },
+  {
+   "files": {
+    "sh.py": "import subprocess\nsubprocess.run('ls ' + d, shell=True)\nsubprocess.run(['ls', d])\nsubprocess.call('ls', shell=False)\n",
+    "sh.lua": "os.execute(\"ls \" .. dir)\nos.execute(\"ls\")\nlocal f = io.popen(\"cat \" .. path, \"r\")\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "a269f0c5084d95e6a3b47621802fd4eb097f2f883cd8dfcde02426013a038d9c",
+     "ruleId": "pattern:builtin/subprocess-shell",
+     "severity": "warning",
+     "message": "a shell runs a command line built by concatenation (\"ls \" .. dir): validate or quote every part",
+     "location": {
+      "file": "sh.lua",
+      "startLine": 1,
+      "endLine": 1
+     },
+     "evidence": {
+      "rule": "builtin/subprocess-shell",
+      "language": "lua",
+      "match": {
+       "text": "os.execute(\"ls \" .. dir)",
+       "at": "sh.lua:1:1"
+      },
+      "bindings": {
+       "C": "\"ls \" .. dir"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "830f8535c0508af3f976bb1e05940742ee45cc393ff496750770ac6bcd3ccd34",
+     "ruleId": "pattern:builtin/subprocess-shell",
+     "severity": "warning",
+     "message": "a shell runs a command line built by concatenation (\"cat \" .. path): validate or quote every part",
+     "location": {
+      "file": "sh.lua",
+      "startLine": 3,
+      "endLine": 3
+     },
+     "evidence": {
+      "rule": "builtin/subprocess-shell",
+      "language": "lua",
+      "match": {
+       "text": "io.popen(\"cat \" .. path, \"r\")",
+       "at": "sh.lua:3:11"
+      },
+      "bindings": {
+       "C": "\"cat \" .. path"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    },
+    {
+     "id": "fc3cfafce9700954e2a258f8ed37b41175f6891217bcb7545397f7ea819e3851",
+     "ruleId": "pattern:builtin/subprocess-shell",
+     "severity": "warning",
+     "message": "subprocess.run runs through a shell (shell=True): pass an argument list without shell=True",
+     "location": {
+      "file": "sh.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/subprocess-shell",
+      "language": "python",
+      "match": {
+       "text": "subprocess.run('ls ' + d, shell=True)",
+       "at": "sh.py:2:1"
+      },
+      "bindings": {
+       "F": "run"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "sh.lua",
+    "sh.py"
+   ]
+  },
+  {
+   "files": {
+    "auth.py": "import jwt\na = jwt.encode({'sub': 1}, 'hunter2-very-secret', algorithm='HS256')\n"
+   },
+   "yaml": "{}\n",
+   "findings": [
+    {
+     "id": "f23a5a1a21c491dd6f2bf3ea248d7b13516cced430cff79701a46504f79e0000",
+     "ruleId": "pattern:builtin/jwt-hardcoded-secret",
+     "severity": "error",
+     "message": "JWT key is a string literal ('hun...[21 chars]): load it from configuration or a secret store",
+     "location": {
+      "file": "auth.py",
+      "startLine": 2,
+      "endLine": 2
+     },
+     "evidence": {
+      "rule": "builtin/jwt-hardcoded-secret",
+      "language": "python",
+      "match": {
+       "text": "jwt.encode({'sub': 1}, 'hun...[21 chars], algorithm='HS256')",
+       "at": "auth.py:2:5"
+      },
+      "bindings": {
+       "P": "{'sub': 1}",
+       "S": "'hun...[21 chars]"
+      },
+      "provenance": {
+       "source": "syntax",
+       "confidence": 1,
+       "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+      }
+     }
+    }
+   ],
+   "analyzed": [
+    "auth.py"
+   ]
+  },
+  {
+   "files": {
+    "sh.py": "import subprocess\nsubprocess.run('ls', shell=True)\n"
+   },
+   "yaml": "builtinPatterns: false\n",
+   "findings": [],
+   "analyzed": []
+  }
+ ],
+ "checkcache": {
+  "scenario": {
+   "files": {
+    "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Bundler\",\n    \"lib\": [\n      \"ES2022\",\n      \"DOM\"\n    ],\n    \"types\": [],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"esModuleInterop\": true\n  },\n  \"include\": [\n    \"src\"\n  ]\n}\n",
+    ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval of $X\ntaint: []\n",
+    "src/routes.ts": "import { run } from \"./exec\";\n\nexport function handler(req: { query: { cmd: string } }) {\n  run(req.query.cmd);\n}\n",
+    "src/exec.ts": "import { exec } from \"child_process\";\n\nexport function run(cmd: string) {\n  exec(cmd);\n}\n",
+    "src/other.ts": "export function other(code: string) {\n  return eval(code);\n}\n",
+    "py/app.py": "from flask import request\n\ndef find(cursor):\n    cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")\n",
+    "Dockerfile": "FROM node:latest\nUSER app\n"
+   },
+   "edits": [
+    {
+     "files": {
+      "src/exec.ts": "import { exec } from \"child_process\";\n\n// runs a command\nexport function run(cmd: string) {\n  exec(cmd);\n}\n"
+     }
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval called on $X\ntaint: []\n"
+     }
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval called on $X\ntaint:\n  - id: code-injection\n    sinks:\n      - language: typescript\n        pattern: ^run$\n"
+     }
+    },
+    {
+     "files": {},
+     "remove": [
+      "src/other.ts"
+     ]
+    }
+   ]
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
+      "ruleId": "pattern:no-eval",
+      "severity": "warning",
+      "message": "eval of code",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "no-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
+      "ruleId": "pattern:no-eval",
+      "severity": "warning",
+      "message": "eval of code",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "no-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
+      "ruleId": "pattern:no-eval",
+      "severity": "warning",
+      "message": "eval of code",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "no-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "src/exec.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
+      "ruleId": "pattern:no-eval",
+      "severity": "warning",
+      "message": "eval called on code",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "no-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
+      "ruleId": "pattern:no-eval",
+      "severity": "warning",
+      "message": "eval called on code",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "no-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a3a558259acea0428a8807b6c59df76c2feb34927cfcfcdb26993a05a8c5aaae",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")",
+        "at": "py/app.py:4:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT * FROM u WHERE n = {request.args.get('n')}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "py/app.py",
+     "src/exec.ts",
+     "src/routes.ts"
+    ]
+   }
+  ]
+ },
+ "typed": {
+  "scenario": {
+   "files": {
+    "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Bundler\",\n    \"lib\": [\n      \"ES2022\",\n      \"DOM\"\n    ],\n    \"types\": [],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"esModuleInterop\": true\n  },\n  \"include\": [\n    \"src\"\n  ]\n}\n",
+    ".skim-rules.yaml": "builtinPatterns: false\npatterns:\n  - id: r\n    language: typescript\n    severity: error\n    message: run on $R\n    pattern: $R.run($S)\n    where:\n      R:\n        type: ^Log$\n",
+    "src/log.ts": "export class Log { run(q: string) {} }\n",
+    "src/a.ts": "import { Log } from \"./log\";\nconst log = new Log();\nlog.run(\"x\");\n",
+    "src/b.ts": "export const n = 1;\n"
+   },
+   "edits": [
+    {
+     "files": {
+      "src/log.ts": "// log\nexport class Log { run(q: string) {} }\n"
+     }
+    }
+   ]
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "5e447abfe37e1a5ece042eb26c39dc97210ce4e6cfa4804ce0da3d49e67e139d",
+      "ruleId": "pattern:r",
+      "severity": "error",
+      "message": "run on log",
+      "location": {
+       "file": "src/a.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "rule": "r",
+       "language": "typescript",
+       "match": {
+        "text": "log.run(\"x\")",
+        "at": "src/a.ts:3:1"
+       },
+       "bindings": {
+        "R": "log",
+        "S": "\"x\""
+       },
+       "provenance": {
+        "source": "type",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "src/a.ts",
+     "src/b.ts",
+     "src/log.ts"
+    ],
+    "loads": 2,
+    "cached": [
+     "src/a.ts",
+     "src/b.ts",
+     "src/log.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "5e447abfe37e1a5ece042eb26c39dc97210ce4e6cfa4804ce0da3d49e67e139d",
+      "ruleId": "pattern:r",
+      "severity": "error",
+      "message": "run on log",
+      "location": {
+       "file": "src/a.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "rule": "r",
+       "language": "typescript",
+       "match": {
+        "text": "log.run(\"x\")",
+        "at": "src/a.ts:3:1"
+       },
+       "bindings": {
+        "R": "log",
+        "S": "\"x\""
+       },
+       "provenance": {
+        "source": "type",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "src/a.ts",
+     "src/b.ts",
+     "src/log.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "5e447abfe37e1a5ece042eb26c39dc97210ce4e6cfa4804ce0da3d49e67e139d",
+      "ruleId": "pattern:r",
+      "severity": "error",
+      "message": "run on log",
+      "location": {
+       "file": "src/a.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "rule": "r",
+       "language": "typescript",
+       "match": {
+        "text": "log.run(\"x\")",
+        "at": "src/a.ts:3:1"
+       },
+       "bindings": {
+        "R": "log",
+        "S": "\"x\""
+       },
+       "provenance": {
+        "source": "type",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "src/a.ts",
+     "src/log.ts"
+    ],
+    "loads": 2,
+    "cached": [
+     "src/a.ts",
+     "src/b.ts",
+     "src/log.ts"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/taint": {
+  "scenario": {
+   "base": "bench/corpus/taint",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "a9beb2e096be533521d03c798335bc6ba717f0d1ca1ae5cf29574811b1a1c02d",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string concatenation in queryForList: use a PreparedStatement with parameters",
+      "location": {
+       "file": "java/src/main/java/com/example/corpus/UserController.java",
+       "startLine": 28,
+       "endLine": 28
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "java",
+       "match": {
+        "text": "jdbc.queryForList(\"SELECT id, email FROM users WHERE name = '\" + name + \"'\")",
+        "at": "java/src/main/java/com/example/corpus/UserController.java:28:16"
+       },
+       "bindings": {
+        "M": "queryForList",
+        "Q": "\"SELECT id, email FROM users WHERE name = '\" + name + \"'\"",
+        "S": "jdbc"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "b77acd7316147a5bfa58fd796f5c375e99069f8e58b8b355b864b179b691679d",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 21,
+       "endLine": 21
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cur.execute(\"SELECT id, email FROM users WHERE name = '%s'\" % name)",
+        "at": "py/app.py:21:5"
+       },
+       "bindings": {
+        "C": "cur",
+        "M": "execute",
+        "Q": "\"SELECT id, email FROM users WHERE name = '%s'\"",
+        "X": "name"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "f0ea404991690b28311bb5f9a312cabaacdb61caea2bfaad04a753189ad8d4c5",
+      "ruleId": "pattern:builtin/subprocess-shell",
+      "severity": "warning",
+      "message": "subprocess.run runs through a shell (shell=True): pass an argument list without shell=True",
+      "location": {
+       "file": "py/jobs.py",
+       "startLine": 10,
+       "endLine": 10
+      },
+      "evidence": {
+       "rule": "builtin/subprocess-shell",
+       "language": "python",
+       "match": {
+        "text": "subprocess.run(f\"tar czf {path}.tgz {path}\", shell=True, check=True)",
+        "at": "py/jobs.py:10:5"
+       },
+       "bindings": {
+        "F": "run"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d5474cc69158a53c5c31c8eed63770ceeaafa6c93f21d08a4683930818a54188",
+      "ruleId": "pattern:builtin/subprocess-shell",
+      "severity": "warning",
+      "message": "subprocess.run runs through a shell (shell=True): pass an argument list without shell=True",
+      "location": {
+       "file": "py/jobs.py",
+       "startLine": 19,
+       "endLine": 19
+      },
+      "evidence": {
+       "rule": "builtin/subprocess-shell",
+       "language": "python",
+       "match": {
+        "text": "subprocess.run(f\"tar czf {quoted}.tgz {quoted}\", shell=True, check=True)",
+        "at": "py/jobs.py:19:5"
+       },
+       "bindings": {
+        "F": "run"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "16e5a65f80525ff162575387260fc8820d3fa16589299c0b46022e2a41d4a084",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string interpolation or concatenation in query: pass values as query parameters",
+      "location": {
+       "file": "ts/src/server.ts",
+       "startLine": 12,
+       "endLine": 12
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "typescript",
+       "match": {
+        "text": "pool.query(\"SELECT id, email FROM users WHERE name = '\" + name + \"'\")",
+        "at": "ts/src/server.ts:12:24"
+       },
+       "bindings": {
+        "DB": "pool",
+        "M": "query",
+        "Q": "\"SELECT id, email FROM users WHERE name = '\" + name + \"'\""
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a9beb2e096be533521d03c798335bc6ba717f0d1ca1ae5cf29574811b1a1c02d",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string concatenation in queryForList: use a PreparedStatement with parameters",
+      "location": {
+       "file": "java/src/main/java/com/example/corpus/UserController.java",
+       "startLine": 28,
+       "endLine": 28
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "java",
+       "match": {
+        "text": "jdbc.queryForList(\"SELECT id, email FROM users WHERE name = '\" + name + \"'\")",
+        "at": "java/src/main/java/com/example/corpus/UserController.java:28:16"
+       },
+       "bindings": {
+        "M": "queryForList",
+        "Q": "\"SELECT id, email FROM users WHERE name = '\" + name + \"'\"",
+        "S": "jdbc"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "b77acd7316147a5bfa58fd796f5c375e99069f8e58b8b355b864b179b691679d",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/app.py",
+       "startLine": 21,
+       "endLine": 21
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cur.execute(\"SELECT id, email FROM users WHERE name = '%s'\" % name)",
+        "at": "py/app.py:21:5"
+       },
+       "bindings": {
+        "C": "cur",
+        "M": "execute",
+        "Q": "\"SELECT id, email FROM users WHERE name = '%s'\"",
+        "X": "name"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "f0ea404991690b28311bb5f9a312cabaacdb61caea2bfaad04a753189ad8d4c5",
+      "ruleId": "pattern:builtin/subprocess-shell",
+      "severity": "warning",
+      "message": "subprocess.run runs through a shell (shell=True): pass an argument list without shell=True",
+      "location": {
+       "file": "py/jobs.py",
+       "startLine": 10,
+       "endLine": 10
+      },
+      "evidence": {
+       "rule": "builtin/subprocess-shell",
+       "language": "python",
+       "match": {
+        "text": "subprocess.run(f\"tar czf {path}.tgz {path}\", shell=True, check=True)",
+        "at": "py/jobs.py:10:5"
+       },
+       "bindings": {
+        "F": "run"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d5474cc69158a53c5c31c8eed63770ceeaafa6c93f21d08a4683930818a54188",
+      "ruleId": "pattern:builtin/subprocess-shell",
+      "severity": "warning",
+      "message": "subprocess.run runs through a shell (shell=True): pass an argument list without shell=True",
+      "location": {
+       "file": "py/jobs.py",
+       "startLine": 19,
+       "endLine": 19
+      },
+      "evidence": {
+       "rule": "builtin/subprocess-shell",
+       "language": "python",
+       "match": {
+        "text": "subprocess.run(f\"tar czf {quoted}.tgz {quoted}\", shell=True, check=True)",
+        "at": "py/jobs.py:19:5"
+       },
+       "bindings": {
+        "F": "run"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "16e5a65f80525ff162575387260fc8820d3fa16589299c0b46022e2a41d4a084",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string interpolation or concatenation in query: pass values as query parameters",
+      "location": {
+       "file": "ts/src/server.ts",
+       "startLine": 12,
+       "endLine": 12
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "typescript",
+       "match": {
+        "text": "pool.query(\"SELECT id, email FROM users WHERE name = '\" + name + \"'\")",
+        "at": "ts/src/server.ts:12:24"
+       },
+       "bindings": {
+        "DB": "pool",
+        "M": "query",
+        "Q": "\"SELECT id, email FROM users WHERE name = '\" + name + \"'\""
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/callgraph": {
+  "scenario": {
+   "base": "bench/corpus/callgraph",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "go/main.go",
+     "go/notifier.go",
+     "go/storage/storage.go",
+     "java/src/main/java/com/example/callgraph/CacheStore.java",
+     "java/src/main/java/com/example/callgraph/Checksums.java",
+     "java/src/main/java/com/example/callgraph/EmailNotifier.java",
+     "java/src/main/java/com/example/callgraph/FileStore.java",
+     "java/src/main/java/com/example/callgraph/Main.java",
+     "java/src/main/java/com/example/callgraph/Notifier.java",
+     "java/src/main/java/com/example/callgraph/SmsNotifier.java",
+     "py/main.py",
+     "py/notifier.py",
+     "py/storage.py",
+     "ts/src/main.ts",
+     "ts/src/notifier.ts",
+     "ts/src/storage.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "go/main.go",
+     "go/notifier.go",
+     "go/storage/storage.go",
+     "java/src/main/java/com/example/callgraph/CacheStore.java",
+     "java/src/main/java/com/example/callgraph/Checksums.java",
+     "java/src/main/java/com/example/callgraph/EmailNotifier.java",
+     "java/src/main/java/com/example/callgraph/FileStore.java",
+     "java/src/main/java/com/example/callgraph/Main.java",
+     "java/src/main/java/com/example/callgraph/Notifier.java",
+     "java/src/main/java/com/example/callgraph/SmsNotifier.java",
+     "py/main.py",
+     "py/notifier.py",
+     "py/storage.py",
+     "ts/src/main.ts",
+     "ts/src/notifier.ts",
+     "ts/src/storage.ts"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "go/main.go",
+     "go/notifier.go",
+     "go/storage/storage.go",
+     "java/src/main/java/com/example/callgraph/CacheStore.java",
+     "java/src/main/java/com/example/callgraph/Checksums.java",
+     "java/src/main/java/com/example/callgraph/EmailNotifier.java",
+     "java/src/main/java/com/example/callgraph/FileStore.java",
+     "java/src/main/java/com/example/callgraph/Main.java",
+     "java/src/main/java/com/example/callgraph/Notifier.java",
+     "java/src/main/java/com/example/callgraph/SmsNotifier.java",
+     "py/main.py",
+     "py/notifier.py",
+     "py/storage.py",
+     "ts/src/main.ts",
+     "ts/src/notifier.ts",
+     "ts/src/storage.ts"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/idempotency": {
+  "scenario": {
+   "base": "bench/corpus/idempotency",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "ts/src/cases.ts",
+     "ts/src/server.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "ts/src/cases.ts",
+     "ts/src/server.ts"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "ts/src/cases.ts",
+     "ts/src/server.ts"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/unused": {
+  "scenario": {
+   "base": "bench/corpus/unused",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "ts/src/index.ts",
+     "ts/src/lib/calculator.ts",
+     "ts/src/lib/color.ts",
+     "ts/src/lib/input.ts",
+     "ts/src/lib/math.ts",
+     "ts/src/lib/types.ts",
+     "ts/src/orphan.ts",
+     "ts/src/plugins/report.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "ts/src/index.ts",
+     "ts/src/lib/calculator.ts",
+     "ts/src/lib/color.ts",
+     "ts/src/lib/input.ts",
+     "ts/src/lib/math.ts",
+     "ts/src/lib/types.ts",
+     "ts/src/orphan.ts",
+     "ts/src/plugins/report.ts"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "ts/src/index.ts",
+     "ts/src/lib/calculator.ts",
+     "ts/src/lib/color.ts",
+     "ts/src/lib/input.ts",
+     "ts/src/lib/math.ts",
+     "ts/src/lib/types.ts",
+     "ts/src/orphan.ts",
+     "ts/src/plugins/report.ts"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/architecture": {
+  "scenario": {
+   "base": "bench/corpus/architecture",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "ts/src/domain/cart.ts",
+     "ts/src/domain/discount.ts",
+     "ts/src/domain/order.ts",
+     "ts/src/domain/receipt.ts",
+     "ts/src/index.ts",
+     "ts/src/infra/audit.ts",
+     "ts/src/infra/store.ts",
+     "ts/src/ui/banner.ts",
+     "ts/src/ui/format.ts",
+     "ts/src/ui/order-page.ts",
+     "ts/test/order.test.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "ts/src/domain/cart.ts",
+     "ts/src/domain/discount.ts",
+     "ts/src/domain/order.ts",
+     "ts/src/domain/receipt.ts",
+     "ts/src/index.ts",
+     "ts/src/infra/audit.ts",
+     "ts/src/infra/store.ts",
+     "ts/src/ui/banner.ts",
+     "ts/src/ui/format.ts",
+     "ts/src/ui/order-page.ts",
+     "ts/test/order.test.ts"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "ts/src/domain/cart.ts",
+     "ts/src/domain/discount.ts",
+     "ts/src/domain/order.ts",
+     "ts/src/domain/receipt.ts",
+     "ts/src/index.ts",
+     "ts/src/infra/audit.ts",
+     "ts/src/infra/store.ts",
+     "ts/src/ui/banner.ts",
+     "ts/src/ui/format.ts",
+     "ts/src/ui/order-page.ts",
+     "ts/test/order.test.ts"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/app": {
+  "scenario": {
+   "base": "test/fixtures/app",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts"
+    ],
+    "loads": 0,
+    "cached": [
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/poly": {
+  "scenario": {
+   "base": "test/fixtures/poly",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ],
+    "loads": 0,
+    "cached": [
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/typed": {
+  "scenario": {
+   "base": "test/fixtures/typed",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "go/main.go",
+     "go/notify/notify.go",
+     "java/src/main/java/com/typed/EmailNotifier.java",
+     "java/src/main/java/com/typed/Ledger.java",
+     "java/src/main/java/com/typed/Notifier.java",
+     "java/src/main/java/com/typed/Service.java",
+     "java/src/main/java/com/typed/SmsNotifier.java",
+     "py/svc/__init__.py",
+     "py/svc/notify.py",
+     "py/svc/orm.py",
+     "py/svc/service.py"
+    ],
+    "loads": 0,
+    "cached": [
+     "go/main.go",
+     "go/notify/notify.go",
+     "java/src/main/java/com/typed/EmailNotifier.java",
+     "java/src/main/java/com/typed/Ledger.java",
+     "java/src/main/java/com/typed/Notifier.java",
+     "java/src/main/java/com/typed/Service.java",
+     "java/src/main/java/com/typed/SmsNotifier.java",
+     "py/svc/__init__.py",
+     "py/svc/notify.py",
+     "py/svc/orm.py",
+     "py/svc/service.py"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "go/main.go",
+     "go/notify/notify.go",
+     "java/src/main/java/com/typed/EmailNotifier.java",
+     "java/src/main/java/com/typed/Ledger.java",
+     "java/src/main/java/com/typed/Notifier.java",
+     "java/src/main/java/com/typed/Service.java",
+     "java/src/main/java/com/typed/SmsNotifier.java",
+     "py/svc/__init__.py",
+     "py/svc/notify.py",
+     "py/svc/orm.py",
+     "py/svc/service.py"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/flow": {
+  "scenario": {
+   "base": "test/fixtures/flow",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "4e8ba0b20b510adf91e55fff81ed8239e32d52fa43b1547e518731cfeb0c0490",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string interpolation or concatenation in execute: pass values as query arguments",
+      "location": {
+       "file": "dart/lib/user_repo.dart",
+       "startLine": 15,
+       "endLine": 15
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "dart",
+       "match": {
+        "text": "db.execute('SELECT count(*) FROM orders WHERE user_id = ' + id.toString())",
+        "at": "dart/lib/user_repo.dart:15:5"
+       },
+       "bindings": {
+        "DB": "db",
+        "M": "execute",
+        "Q": "'SELECT count(*) FROM orders WHERE user_id = ' + id.toString()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "eff5c543c457640a4b70cbd9f50340a5e652bce672de4a75e91deab3b47593d7",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string templates or concatenation in executeQuery: use a PreparedStatement with parameters",
+      "location": {
+       "file": "kt/src/main/kotlin/shop/UserRepo.kt",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "kotlin",
+       "match": {
+        "text": "conn.createStatement().executeQuery(\"SELECT count(*) FROM orders WHERE user_id = \" + id)",
+        "at": "kt/src/main/kotlin/shop/UserRepo.kt:13:9"
+       },
+       "bindings": {
+        "M": "executeQuery",
+        "Q": "\"SELECT count(*) FROM orders WHERE user_id = \" + id",
+        "S": "conn.createStatement()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "e0fb7513bb685fead22615f6f7cc96b526fa1d2f406641046d46eff615935895",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/raw.py",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "db.cursor().execute(\"SELECT * FROM t WHERE q = '\" + q + \"'\")",
+        "at": "py/raw.py:2:12"
+       },
+       "bindings": {
+        "C": "db.cursor()",
+        "M": "execute",
+        "Q": "\"SELECT * FROM t WHERE q = '\" + q",
+        "X": "\"'\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "55c1c6d2a3b679c18e09df7ff2664f9dd20339465d38042536a2f3271e497512",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/repo.py",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT count(*) FROM users LIMIT {limit}\")",
+        "at": "py/repo.py:13:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT count(*) FROM users LIMIT {limit}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d3256b7c600aafd18daede20d2a97a6ade1d595d3db0d848a459de80b5cf0578",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by an s/f interpolator or concatenation in executeQuery: use parameters (or a sql\"\" interpolator that binds them)",
+      "location": {
+       "file": "scala/src/main/scala/shop/UserRepo.scala",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "scala",
+       "match": {
+        "text": "conn.createStatement().executeQuery(\"SELECT count(*) FROM orders WHERE user_id = \" + id)",
+        "at": "scala/src/main/scala/shop/UserRepo.scala:13:5"
+       },
+       "bindings": {
+        "M": "executeQuery",
+        "Q": "\"SELECT count(*) FROM orders WHERE user_id = \" + id",
+        "S": "conn.createStatement()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "dart/bin/run.dart",
+     "dart/lib/user_controller.dart",
+     "dart/lib/user_repo.dart",
+     "go/handler.go",
+     "java/src/main/java/shop/UserController.java",
+     "java/src/main/java/shop/UserService.java",
+     "kt/src/main/kotlin/shop/UserController.kt",
+     "kt/src/main/kotlin/shop/UserRepo.kt",
+     "py/app.py",
+     "py/base.py",
+     "py/loose.py",
+     "py/raw.py",
+     "py/repo.py",
+     "scala/src/main/scala/shop/Run.scala",
+     "scala/src/main/scala/shop/UserController.scala",
+     "scala/src/main/scala/shop/UserRepo.scala",
+     "swift/Sources/App/Files.swift",
+     "swift/Sources/App/UserController.swift",
+     "swift/Sources/App/UserRepo.swift"
+    ],
+    "loads": 0,
+    "cached": [
+     "dart/bin/run.dart",
+     "dart/lib/user_controller.dart",
+     "dart/lib/user_repo.dart",
+     "go/handler.go",
+     "java/src/main/java/shop/UserController.java",
+     "java/src/main/java/shop/UserService.java",
+     "kt/src/main/kotlin/shop/UserController.kt",
+     "kt/src/main/kotlin/shop/UserRepo.kt",
+     "py/app.py",
+     "py/base.py",
+     "py/loose.py",
+     "py/raw.py",
+     "py/repo.py",
+     "scala/src/main/scala/shop/Run.scala",
+     "scala/src/main/scala/shop/UserController.scala",
+     "scala/src/main/scala/shop/UserRepo.scala",
+     "swift/Sources/App/Files.swift",
+     "swift/Sources/App/UserController.swift",
+     "swift/Sources/App/UserRepo.swift"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "4e8ba0b20b510adf91e55fff81ed8239e32d52fa43b1547e518731cfeb0c0490",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string interpolation or concatenation in execute: pass values as query arguments",
+      "location": {
+       "file": "dart/lib/user_repo.dart",
+       "startLine": 15,
+       "endLine": 15
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "dart",
+       "match": {
+        "text": "db.execute('SELECT count(*) FROM orders WHERE user_id = ' + id.toString())",
+        "at": "dart/lib/user_repo.dart:15:5"
+       },
+       "bindings": {
+        "DB": "db",
+        "M": "execute",
+        "Q": "'SELECT count(*) FROM orders WHERE user_id = ' + id.toString()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "eff5c543c457640a4b70cbd9f50340a5e652bce672de4a75e91deab3b47593d7",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string templates or concatenation in executeQuery: use a PreparedStatement with parameters",
+      "location": {
+       "file": "kt/src/main/kotlin/shop/UserRepo.kt",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "kotlin",
+       "match": {
+        "text": "conn.createStatement().executeQuery(\"SELECT count(*) FROM orders WHERE user_id = \" + id)",
+        "at": "kt/src/main/kotlin/shop/UserRepo.kt:13:9"
+       },
+       "bindings": {
+        "M": "executeQuery",
+        "Q": "\"SELECT count(*) FROM orders WHERE user_id = \" + id",
+        "S": "conn.createStatement()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "e0fb7513bb685fead22615f6f7cc96b526fa1d2f406641046d46eff615935895",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/raw.py",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "db.cursor().execute(\"SELECT * FROM t WHERE q = '\" + q + \"'\")",
+        "at": "py/raw.py:2:12"
+       },
+       "bindings": {
+        "C": "db.cursor()",
+        "M": "execute",
+        "Q": "\"SELECT * FROM t WHERE q = '\" + q",
+        "X": "\"'\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "55c1c6d2a3b679c18e09df7ff2664f9dd20339465d38042536a2f3271e497512",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by string formatting in execute: pass values as query parameters",
+      "location": {
+       "file": "py/repo.py",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "python",
+       "match": {
+        "text": "cursor.execute(f\"SELECT count(*) FROM users LIMIT {limit}\")",
+        "at": "py/repo.py:13:5"
+       },
+       "bindings": {
+        "C": "cursor",
+        "M": "execute",
+        "Q": "f\"SELECT count(*) FROM users LIMIT {limit}\""
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "d3256b7c600aafd18daede20d2a97a6ade1d595d3db0d848a459de80b5cf0578",
+      "ruleId": "pattern:builtin/sql-string-building",
+      "severity": "warning",
+      "message": "SQL built by an s/f interpolator or concatenation in executeQuery: use parameters (or a sql\"\" interpolator that binds them)",
+      "location": {
+       "file": "scala/src/main/scala/shop/UserRepo.scala",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "rule": "builtin/sql-string-building",
+       "language": "scala",
+       "match": {
+        "text": "conn.createStatement().executeQuery(\"SELECT count(*) FROM orders WHERE user_id = \" + id)",
+        "at": "scala/src/main/scala/shop/UserRepo.scala:13:5"
+       },
+       "bindings": {
+        "M": "executeQuery",
+        "Q": "\"SELECT count(*) FROM orders WHERE user_id = \" + id",
+        "S": "conn.createStatement()"
+       },
+       "provenance": {
+        "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "dart/bin/run.dart",
+     "dart/lib/user_controller.dart",
+     "dart/lib/user_repo.dart",
+     "go/handler.go",
+     "java/src/main/java/shop/UserController.java",
+     "java/src/main/java/shop/UserService.java",
+     "kt/src/main/kotlin/shop/UserController.kt",
+     "kt/src/main/kotlin/shop/UserRepo.kt",
+     "py/app.py",
+     "py/base.py",
+     "py/loose.py",
+     "py/raw.py",
+     "py/repo.py",
+     "scala/src/main/scala/shop/Run.scala",
+     "scala/src/main/scala/shop/UserController.scala",
+     "scala/src/main/scala/shop/UserRepo.scala",
+     "swift/Sources/App/Files.swift",
+     "swift/Sources/App/UserController.swift",
+     "swift/Sources/App/UserRepo.swift"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/catalog": {
+  "scenario": {
+   "base": "test/fixtures/catalog",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "orders/app/client.py",
+     "payments/app/main.py"
+    ],
+    "loads": 0,
+    "cached": [
+     "orders/app/client.py",
+     "payments/app/main.py"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "loads": 0,
+    "cached": [
+     "orders/app/client.py",
+     "payments/app/main.py"
+    ]
+   }
+  ]
+ }
+}

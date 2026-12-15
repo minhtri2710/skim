@@ -35,7 +35,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | Tool | skim covers | skim lacks | Left out on purpose |
 | --- | --- | --- | --- |
 | coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
-| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`bun run build`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
+| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`cargo build --release`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
 | dependency-cruiser | `forbidden` (with `couldNotResolve`, `moreThanOneDependencyType` and `from.orphan`), `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, every dependency type including `aliased`, `npm-bundled`, `npm-unknown` and `exotic-require`, `graph --format dot\|mermaid\|json`, `report` | dependency types beyond local/unknown for languages other than TS/JS | |
 | semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
 | cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
@@ -48,14 +48,15 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 
 ## Install
 
-Requires [Bun](https://bun.sh) 1.4+.
+Requires a Rust toolchain (edition 2024). skim is one native binary; the grammars and TypeScript libraries are embedded, and nothing runs at install or run time besides it.
 
 ```sh
-bun install
-bun link            # puts `skim` on PATH; or run `bun src/cli.ts <command>`
-bun run build       # optional: dist/skim, one binary with the grammars and TypeScript libraries embedded
+cargo build --release --locked      # target/release/skim
+cargo install --path crates/skim --locked   # or put `skim` on PATH
 skim install        # register the MCP server with your coding agents (see below)
 ```
+
+Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The benchmark harness in `bench/` is separate Bun tooling and is not needed to build or use skim.
 
 ## Languages
 
@@ -66,7 +67,8 @@ skim install        # register the MCP server with your coding agents (see below
 | C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls and per object field |
 | Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++ | syntax (tree-sitter) with scopes | symbols, imports, calls resolved as above (C/C++: a local `#include` brings in what its header and the source file beside it define), references, statement slices, flow maps, taint across calls and per object field |
 | Bash, Elixir, Lua | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares (Lua: a module-level table is a class, `require("a.b")` resolves to `a/b.lua` or `a/b/init.lua`, calls through a required module resolve to the table its file returns) |
-| Other recognized languages (Perl, SQL, CSS) | file only | language and hash |
+| SQL (`.sql` files) | statements (sqlparser-rs, generic to Oracle dialects) | tables and views as symbols with their primary and unique keys (CREATE TABLE, CREATE UNIQUE INDEX, ALTER TABLE), the tables each statement reads and writes through joins, aliases, subqueries and CTEs; a statement no dialect parses is an `unparsed` effect |
+| Other recognized languages (Perl, CSS) | file only | language and hash |
 
 With `lsp.enabled`, calls the scope resolver leaves unresolved or below 0.85 in Python, Go, Java, Rust and
 C# are asked of a local language server (pyright-langserver, gopls, jdtls, rust-analyzer, csharp-ls by
@@ -80,12 +82,26 @@ Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go
 sarama/kafka-go; gin, echo, chi) and Java (Spring JdbcTemplate, RestTemplate, WebClient, KafkaTemplate;
 `@*Mapping`, `@KafkaListener`, `@RabbitListener`). Add your own with `effects` and `entryPoints`.
 
+SQL text passed to a database call is parsed the same way, never executed: one effect per table each
+statement reads or writes. A table that is a run-time value (a template placeholder, a concatenated
+variable) keeps its operation with target `?`; text built at run time that no dialect parses is a
+`dynamic` effect, static text that none parses is `unparsed`. Each read or write of a table a `.sql`
+file declares is a `uses-table` edge, so `callers` of a table list the code that touches it (a name
+declared in several schemas links each, at a share of the confidence). The idempotency rule counts an
+INSERT that binds a declared primary or unique key from the delivery as guarded.
+
 Grammars embedded in the binary: the tree-sitter runtime and most grammars from
 `@vscode/tree-sitter-wasm` (MIT); Kotlin, Swift, Dart and Elixir from `tree-sitter-wasms`
 (Unlicense, prebuilt from the upstream grammar repositories); Lua from
 `@tree-sitter-grammars/tree-sitter-lua` 0.4.1 (MIT, Munif Tanjim: its prebuilt `tree-sitter-lua.wasm`,
 ABI 15, installed with scripts blocked); Scala from `tree-sitter-scala` 0.24.0 (MIT: its prebuilt
 `tree-sitter-scala.wasm`, ABI 14, installed with scripts blocked).
+
+SQL parser embedded in the binary: `@guanmingchiu/sqlparser-ts` 0.64.0 (Apache-2.0, Guan-Ming Chiu: its
+prebuilt wasm of Apache DataFusion sqlparser-rs 0.64.0, loaded on the first SQL text). Its notice: "Apache
+DataFusion sqlparser-rs. Copyright 2024-2026 The Apache Software Foundation. This product includes software
+developed at The Apache Software Foundation (http://www.apache.org/)." The Apache License 2.0 is at
+https://www.apache.org/licenses/LICENSE-2.0.
 
 ## Commands
 
@@ -115,7 +131,8 @@ skim slice <target> --forward [--effects]          call paths from the target to
 skim slice <target> --backward                     callers up to entry points
 skim slice <file>:<line> --intra                   statement slice of the calls on a line
 skim blast [--base ref] [--head ref]               exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure
-skim review [--staged|--all]                       changed symbols, blast radius, findings introduced/resolved
+skim review [--staged|--all]                       changed symbols, blast radius, findings introduced/resolved,
+                                                   architecture drift as advice (never the exit code)
 skim check [--format text|json|markdown|sarif] [--rule id] [--new-since ref] [--all]
            [--owner o] [--min-risk n] [--hide-rejected]
                                                    exit 0 no open error finding, 1 open errors, 3 failure
@@ -132,7 +149,7 @@ skim guide                                         which command answers which q
 Targets are `<relpath>:<qualifiedName>` (`src/db.ts:saveOrder`, `src/a.ts:Class.method`,
 `src/routes/orders.ts:callback@9`), `<relpath>:<line>` or `<relpath>:<start>-<end>`. Global options:
 `--root <dir>`, `--json` (`{ title, confidence, caveats, next, data }`) and `--budget <tokens>` to
-compact text output. `skim guide` prints the full question-to-command map that agents use.
+compact text and JSON output. `skim guide` prints the full question-to-command map that agents use.
 
 ## Workspaces
 
@@ -188,6 +205,7 @@ layers:                                 # top to bottom: a lower layer must not 
   - { name: domain, path: "^src/domain/" }
 layerSeverity: error
 noCircular: { severity: warning }       # every import cycle, type-only imports included; null turns it off
+                                        # evidence: the shortest cycle through each member, the imports most cycles share
 entries: ["^scripts/"]                  # extra entry files for the unused rules, on top of package.json
                                         # main/exports/bin/scripts, pyproject scripts, entry points, tests,
                                         # index/main/cli/server/app, *.config.* and *.setup.*, rc files,
@@ -300,6 +318,9 @@ unownedService: { severity: warning }   # no CODEOWNERS entry covers the service
 deprecatedApi: { severity: warning }    # a call to a route its OpenAPI marks deprecated
 unmatchedRoute: { severity: error }     # a call to a known service that serves no matching route
 orphanTopic: { severity: note }         # published and never consumed, or the reverse
+openapiDrift: { severity: warning }     # declared operations no code route serves, code routes no document declares
+                                        # (services with both only; a near match is a note naming the candidate)
+serviceBoundary: { allow: ["^shared/"] } # off unless set: imports of another service's files (warning)
 
 decision: { enabled: false }            # see "Decision model"
 ```
@@ -363,18 +384,21 @@ question, how to read answers) as the server's instructions at initialization:
 | `skim_show` | numbered lines of files, ranges, symbols, sections, keys | `show` |
 | `skim_refs` | every reference to a symbol, grouped by file | `refs` |
 | `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `graph` |
-| `skim_slice` | forward, backward and intra slices | `slice` |
-| `skim_review` | uncommitted work (`mode`), or with `base`/`head` the blast radius of a range | `review`, `blast` |
+| `skim_slice` | forward, backward and intra slices; forward and backward cross HTTP route calls and queue topics into other services | `slice` |
+| `skim_review` | uncommitted work (`mode`) with architecture drift as advice, or with `base`/`head` the blast radius of a range, with the affected test files nearest first | `review`, `blast` |
 | `skim_check` | rule findings by risk | `check` |
 | `skim_audit` | OSV advisories for locked packages (network) | `audit` |
 
 Every tool refreshes the index first and accepts `budget`: both the text and the structured content (data,
 confidence, caveats, Next calls) are compacted to fit it. Next lines name only these ten tools.
+`skim_explore` and `skim_context` also accept `reuse`: sections this server already sent unchanged, at the same
+index state, become a reference to the earlier answer. The symbol section and the names of an ambiguous query are
+always sent whole, and the structured data is never shortened. Without `reuse`, every answer stands alone.
 `skim compare`, `index` and `guide` stay CLI only. `skim mcp --watch` also keeps the index current between calls.
 
 ## Install targets and watch
 
-`skim install` registers the MCP server (`bun <skim>/src/cli.ts mcp --root <repo>`) in each agent's
+`skim install` registers the MCP server (`<skim> mcp --root <repo>`, with the absolute path of the running binary) in each agent's
 documented config file. Each target has a project file and, with `--global`, a home-directory file:
 
 | Target | Project file | Global file |
@@ -420,9 +444,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }          # blast needs the base commit
-      - uses: oven-sh/setup-bun@v2
-      - run: git clone --depth 1 https://github.com/minhtri2710/skim "$RUNNER_TEMP/skim" && (cd "$RUNNER_TEMP/skim" && bun install --frozen-lockfile)
-      - run: bun "$RUNNER_TEMP/skim/src/cli.ts" ci --base "origin/${{ github.base_ref }}" --sarif skim.sarif
+      - uses: dtolnay/rust-toolchain@stable
+      - run: git clone --depth 1 https://github.com/minhtri2710/skim "$RUNNER_TEMP/skim" && (cd "$RUNNER_TEMP/skim" && cargo build --release --locked)
+      - run: "$RUNNER_TEMP/skim/target/release/skim" ci --base "origin/${{ github.base_ref }}" --sarif skim.sarif
       - if: always()
         uses: github/codeql-action/upload-sarif@v3
         with: { sarif_file: skim.sarif }

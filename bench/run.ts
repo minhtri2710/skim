@@ -1,13 +1,14 @@
 /**
- * Benchmark runner: bun run bench <work-dir> [--reps n] [--corpus-only] [--only name,...]
+ * Benchmark runner: bun run bench <work-dir> [--bin skim] [--ref skim-ref] [--reps n] [--corpus-only] [--only name,...]
  *
- * <work-dir> holds tools/ (each tool installed in its own subdir), repos/ (pinned clones), rules/ (the semgrep
+ * --bin is the compiled skim to measure (default target/release/skim of this checkout); --ref, when given, is a second
+ * skim binary whose corpus findings must equal --bin's. <work-dir> holds tools/ (each tool installed in its own subdir), repos/ (pinned clones), rules/ (the semgrep
  * registry packs, fetched once when missing so every run uses the same rules) and versions.json. Raw outputs go to
  * <work-dir>/results; the summary goes to bench/results/summary.json.
  */
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { CORPUS_DIR, loadExpected, type Expected } from "./expected.ts";
 import { median, run, type RunResult } from "./exec.ts";
 import {
@@ -35,7 +36,7 @@ import {
 import { jaccard, owaspScore, parseOwaspExpected, scoreEdge, scoreFindings, tallyOutcomes, type EdgeScore, type FindingScore, type OwaspRow, type Tally } from "./score.ts";
 
 const BENCH = import.meta.dir;
-const SKIM_CLI = join(BENCH, "..", "src", "cli.ts");
+const DEFAULT_SKIM = join(BENCH, "..", "target", "release", "skim");
 const SUMMARY = join(BENCH, "results", "summary.json");
 
 type Analyzer = "semgrep" | "skim" | "knip" | "dependency-cruiser";
@@ -87,6 +88,8 @@ interface Context {
   work: string;
   reps: number;
   bin: Record<Tool, string>;
+  /** A reference skim binary the corpus findings of bin.skim are compared with; null for none. */
+  refSkim: string | null;
   rules: { default: string; owasp: string; sha256: Record<string, string> };
   env: Record<string, string>;
   results: string;
@@ -113,15 +116,23 @@ interface RepoReport {
 }
 
 function parseArgs(argv: string[]) {
-  const positional = argv.filter((a, i) => !a.startsWith("--") && !(argv[i - 1] === "--reps" || argv[i - 1] === "--only"));
+  const valued = ["--reps", "--only", "--bin", "--ref"];
+  const positional = argv.filter((a, i) => !a.startsWith("--") && !valued.includes(argv[i - 1] ?? ""));
+  const flag = (name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
   const work = positional[0];
   if (work === undefined || !existsSync(join(work, "tools"))) {
-    console.error("usage: bun run bench <work-dir> [--reps n] [--corpus-only] [--only name,...]  (work-dir must hold tools/ and repos/)");
+    console.error("usage: bun run bench <work-dir> [--bin skim] [--ref skim-ref] [--reps n] [--corpus-only] [--only name,...]  (work-dir must hold tools/ and repos/)");
     process.exit(2);
   }
   const reps = argv.includes("--reps") ? Number(argv[argv.indexOf("--reps") + 1]) : 3;
   const only = argv.includes("--only") ? new Set(argv[argv.indexOf("--only") + 1]!.split(",")) : null;
-  return { work, reps, only, corpusOnly: argv.includes("--corpus-only") };
+  const skim = resolve(flag("--bin") ?? DEFAULT_SKIM);
+  if (!existsSync(skim)) {
+    console.error(`skim binary not found: ${skim} (build it with cargo build --release, or pass --bin)`);
+    process.exit(2);
+  }
+  const ref = flag("--ref");
+  return { work, reps, only, corpusOnly: argv.includes("--corpus-only"), skim, ref: ref === undefined ? null : resolve(ref) };
 }
 
 async function semgrepRules(work: string) {
@@ -284,16 +295,16 @@ async function runAnalyzers(ctx: Context, t: Target): Promise<{ semgrepRaw: stri
     const found = parsed(ctx, t, "skim", "check", r, (out) => skimFindings(out, t.name));
     if (found) {
       ctx.findings.push(...found);
-      if (t.corpus !== undefined) await parity(ctx, t, found);
+      if (t.corpus !== undefined && ctx.refSkim !== null) await parity(ctx, t, found, ctx.refSkim);
     }
   }
   return { semgrepRaw };
 }
 
-/** The compiled binary and 'bun src/cli.ts' must report the same findings. */
-async function parity(ctx: Context, t: Target, binary: Finding[]): Promise<void> {
-  const r = await run(["bun", SKIM_CLI, "check", "--json"], t.root, join(ctx.results, t.name, "skim-source-check"), ctx.env);
-  const source = parsed(ctx, t, "skim", "source-check", r, (out) => skimFindings(out, t.name));
+/** The measured binary and the reference binary must report the same findings. */
+async function parity(ctx: Context, t: Target, binary: Finding[], ref: string): Promise<void> {
+  const r = await run([ref, "check", "--json"], t.root, join(ctx.results, t.name, "skim-ref-check"), ctx.env);
+  const source = parsed(ctx, t, "skim", "ref-check", r, (out) => skimFindings(out, t.name));
   if (source === null) return;
   const key = (fs: Finding[]) => fs.map((f) => `${f.rule} ${f.file}:${f.line}`).sort().join("\n");
   ctx.parity.push({ target: t.name, equal: key(binary) === key(source), binary: binary.length, source: source.length });
@@ -556,7 +567,7 @@ async function main(): Promise<void> {
   const args = parseArgs(Bun.argv.slice(2));
   const work = args.work;
   const bin: Record<Tool, string> = {
-    skim: join(work, "tools/skim/skim"),
+    skim: args.skim,
     semgrep: join(work, "tools/semgrep/bin/semgrep"),
     knip: join(work, "tools/knip/node_modules/.bin/knip"),
     "dependency-cruiser": join(work, "tools/dependency-cruiser/node_modules/.bin/depcruise"),
@@ -569,6 +580,7 @@ async function main(): Promise<void> {
     work,
     reps: args.reps,
     bin,
+    refSkim: args.ref,
     rules: await semgrepRules(work),
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",

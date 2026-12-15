@@ -715,6 +715,146 @@
       "line": 24,
       "shouldFlag": false,
       "note": "guarded by a dedupe read check on event_id"
+    },
+    {
+      "id": "idempotency-typescript-62",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 17,
+      "shouldFlag": true,
+      "note": "a read check keyed by another value (the user) does not dedupe the event"
+    },
+    {
+      "id": "idempotency-typescript-63",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 24,
+      "shouldFlag": true,
+      "note": "the duplicate check runs after the write it should prevent"
+    },
+    {
+      "id": "idempotency-typescript-64",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 35,
+      "shouldFlag": true,
+      "note": "a transaction alone: a redelivery after COMMIT inserts again"
+    },
+    {
+      "id": "idempotency-typescript-65",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 52,
+      "shouldFlag": false,
+      "note": "inbox claim and write commit in one transaction; a redelivery finds the claim and stops"
+    },
+    {
+      "id": "idempotency-typescript-66",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 65,
+      "shouldFlag": true,
+      "note": "claim commits before the publish: a failure between them drops the publish on redelivery"
+    },
+    {
+      "id": "idempotency-typescript-67",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 74,
+      "shouldFlag": true,
+      "note": "processed mark committed after the publish: a failure between them repeats the publish on redelivery"
+    },
+    {
+      "id": "idempotency-typescript-68",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 75,
+      "shouldFlag": false,
+      "note": "the processed mark is an insert behind the same keyed check"
+    },
+    {
+      "id": "idempotency-typescript-69",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 83,
+      "shouldFlag": true,
+      "note": "an idempotency key generated per delivery differs on every retry"
+    },
+    {
+      "id": "idempotency-typescript-70",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 91,
+      "shouldFlag": true,
+      "note": "an upsert of another table earlier on the path decides nothing about this write"
+    },
+    {
+      "id": "idempotency-typescript-71",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 148,
+      "shouldFlag": false,
+      "note": "the sender idempotency key header is the primary key of the insert"
+    },
+    {
+      "id": "idempotency-typescript-72",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 103,
+      "shouldFlag": true,
+      "note": "an http call inside the claim transaction: a failed commit rolls back the claim, not the call, and the retry calls again"
+    },
+    {
+      "id": "idempotency-typescript-73",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 125,
+      "shouldFlag": false,
+      "note": "outbox: keyed check, write and processed mark commit in one transaction"
+    },
+    {
+      "id": "idempotency-typescript-74",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 126,
+      "shouldFlag": false,
+      "note": "the processed mark of the outbox, behind the same keyed check in the same transaction"
+    },
+    {
+      "id": "idempotency-typescript-75",
+      "category": "idempotency",
+      "rule": "idempotency",
+      "language": "typescript",
+      "file": "idempotency/ts/src/cases.ts",
+      "line": 140,
+      "shouldFlag": true,
+      "note": "kafka consumer insert without a keyed check: redelivered after a crash before the offset commits"
     }
   ],
   "callEdges": [

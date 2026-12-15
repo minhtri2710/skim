@@ -1,4 +1,5 @@
-/node_modules/
+/target/
+/bench/node_modules/
 .skim/
 !/test/fixtures/**/node_modules/
-/dist/
+/node_modules

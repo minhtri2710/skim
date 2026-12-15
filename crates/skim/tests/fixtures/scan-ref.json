@@ -1,0 +1,3160 @@
+{
+ "infra": {
+  "scenario": {
+   "base": "test/fixtures/infra",
+   "files": {
+    "config/aws.ts": "// AWS documentation example credentials\nexport const accessKeyId = \"<FAKE:awsAccessKey>\";\nexport const region = \"us-east-1\";\n",
+    "config/deploy.pem": "-----BEGIN RSA PRIVATE KEY-----\n<FAKE:privateKeyBody>\n-----END RSA PRIVATE KEY-----\n",
+    "config/tokens.ts": "export const github = \"<FAKE:githubToken>\";\nexport const gitlab = \"<FAKE:gitlabToken>\";\nexport const slack = \"<FAKE:slackToken>\";\nexport const stripe = \"<FAKE:stripeKey>\";\nexport const openai = \"<FAKE:openaiKey>\";\nexport const google = \"<FAKE:googleApiKey>\";\n// jwt.io documentation example token\nexport const jwt = \"<FAKE:jwt>\";\nexport const notAKey = \"AKIA-not-a-key\";\n",
+    "config/settings.py": "DB_PASSWORD = \"<FAKE:dbPassword>\"\nCACHE_TOKEN = \"<FAKE:lowEntropy>\"\nAPI_KEY = os.environ[\"API_KEY\"]\nTEST_SECRET = \"<FAKE:allowlisted>\"\n",
+    "config/not-secrets.py": "AUTH_URL = \"https://discord.example.com/api/oauth2/authorize\"\nEMAIL_HOST_PASSWORD = \"example-password-here\"\nAUTH_USER = \"alice@example.org\"\nENV_CLIENT_SECRET = \"SKIM_OAUTH_CLIENT_SECRET\"\nDATABASE_URL_PASSWORD = \"<FAKE:databaseUrl>\"\nAUTH_FILE = \"playwright/.auth/user.json\"\n",
+    "docker/Dockerfile": "FROM node:latest\nENV NODE_ENV=production API_TOKEN=<FAKE:dockerToken>\nADD https://example.com/install.tar.gz /opt/\nRUN curl -fsSL https://example.com/setup.sh | bash\nCMD [\"node\", \"server.js\"]\n",
+    ".env": "SESSION_SECRET=<FAKE:committedEnv>\n"
+   },
+   "git": {
+    "add": [
+     [
+      "init",
+      "-q"
+     ],
+     [
+      "add",
+      "-A"
+     ],
+     [
+      "add",
+      "-f",
+      ".env"
+     ]
+    ],
+    "after": {
+     ".env.local": "SESSION_SECRET=<FAKE:localEnv>\n"
+    }
+   },
+   "edits": [
+    {
+     "files": {
+      "docker/Dockerfile.safe": "FROM node:20.11-alpine AS build\nRUN npm ci\nFROM build\nENV NODE_ENV=production\nCOPY --from=build /app /app\nRUN curl -fsSL -o setup.sh https://example.com/setup.sh && sha256sum -c setup.sha256\nUSER node\nCMD [\"node\", \"server.js\"]\n# edited\n"
+     }
+    }
+   ]
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "51335f21ba1500b7eb248391bff0c3b5fe2f903eea85d7dba91c29a864fecee4",
+      "ruleId": "secrets:env-file",
+      "severity": "error",
+      "message": ".env is committed to git; env files hold credentials and belong in .gitignore (commit a .env.example instead)",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "env file committed to git",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "388a26aec5e09760df2155ce4d88e93d14c12aa9e329d952e3f62f6ce5ad194b",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Hk3$...[20 chars] in .env:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Hk3$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "306a18ccee3f3f7ec40d58d13b51b424d3f3530b58f16178293af0d1aea3e28a",
+      "ruleId": "iac:compose-privileged",
+      "severity": "error",
+      "message": "service runs privileged: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "compose-privileged",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "d5171a19aa97b9d41fbf89ee50421b53cafd94efaa6b786f3510dd3c2b096400",
+      "ruleId": "iac:compose-host-network",
+      "severity": "warning",
+      "message": "service shares the host network namespace: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "check": "compose-host-network",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "787d5d709cdd69e41111203386e6d4d2a16b78bfe312683f7f46498baa147e5d",
+      "ruleId": "iac:compose-docker-sock",
+      "severity": "error",
+      "message": "the Docker socket is mounted, which grants root on the host: service agent mounts /var/run/docker.sock",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 7,
+       "endLine": 7
+      },
+      "evidence": {
+       "check": "compose-docker-sock",
+       "detail": "service agent mounts /var/run/docker.sock",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "ec85663591fcd845ca2d9368fedae1a59a230a1c4b6e4d29ff938573799a2bc7",
+      "ruleId": "secrets:aws-access-key",
+      "severity": "error",
+      "message": "AWS access key id AKIA...[20 chars] in config/aws.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/aws.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "AWS access key id",
+       "redacted": "AKIA...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5f20297540fbb09a90ded6f922d435530aedf016a7b61dd0394fd94be5ad1478",
+      "ruleId": "secrets:private-key",
+      "severity": "error",
+      "message": "private key block ----...[31 chars] in config/deploy.pem:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/deploy.pem",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "private key block",
+       "redacted": "----...[31 chars]",
+       "length": 31,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8437a88f685c717e1eca8c9682c5cf9a1eb041d0541dc795f05fe5fabf78fe55",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DATABASE_URL_PASSWORD post...[50 chars] in config/not-secrets.py:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/not-secrets.py",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DATABASE_URL_PASSWORD",
+       "redacted": "post...[50 chars]",
+       "length": 50,
+       "key": "DATABASE_URL_PASSWORD",
+       "entropy": 4.71,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "9ce50e3b07adc3be6b250d82a717bc4259eec403abb1297ce6caac7b3af1571f",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DB_PASSWORD Xq9#...[20 chars] in config/settings.py:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/settings.py",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DB_PASSWORD",
+       "redacted": "Xq9#...[20 chars]",
+       "length": 20,
+       "key": "DB_PASSWORD",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "c7ab53a2e969bf9ebc7575a8ef4488f7b8cbdae22da0a4eaab192ec29e85d366",
+      "ruleId": "secrets:github-token",
+      "severity": "error",
+      "message": "GitHub token ghp_...[40 chars] in config/tokens.ts:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "GitHub token",
+       "redacted": "ghp_...[40 chars]",
+       "length": 40,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "68c2abc4d259377916483831782ab7f815a3aa106cad6b9ab9c2e7ca81a4f5e9",
+      "ruleId": "secrets:gitlab-token",
+      "severity": "error",
+      "message": "GitLab token glpa...[26 chars] in config/tokens.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "GitLab token",
+       "redacted": "glpa...[26 chars]",
+       "length": 26,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "a1e00d8f2e76b253699058d02a9007f21ffcf12af3319d137ef3c9bc8da9ebed",
+      "ruleId": "secrets:slack-token",
+      "severity": "error",
+      "message": "Slack token or webhook xoxb...[32 chars] in config/tokens.ts:3; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "kind": "Slack token or webhook",
+       "redacted": "xoxb...[32 chars]",
+       "length": 32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "3a82d607c76f72e69931ccfc30877c7d4ad84e9a864031ab55a9a6a52f0a913d",
+      "ruleId": "secrets:stripe-key",
+      "severity": "error",
+      "message": "Stripe secret key sk_t...[33 chars] in config/tokens.ts:4; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "kind": "Stripe secret key",
+       "redacted": "sk_t...[33 chars]",
+       "length": 33,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7ddf073249ea805d8f282fcc0db3f09f3cfdb02353eda202a185d2ac60b4e49a",
+      "ruleId": "secrets:openai-key",
+      "severity": "error",
+      "message": "OpenAI API key sk-p...[64 chars] in config/tokens.ts:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "OpenAI API key",
+       "redacted": "sk-p...[64 chars]",
+       "length": 64,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7c8b7dd06020a63a3cf75e4c71096670ad836b1087174e16e719cfd7f7f5d67d",
+      "ruleId": "secrets:google-api-key",
+      "severity": "error",
+      "message": "Google API key AIza...[39 chars] in config/tokens.ts:6; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 6,
+       "endLine": 6
+      },
+      "evidence": {
+       "kind": "Google API key",
+       "redacted": "AIza...[39 chars]",
+       "length": 39,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "59a53da7c247cfc3b7174689b8e4e76d2dac9d74dae36e2923e0da1f1784b9e8",
+      "ruleId": "secrets:jwt",
+      "severity": "error",
+      "message": "JSON Web Token eyJh...[152 chars] in config/tokens.ts:8; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 8,
+       "endLine": 8
+      },
+      "evidence": {
+       "kind": "JSON Web Token",
+       "redacted": "eyJh...[152 chars]",
+       "length": 152,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.9
+       }
+      }
+     },
+     {
+      "id": "3c3cea2c40a4635f68cdc2b086ad28e4b0aa000755f674c303ac6d0316271203",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "2d9ae04d741670e534dd9500e21ea0c60a4929e23a377a9219c575337486abca",
+      "ruleId": "iac:docker-env-secret",
+      "severity": "error",
+      "message": "a credential is baked into the image with ENV: ENV API_TOKEN=Zt7Q...[20 chars]",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-env-secret",
+       "detail": "ENV API_TOKEN=Zt7Q...[20 chars]",
+       "key": "API_TOKEN",
+       "redacted": "Zt7Q...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
+      "ruleId": "iac:docker-add-url",
+      "severity": "warning",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "docker-add-url",
+       "detail": "ADD https://example.com/install.tar.gz",
+       "url": "https://example.com/install.tar.gz",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
+      "ruleId": "iac:docker-curl-pipe-sh",
+      "severity": "warning",
+      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "docker-curl-pipe-sh",
+       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "fec8fd41dd2897125e5d11ba836bda37e4def96988da83f504323926cea737e2",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): the final stage sets no USER",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "the final stage sets no USER",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "573354cdf51791e3944a42815d77eb053293dc5cb8a1c9fd86a42d8b28f6ba79",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): USER root",
+      "location": {
+       "file": "docker/Dockerfile.root",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "USER root",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "c23c421d5324ba7f30d4d0e0cf844da3a1eb10a652df3dcd7bbf307f549081d6",
+      "ruleId": "iac:k8s-host-path",
+      "severity": "error",
+      "message": "a hostPath volume exposes the node filesystem: Deployment api volume host mounts /var/lib",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 11,
+       "endLine": 11
+      },
+      "evidence": {
+       "check": "k8s-host-path",
+       "detail": "Deployment api volume host mounts /var/lib",
+       "workload": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5bd065fa1a835d9f9e5f8429bf07e015b525ecd395c2b8b357a197c792e00e9e",
+      "ruleId": "iac:k8s-privileged",
+      "severity": "error",
+      "message": "container runs privileged: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 16,
+       "endLine": 16
+      },
+      "evidence": {
+       "check": "k8s-privileged",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "86983c29e4238f814cf6fe6c44fd2707c59953f0b50fc1f63474ca475007a851",
+      "ruleId": "iac:k8s-privilege-escalation",
+      "severity": "warning",
+      "message": "allowPrivilegeEscalation is not set to false: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-privilege-escalation",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
+      "ruleId": "iac:k8s-run-as-non-root",
+      "severity": "warning",
+      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-run-as-non-root",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8c539c61648abce7781aea7eaccae1217294e4ad68bc1c408ecec271dc04f7a9",
+      "ruleId": "iac:k8s-resource-limits",
+      "severity": "warning",
+      "message": "container has no CPU and memory limits: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-resource-limits",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "357d2756720acd69494cd14f87203f6f7ead61b2b2a1a4b0ea77eb7961f46151",
+      "ruleId": "iac:k8s-latest-image",
+      "severity": "warning",
+      "message": "image is untagged or :latest: Deployment api container api uses example/api:latest",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 14,
+       "endLine": 14
+      },
+      "evidence": {
+       "check": "k8s-latest-image",
+       "detail": "Deployment api container api uses example/api:latest",
+       "workload": "api",
+       "container": "api",
+       "image": "example/api:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "f55793dd6cbae3f2a10565837d90abfa77997b974d64707b565fb65a1358972a",
+      "ruleId": "iac:tf-public-s3",
+      "severity": "error",
+      "message": "S3 bucket ACL or public access block allows public access: resource aws_s3_bucket_acl logs acl = public-read (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "tf-public-s3",
+       "detail": "resource aws_s3_bucket_acl logs acl = public-read",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "c3dabcff56993ceedd8fed59049b22efb78a5eaf28099865144fe7487b0f6842",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): ingress allows port 22 from the internet (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 17,
+       "endLine": 17
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "ingress allows port 22 from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "0ba6aa971d46dced2c1b5d32ed078b8a213096daee5a9a87e0b10f95df3ba7d1",
+      "ruleId": "iac:tf-unencrypted-storage",
+      "severity": "error",
+      "message": "storage encryption is turned off: resource aws_db_instance main storage_encrypted = false (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 34,
+       "endLine": 34
+      },
+      "evidence": {
+       "check": "tf-unencrypted-storage",
+       "detail": "resource aws_db_instance main storage_encrypted = false",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "239f68f77add878b154b34e0a174eca2cd7991ce7274db8773d5a47c16c8b634",
+      "ruleId": "iac:tf-iam-wildcard",
+      "severity": "error",
+      "message": "IAM policy allows every action on every resource: data aws_iam_policy_document admin grants \"*\" on \"*\" (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 43,
+       "endLine": 43
+      },
+      "evidence": {
+       "check": "tf-iam-wildcard",
+       "detail": "data aws_iam_policy_document admin grants \"*\" on \"*\"",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     ".env",
+     ".env.example",
+     ".skim-rules.yaml",
+     "README.md",
+     "compose/docker-compose.yml",
+     "config/aws.ts",
+     "config/deploy.pem",
+     "config/graph.json",
+     "config/not-secrets.py",
+     "config/public.pem",
+     "config/settings.py",
+     "config/tokens.ts",
+     "docker/Dockerfile",
+     "docker/Dockerfile.root",
+     "docker/Dockerfile.safe",
+     "k8s/bad.yaml",
+     "k8s/good.yaml",
+     "tf/main.tf"
+    ],
+    "cached": [
+     ".env",
+     ".env.example",
+     ".skim-rules.yaml",
+     "README.md",
+     "compose/docker-compose.yml",
+     "config/aws.ts",
+     "config/deploy.pem",
+     "config/graph.json",
+     "config/not-secrets.py",
+     "config/public.pem",
+     "config/settings.py",
+     "config/tokens.ts",
+     "docker/Dockerfile",
+     "docker/Dockerfile.root",
+     "docker/Dockerfile.safe",
+     "k8s/bad.yaml",
+     "k8s/good.yaml",
+     "tf/main.tf"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "51335f21ba1500b7eb248391bff0c3b5fe2f903eea85d7dba91c29a864fecee4",
+      "ruleId": "secrets:env-file",
+      "severity": "error",
+      "message": ".env is committed to git; env files hold credentials and belong in .gitignore (commit a .env.example instead)",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "env file committed to git",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "388a26aec5e09760df2155ce4d88e93d14c12aa9e329d952e3f62f6ce5ad194b",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Hk3$...[20 chars] in .env:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Hk3$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "306a18ccee3f3f7ec40d58d13b51b424d3f3530b58f16178293af0d1aea3e28a",
+      "ruleId": "iac:compose-privileged",
+      "severity": "error",
+      "message": "service runs privileged: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "compose-privileged",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "d5171a19aa97b9d41fbf89ee50421b53cafd94efaa6b786f3510dd3c2b096400",
+      "ruleId": "iac:compose-host-network",
+      "severity": "warning",
+      "message": "service shares the host network namespace: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "check": "compose-host-network",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "787d5d709cdd69e41111203386e6d4d2a16b78bfe312683f7f46498baa147e5d",
+      "ruleId": "iac:compose-docker-sock",
+      "severity": "error",
+      "message": "the Docker socket is mounted, which grants root on the host: service agent mounts /var/run/docker.sock",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 7,
+       "endLine": 7
+      },
+      "evidence": {
+       "check": "compose-docker-sock",
+       "detail": "service agent mounts /var/run/docker.sock",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "ec85663591fcd845ca2d9368fedae1a59a230a1c4b6e4d29ff938573799a2bc7",
+      "ruleId": "secrets:aws-access-key",
+      "severity": "error",
+      "message": "AWS access key id AKIA...[20 chars] in config/aws.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/aws.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "AWS access key id",
+       "redacted": "AKIA...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5f20297540fbb09a90ded6f922d435530aedf016a7b61dd0394fd94be5ad1478",
+      "ruleId": "secrets:private-key",
+      "severity": "error",
+      "message": "private key block ----...[31 chars] in config/deploy.pem:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/deploy.pem",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "private key block",
+       "redacted": "----...[31 chars]",
+       "length": 31,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8437a88f685c717e1eca8c9682c5cf9a1eb041d0541dc795f05fe5fabf78fe55",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DATABASE_URL_PASSWORD post...[50 chars] in config/not-secrets.py:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/not-secrets.py",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DATABASE_URL_PASSWORD",
+       "redacted": "post...[50 chars]",
+       "length": 50,
+       "key": "DATABASE_URL_PASSWORD",
+       "entropy": 4.71,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "9ce50e3b07adc3be6b250d82a717bc4259eec403abb1297ce6caac7b3af1571f",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DB_PASSWORD Xq9#...[20 chars] in config/settings.py:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/settings.py",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DB_PASSWORD",
+       "redacted": "Xq9#...[20 chars]",
+       "length": 20,
+       "key": "DB_PASSWORD",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "c7ab53a2e969bf9ebc7575a8ef4488f7b8cbdae22da0a4eaab192ec29e85d366",
+      "ruleId": "secrets:github-token",
+      "severity": "error",
+      "message": "GitHub token ghp_...[40 chars] in config/tokens.ts:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "GitHub token",
+       "redacted": "ghp_...[40 chars]",
+       "length": 40,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "68c2abc4d259377916483831782ab7f815a3aa106cad6b9ab9c2e7ca81a4f5e9",
+      "ruleId": "secrets:gitlab-token",
+      "severity": "error",
+      "message": "GitLab token glpa...[26 chars] in config/tokens.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "GitLab token",
+       "redacted": "glpa...[26 chars]",
+       "length": 26,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "a1e00d8f2e76b253699058d02a9007f21ffcf12af3319d137ef3c9bc8da9ebed",
+      "ruleId": "secrets:slack-token",
+      "severity": "error",
+      "message": "Slack token or webhook xoxb...[32 chars] in config/tokens.ts:3; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "kind": "Slack token or webhook",
+       "redacted": "xoxb...[32 chars]",
+       "length": 32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "3a82d607c76f72e69931ccfc30877c7d4ad84e9a864031ab55a9a6a52f0a913d",
+      "ruleId": "secrets:stripe-key",
+      "severity": "error",
+      "message": "Stripe secret key sk_t...[33 chars] in config/tokens.ts:4; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "kind": "Stripe secret key",
+       "redacted": "sk_t...[33 chars]",
+       "length": 33,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7ddf073249ea805d8f282fcc0db3f09f3cfdb02353eda202a185d2ac60b4e49a",
+      "ruleId": "secrets:openai-key",
+      "severity": "error",
+      "message": "OpenAI API key sk-p...[64 chars] in config/tokens.ts:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "OpenAI API key",
+       "redacted": "sk-p...[64 chars]",
+       "length": 64,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7c8b7dd06020a63a3cf75e4c71096670ad836b1087174e16e719cfd7f7f5d67d",
+      "ruleId": "secrets:google-api-key",
+      "severity": "error",
+      "message": "Google API key AIza...[39 chars] in config/tokens.ts:6; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 6,
+       "endLine": 6
+      },
+      "evidence": {
+       "kind": "Google API key",
+       "redacted": "AIza...[39 chars]",
+       "length": 39,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "59a53da7c247cfc3b7174689b8e4e76d2dac9d74dae36e2923e0da1f1784b9e8",
+      "ruleId": "secrets:jwt",
+      "severity": "error",
+      "message": "JSON Web Token eyJh...[152 chars] in config/tokens.ts:8; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 8,
+       "endLine": 8
+      },
+      "evidence": {
+       "kind": "JSON Web Token",
+       "redacted": "eyJh...[152 chars]",
+       "length": 152,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.9
+       }
+      }
+     },
+     {
+      "id": "3c3cea2c40a4635f68cdc2b086ad28e4b0aa000755f674c303ac6d0316271203",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "2d9ae04d741670e534dd9500e21ea0c60a4929e23a377a9219c575337486abca",
+      "ruleId": "iac:docker-env-secret",
+      "severity": "error",
+      "message": "a credential is baked into the image with ENV: ENV API_TOKEN=Zt7Q...[20 chars]",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-env-secret",
+       "detail": "ENV API_TOKEN=Zt7Q...[20 chars]",
+       "key": "API_TOKEN",
+       "redacted": "Zt7Q...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
+      "ruleId": "iac:docker-add-url",
+      "severity": "warning",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "docker-add-url",
+       "detail": "ADD https://example.com/install.tar.gz",
+       "url": "https://example.com/install.tar.gz",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
+      "ruleId": "iac:docker-curl-pipe-sh",
+      "severity": "warning",
+      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "docker-curl-pipe-sh",
+       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "fec8fd41dd2897125e5d11ba836bda37e4def96988da83f504323926cea737e2",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): the final stage sets no USER",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "the final stage sets no USER",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "573354cdf51791e3944a42815d77eb053293dc5cb8a1c9fd86a42d8b28f6ba79",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): USER root",
+      "location": {
+       "file": "docker/Dockerfile.root",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "USER root",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "c23c421d5324ba7f30d4d0e0cf844da3a1eb10a652df3dcd7bbf307f549081d6",
+      "ruleId": "iac:k8s-host-path",
+      "severity": "error",
+      "message": "a hostPath volume exposes the node filesystem: Deployment api volume host mounts /var/lib",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 11,
+       "endLine": 11
+      },
+      "evidence": {
+       "check": "k8s-host-path",
+       "detail": "Deployment api volume host mounts /var/lib",
+       "workload": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5bd065fa1a835d9f9e5f8429bf07e015b525ecd395c2b8b357a197c792e00e9e",
+      "ruleId": "iac:k8s-privileged",
+      "severity": "error",
+      "message": "container runs privileged: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 16,
+       "endLine": 16
+      },
+      "evidence": {
+       "check": "k8s-privileged",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "86983c29e4238f814cf6fe6c44fd2707c59953f0b50fc1f63474ca475007a851",
+      "ruleId": "iac:k8s-privilege-escalation",
+      "severity": "warning",
+      "message": "allowPrivilegeEscalation is not set to false: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-privilege-escalation",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
+      "ruleId": "iac:k8s-run-as-non-root",
+      "severity": "warning",
+      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-run-as-non-root",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8c539c61648abce7781aea7eaccae1217294e4ad68bc1c408ecec271dc04f7a9",
+      "ruleId": "iac:k8s-resource-limits",
+      "severity": "warning",
+      "message": "container has no CPU and memory limits: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-resource-limits",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "357d2756720acd69494cd14f87203f6f7ead61b2b2a1a4b0ea77eb7961f46151",
+      "ruleId": "iac:k8s-latest-image",
+      "severity": "warning",
+      "message": "image is untagged or :latest: Deployment api container api uses example/api:latest",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 14,
+       "endLine": 14
+      },
+      "evidence": {
+       "check": "k8s-latest-image",
+       "detail": "Deployment api container api uses example/api:latest",
+       "workload": "api",
+       "container": "api",
+       "image": "example/api:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "f55793dd6cbae3f2a10565837d90abfa77997b974d64707b565fb65a1358972a",
+      "ruleId": "iac:tf-public-s3",
+      "severity": "error",
+      "message": "S3 bucket ACL or public access block allows public access: resource aws_s3_bucket_acl logs acl = public-read (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "tf-public-s3",
+       "detail": "resource aws_s3_bucket_acl logs acl = public-read",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "c3dabcff56993ceedd8fed59049b22efb78a5eaf28099865144fe7487b0f6842",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): ingress allows port 22 from the internet (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 17,
+       "endLine": 17
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "ingress allows port 22 from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "0ba6aa971d46dced2c1b5d32ed078b8a213096daee5a9a87e0b10f95df3ba7d1",
+      "ruleId": "iac:tf-unencrypted-storage",
+      "severity": "error",
+      "message": "storage encryption is turned off: resource aws_db_instance main storage_encrypted = false (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 34,
+       "endLine": 34
+      },
+      "evidence": {
+       "check": "tf-unencrypted-storage",
+       "detail": "resource aws_db_instance main storage_encrypted = false",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "239f68f77add878b154b34e0a174eca2cd7991ce7274db8773d5a47c16c8b634",
+      "ruleId": "iac:tf-iam-wildcard",
+      "severity": "error",
+      "message": "IAM policy allows every action on every resource: data aws_iam_policy_document admin grants \"*\" on \"*\" (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 43,
+       "endLine": 43
+      },
+      "evidence": {
+       "check": "tf-iam-wildcard",
+       "detail": "data aws_iam_policy_document admin grants \"*\" on \"*\"",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "cached": [
+     ".env",
+     ".env.example",
+     ".skim-rules.yaml",
+     "README.md",
+     "compose/docker-compose.yml",
+     "config/aws.ts",
+     "config/deploy.pem",
+     "config/graph.json",
+     "config/not-secrets.py",
+     "config/public.pem",
+     "config/settings.py",
+     "config/tokens.ts",
+     "docker/Dockerfile",
+     "docker/Dockerfile.root",
+     "docker/Dockerfile.safe",
+     "k8s/bad.yaml",
+     "k8s/good.yaml",
+     "tf/main.tf"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "51335f21ba1500b7eb248391bff0c3b5fe2f903eea85d7dba91c29a864fecee4",
+      "ruleId": "secrets:env-file",
+      "severity": "error",
+      "message": ".env is committed to git; env files hold credentials and belong in .gitignore (commit a .env.example instead)",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "env file committed to git",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "388a26aec5e09760df2155ce4d88e93d14c12aa9e329d952e3f62f6ce5ad194b",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Hk3$...[20 chars] in .env:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Hk3$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "306a18ccee3f3f7ec40d58d13b51b424d3f3530b58f16178293af0d1aea3e28a",
+      "ruleId": "iac:compose-privileged",
+      "severity": "error",
+      "message": "service runs privileged: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "compose-privileged",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "d5171a19aa97b9d41fbf89ee50421b53cafd94efaa6b786f3510dd3c2b096400",
+      "ruleId": "iac:compose-host-network",
+      "severity": "warning",
+      "message": "service shares the host network namespace: service agent",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "check": "compose-host-network",
+       "detail": "service agent",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "787d5d709cdd69e41111203386e6d4d2a16b78bfe312683f7f46498baa147e5d",
+      "ruleId": "iac:compose-docker-sock",
+      "severity": "error",
+      "message": "the Docker socket is mounted, which grants root on the host: service agent mounts /var/run/docker.sock",
+      "location": {
+       "file": "compose/docker-compose.yml",
+       "startLine": 7,
+       "endLine": 7
+      },
+      "evidence": {
+       "check": "compose-docker-sock",
+       "detail": "service agent mounts /var/run/docker.sock",
+       "service": "agent",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "ec85663591fcd845ca2d9368fedae1a59a230a1c4b6e4d29ff938573799a2bc7",
+      "ruleId": "secrets:aws-access-key",
+      "severity": "error",
+      "message": "AWS access key id AKIA...[20 chars] in config/aws.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/aws.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "AWS access key id",
+       "redacted": "AKIA...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5f20297540fbb09a90ded6f922d435530aedf016a7b61dd0394fd94be5ad1478",
+      "ruleId": "secrets:private-key",
+      "severity": "error",
+      "message": "private key block ----...[31 chars] in config/deploy.pem:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/deploy.pem",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "private key block",
+       "redacted": "----...[31 chars]",
+       "length": 31,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8437a88f685c717e1eca8c9682c5cf9a1eb041d0541dc795f05fe5fabf78fe55",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DATABASE_URL_PASSWORD post...[50 chars] in config/not-secrets.py:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/not-secrets.py",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DATABASE_URL_PASSWORD",
+       "redacted": "post...[50 chars]",
+       "length": 50,
+       "key": "DATABASE_URL_PASSWORD",
+       "entropy": 4.71,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "9ce50e3b07adc3be6b250d82a717bc4259eec403abb1297ce6caac7b3af1571f",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in DB_PASSWORD Xq9#...[20 chars] in config/settings.py:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/settings.py",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in DB_PASSWORD",
+       "redacted": "Xq9#...[20 chars]",
+       "length": 20,
+       "key": "DB_PASSWORD",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "c7ab53a2e969bf9ebc7575a8ef4488f7b8cbdae22da0a4eaab192ec29e85d366",
+      "ruleId": "secrets:github-token",
+      "severity": "error",
+      "message": "GitHub token ghp_...[40 chars] in config/tokens.ts:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "GitHub token",
+       "redacted": "ghp_...[40 chars]",
+       "length": 40,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "68c2abc4d259377916483831782ab7f815a3aa106cad6b9ab9c2e7ca81a4f5e9",
+      "ruleId": "secrets:gitlab-token",
+      "severity": "error",
+      "message": "GitLab token glpa...[26 chars] in config/tokens.ts:2; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "kind": "GitLab token",
+       "redacted": "glpa...[26 chars]",
+       "length": 26,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "a1e00d8f2e76b253699058d02a9007f21ffcf12af3319d137ef3c9bc8da9ebed",
+      "ruleId": "secrets:slack-token",
+      "severity": "error",
+      "message": "Slack token or webhook xoxb...[32 chars] in config/tokens.ts:3; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "kind": "Slack token or webhook",
+       "redacted": "xoxb...[32 chars]",
+       "length": 32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "3a82d607c76f72e69931ccfc30877c7d4ad84e9a864031ab55a9a6a52f0a913d",
+      "ruleId": "secrets:stripe-key",
+      "severity": "error",
+      "message": "Stripe secret key sk_t...[33 chars] in config/tokens.ts:4; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "kind": "Stripe secret key",
+       "redacted": "sk_t...[33 chars]",
+       "length": 33,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7ddf073249ea805d8f282fcc0db3f09f3cfdb02353eda202a185d2ac60b4e49a",
+      "ruleId": "secrets:openai-key",
+      "severity": "error",
+      "message": "OpenAI API key sk-p...[64 chars] in config/tokens.ts:5; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "kind": "OpenAI API key",
+       "redacted": "sk-p...[64 chars]",
+       "length": 64,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7c8b7dd06020a63a3cf75e4c71096670ad836b1087174e16e719cfd7f7f5d67d",
+      "ruleId": "secrets:google-api-key",
+      "severity": "error",
+      "message": "Google API key AIza...[39 chars] in config/tokens.ts:6; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 6,
+       "endLine": 6
+      },
+      "evidence": {
+       "kind": "Google API key",
+       "redacted": "AIza...[39 chars]",
+       "length": 39,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "59a53da7c247cfc3b7174689b8e4e76d2dac9d74dae36e2923e0da1f1784b9e8",
+      "ruleId": "secrets:jwt",
+      "severity": "error",
+      "message": "JSON Web Token eyJh...[152 chars] in config/tokens.ts:8; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": "config/tokens.ts",
+       "startLine": 8,
+       "endLine": 8
+      },
+      "evidence": {
+       "kind": "JSON Web Token",
+       "redacted": "eyJh...[152 chars]",
+       "length": 152,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.9
+       }
+      }
+     },
+     {
+      "id": "3c3cea2c40a4635f68cdc2b086ad28e4b0aa000755f674c303ac6d0316271203",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "2d9ae04d741670e534dd9500e21ea0c60a4929e23a377a9219c575337486abca",
+      "ruleId": "iac:docker-env-secret",
+      "severity": "error",
+      "message": "a credential is baked into the image with ENV: ENV API_TOKEN=Zt7Q...[20 chars]",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-env-secret",
+       "detail": "ENV API_TOKEN=Zt7Q...[20 chars]",
+       "key": "API_TOKEN",
+       "redacted": "Zt7Q...[20 chars]",
+       "length": 20,
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
+      "ruleId": "iac:docker-add-url",
+      "severity": "warning",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "docker-add-url",
+       "detail": "ADD https://example.com/install.tar.gz",
+       "url": "https://example.com/install.tar.gz",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
+      "ruleId": "iac:docker-curl-pipe-sh",
+      "severity": "warning",
+      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "docker-curl-pipe-sh",
+       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "fec8fd41dd2897125e5d11ba836bda37e4def96988da83f504323926cea737e2",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): the final stage sets no USER",
+      "location": {
+       "file": "docker/Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "the final stage sets no USER",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "573354cdf51791e3944a42815d77eb053293dc5cb8a1c9fd86a42d8b28f6ba79",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): USER root",
+      "location": {
+       "file": "docker/Dockerfile.root",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "USER root",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "c23c421d5324ba7f30d4d0e0cf844da3a1eb10a652df3dcd7bbf307f549081d6",
+      "ruleId": "iac:k8s-host-path",
+      "severity": "error",
+      "message": "a hostPath volume exposes the node filesystem: Deployment api volume host mounts /var/lib",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 11,
+       "endLine": 11
+      },
+      "evidence": {
+       "check": "k8s-host-path",
+       "detail": "Deployment api volume host mounts /var/lib",
+       "workload": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "5bd065fa1a835d9f9e5f8429bf07e015b525ecd395c2b8b357a197c792e00e9e",
+      "ruleId": "iac:k8s-privileged",
+      "severity": "error",
+      "message": "container runs privileged: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 16,
+       "endLine": 16
+      },
+      "evidence": {
+       "check": "k8s-privileged",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "86983c29e4238f814cf6fe6c44fd2707c59953f0b50fc1f63474ca475007a851",
+      "ruleId": "iac:k8s-privilege-escalation",
+      "severity": "warning",
+      "message": "allowPrivilegeEscalation is not set to false: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-privilege-escalation",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
+      "ruleId": "iac:k8s-run-as-non-root",
+      "severity": "warning",
+      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-run-as-non-root",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "8c539c61648abce7781aea7eaccae1217294e4ad68bc1c408ecec271dc04f7a9",
+      "ruleId": "iac:k8s-resource-limits",
+      "severity": "warning",
+      "message": "container has no CPU and memory limits: Deployment api container api",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-resource-limits",
+       "detail": "Deployment api container api",
+       "workload": "api",
+       "container": "api",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "357d2756720acd69494cd14f87203f6f7ead61b2b2a1a4b0ea77eb7961f46151",
+      "ruleId": "iac:k8s-latest-image",
+      "severity": "warning",
+      "message": "image is untagged or :latest: Deployment api container api uses example/api:latest",
+      "location": {
+       "file": "k8s/bad.yaml",
+       "startLine": 14,
+       "endLine": 14
+      },
+      "evidence": {
+       "check": "k8s-latest-image",
+       "detail": "Deployment api container api uses example/api:latest",
+       "workload": "api",
+       "container": "api",
+       "image": "example/api:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "f55793dd6cbae3f2a10565837d90abfa77997b974d64707b565fb65a1358972a",
+      "ruleId": "iac:tf-public-s3",
+      "severity": "error",
+      "message": "S3 bucket ACL or public access block allows public access: resource aws_s3_bucket_acl logs acl = public-read (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 3,
+       "endLine": 3
+      },
+      "evidence": {
+       "check": "tf-public-s3",
+       "detail": "resource aws_s3_bucket_acl logs acl = public-read",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "c3dabcff56993ceedd8fed59049b22efb78a5eaf28099865144fe7487b0f6842",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): ingress allows port 22 from the internet (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 17,
+       "endLine": 17
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "ingress allows port 22 from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "0ba6aa971d46dced2c1b5d32ed078b8a213096daee5a9a87e0b10f95df3ba7d1",
+      "ruleId": "iac:tf-unencrypted-storage",
+      "severity": "error",
+      "message": "storage encryption is turned off: resource aws_db_instance main storage_encrypted = false (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 34,
+       "endLine": 34
+      },
+      "evidence": {
+       "check": "tf-unencrypted-storage",
+       "detail": "resource aws_db_instance main storage_encrypted = false",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "239f68f77add878b154b34e0a174eca2cd7991ce7274db8773d5a47c16c8b634",
+      "ruleId": "iac:tf-iam-wildcard",
+      "severity": "error",
+      "message": "IAM policy allows every action on every resource: data aws_iam_policy_document admin grants \"*\" on \"*\" (heuristic)",
+      "location": {
+       "file": "tf/main.tf",
+       "startLine": 43,
+       "endLine": 43
+      },
+      "evidence": {
+       "check": "tf-iam-wildcard",
+       "detail": "data aws_iam_policy_document admin grants \"*\" on \"*\"",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "docker/Dockerfile.safe"
+    ],
+    "cached": [
+     ".env",
+     ".env.example",
+     ".skim-rules.yaml",
+     "README.md",
+     "compose/docker-compose.yml",
+     "config/aws.ts",
+     "config/deploy.pem",
+     "config/graph.json",
+     "config/not-secrets.py",
+     "config/public.pem",
+     "config/settings.py",
+     "config/tokens.ts",
+     "docker/Dockerfile",
+     "docker/Dockerfile.root",
+     "docker/Dockerfile.safe",
+     "k8s/bad.yaml",
+     "k8s/good.yaml",
+     "tf/main.tf"
+    ]
+   }
+  ]
+ },
+ "checkcache": {
+  "scenario": {
+   "files": {
+    "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Bundler\",\n    \"lib\": [\n      \"ES2022\",\n      \"DOM\"\n    ],\n    \"types\": [],\n    \"strict\": true,\n    \"noEmit\": true,\n    \"esModuleInterop\": true\n  },\n  \"include\": [\n    \"src\"\n  ]\n}\n",
+    ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval of $X\ntaint: []\n",
+    "src/routes.ts": "import { run } from \"./exec\";\n\nexport function handler(req: { query: { cmd: string } }) {\n  run(req.query.cmd);\n}\n",
+    "src/exec.ts": "import { exec } from \"child_process\";\n\nexport function run(cmd: string) {\n  exec(cmd);\n}\n",
+    "src/other.ts": "export function other(code: string) {\n  return eval(code);\n}\n",
+    "py/app.py": "from flask import request\n\ndef find(cursor):\n    cursor.execute(f\"SELECT * FROM u WHERE n = {request.args.get('n')}\")\n",
+    "Dockerfile": "FROM node:latest\nUSER app\n"
+   },
+   "edits": [
+    {
+     "files": {
+      "src/exec.ts": "import { exec } from \"child_process\";\n\n// runs a command\nexport function run(cmd: string) {\n  exec(cmd);\n}\n"
+     }
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval called on $X\ntaint: []\n"
+     }
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval called on $X\ntaint:\n  - id: code-injection\n    sinks:\n      - language: typescript\n        pattern: ^run$\n"
+     }
+    },
+    {
+     "files": {},
+     "remove": [
+      "src/other.ts"
+     ]
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "patterns:\n  - id: no-eval\n    language: typescript\n    severity: warning\n    pattern: eval($X)\n    message: eval called on $X\ntaint: []\nsecrets:\n  allow: ['^x']\n"
+     }
+    },
+    {
+     "files": {
+      ".skim-rules.yaml": "secrets:\n  enabled: false\niac:\n  enabled: false\n"
+     }
+    }
+   ]
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "src/exec.ts"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     ".skim-rules.yaml"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     ".skim-rules.yaml"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/other.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "1bfe7c7e370c710de4a1e85c50d529d7fdf819b84c897fc9d91020d60a558611",
+      "ruleId": "iac:docker-latest",
+      "severity": "warning",
+      "message": "base image is untagged or :latest, so builds are not reproducible: FROM node:latest",
+      "location": {
+       "file": "Dockerfile",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "check": "docker-latest",
+       "detail": "FROM node:latest",
+       "image": "node:latest",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     ".skim-rules.yaml",
+     "Dockerfile",
+     "py/app.py",
+     "src/exec.ts",
+     "src/routes.ts",
+     "tsconfig.json"
+    ]
+   }
+  ]
+ },
+ "edges": {
+  "scenario": {
+   "files": {
+    "app.properties": "db.password=Qz8#kW2pLm5$vR9t\nexport API_TOKEN=Tz4!mQ8wNp3#xL7k\n",
+    "conf/x.ini": "secret: ${VAR_NAME_THAT_IS_LONG}\n",
+    "compose.yaml": "services:\n  a:\n    image: x\n    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock\n  b:\n    privileged: \"true\"\n",
+    "k8s/cron.yml": "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: c\nspec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          securityContext:\n            runAsNonRoot: true\n          initContainers:\n            - name: init\n              image: busybox\n          containers:\n            - name: main\n              image: app@sha256:abc\n              securityContext:\n                allowPrivilegeEscalation: false\n              resources:\n                limits: { cpu: 1, memory: 1Gi }\n---\nkind: Pod\nmetadata: {name: x}\n---\n: bad: [\n",
+    "infra/sg.tf": "resource \"aws_security_group_rule\" \"all\" {\n  type        = \"ingress\"\n  protocol    = \"-1\"\n  cidr_blocks = [\"0.0.0.0/0\"] # open\n}\nresource \"aws_s3_bucket_public_access_block\" \"b\" {\n  block_public_acls = false\n  restrict_public_buckets = true\n}\nresource \"aws_vpc_security_group_ingress_rule\" \"rdp\" {\n  from_port = 3000\n  to_port = 4000\n  cidr_ipv4 = \"0.0.0.0/0\"\n}\n",
+    "build/Containerfile": "FROM alpine:3.19 AS base\nFROM base\nENV PASSWORD \"hunter2-hunter2\"\nUSER 0\nRUN wget -qO- https://x.example/i.sh | sudo sh\n",
+    "img.dockerfile": "# comment\nFROM scratch\nCOPY x /x\n"
+   }
+  },
+  "runs": [
+   {
+    "findings": [
+     {
+      "id": "a351d9c37e5168f475cbcab6f0b22d7a8ccab4a4947a3886a27d7ccedf055dc1",
+      "ruleId": "iac:compose-docker-sock",
+      "severity": "error",
+      "message": "the Docker socket is mounted, which grants root on the host: service a mounts /var/run/docker.sock",
+      "location": {
+       "file": "compose.yaml",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "check": "compose-docker-sock",
+       "detail": "service a mounts /var/run/docker.sock",
+       "service": "a",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "59d375c269068e2c2e5ef9cf3a6db7ec0eca95dd592096282e74c1a43de61722",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): the final stage sets no USER",
+      "location": {
+       "file": "img.dockerfile",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "the final stage sets no USER",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "143b3f0656a7c76c4c1a029987b4837bda96206434a012dbb82345eb50324a01",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): resource aws_security_group_rule all allows all ports from the internet (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "resource aws_security_group_rule all allows all ports from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "461295941f4045bd7d499d97cf1b79a6bb28633181fd4e4fda776775f4241c83",
+      "ruleId": "iac:tf-public-s3",
+      "severity": "error",
+      "message": "S3 bucket ACL or public access block allows public access: resource aws_s3_bucket_public_access_block b block_public_acls = false (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 7,
+       "endLine": 7
+      },
+      "evidence": {
+       "check": "tf-public-s3",
+       "detail": "resource aws_s3_bucket_public_access_block b block_public_acls = false",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "27c62942fd3ca7773e333644ff1eb81ea9025c28f0e49794545d2656547f6f3e",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): resource aws_vpc_security_group_ingress_rule rdp allows port 3389 from the internet (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "resource aws_vpc_security_group_ingress_rule rdp allows port 3389 from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "57cb2c860ae5a55c44e5dd3ca73d4cf34925bb7aa069ea79c8ad6aae3bbf2756",
+      "ruleId": "iac:k8s-privilege-escalation",
+      "severity": "warning",
+      "message": "allowPrivilegeEscalation is not set to false: CronJob c container init",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-privilege-escalation",
+       "detail": "CronJob c container init",
+       "workload": "c",
+       "container": "init",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7aa607447b93958d15f20491d4bb511306cb6bf5cc971cbf8c36d082fc975677",
+      "ruleId": "iac:k8s-resource-limits",
+      "severity": "warning",
+      "message": "container has no CPU and memory limits: CronJob c container init",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-resource-limits",
+       "detail": "CronJob c container init",
+       "workload": "c",
+       "container": "init",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "6035eceb250f2cfb44e2bb8363ef25c361c7976a68c4aa5b85e6a9cfdeb69618",
+      "ruleId": "iac:k8s-latest-image",
+      "severity": "warning",
+      "message": "image is untagged or :latest: CronJob c container init uses busybox",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 14,
+       "endLine": 14
+      },
+      "evidence": {
+       "check": "k8s-latest-image",
+       "detail": "CronJob c container init uses busybox",
+       "workload": "c",
+       "container": "init",
+       "image": "busybox",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [
+     "app.properties",
+     "compose.yaml",
+     "conf/x.ini",
+     "img.dockerfile",
+     "infra/sg.tf",
+     "k8s/cron.yml"
+    ],
+    "cached": [
+     "app.properties",
+     "compose.yaml",
+     "conf/x.ini",
+     "img.dockerfile",
+     "infra/sg.tf",
+     "k8s/cron.yml"
+    ]
+   },
+   {
+    "findings": [
+     {
+      "id": "a351d9c37e5168f475cbcab6f0b22d7a8ccab4a4947a3886a27d7ccedf055dc1",
+      "ruleId": "iac:compose-docker-sock",
+      "severity": "error",
+      "message": "the Docker socket is mounted, which grants root on the host: service a mounts /var/run/docker.sock",
+      "location": {
+       "file": "compose.yaml",
+       "startLine": 5,
+       "endLine": 5
+      },
+      "evidence": {
+       "check": "compose-docker-sock",
+       "detail": "service a mounts /var/run/docker.sock",
+       "service": "a",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "59d375c269068e2c2e5ef9cf3a6db7ec0eca95dd592096282e74c1a43de61722",
+      "ruleId": "iac:docker-user-root",
+      "severity": "warning",
+      "message": "container runs as root (no USER, or USER root, in the final stage): the final stage sets no USER",
+      "location": {
+       "file": "img.dockerfile",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "check": "docker-user-root",
+       "detail": "the final stage sets no USER",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "143b3f0656a7c76c4c1a029987b4837bda96206434a012dbb82345eb50324a01",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): resource aws_security_group_rule all allows all ports from the internet (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 4,
+       "endLine": 4
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "resource aws_security_group_rule all allows all ports from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "461295941f4045bd7d499d97cf1b79a6bb28633181fd4e4fda776775f4241c83",
+      "ruleId": "iac:tf-public-s3",
+      "severity": "error",
+      "message": "S3 bucket ACL or public access block allows public access: resource aws_s3_bucket_public_access_block b block_public_acls = false (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 7,
+       "endLine": 7
+      },
+      "evidence": {
+       "check": "tf-public-s3",
+       "detail": "resource aws_s3_bucket_public_access_block b block_public_acls = false",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "27c62942fd3ca7773e333644ff1eb81ea9025c28f0e49794545d2656547f6f3e",
+      "ruleId": "iac:tf-open-admin-port",
+      "severity": "error",
+      "message": "ingress from 0.0.0.0/0 to SSH (22) or RDP (3389): resource aws_vpc_security_group_ingress_rule rdp allows port 3389 from the internet (heuristic)",
+      "location": {
+       "file": "infra/sg.tf",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "tf-open-admin-port",
+       "detail": "resource aws_vpc_security_group_ingress_rule rdp allows port 3389 from the internet",
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7,
+        "detail": "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved"
+       }
+      }
+     },
+     {
+      "id": "57cb2c860ae5a55c44e5dd3ca73d4cf34925bb7aa069ea79c8ad6aae3bbf2756",
+      "ruleId": "iac:k8s-privilege-escalation",
+      "severity": "warning",
+      "message": "allowPrivilegeEscalation is not set to false: CronJob c container init",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-privilege-escalation",
+       "detail": "CronJob c container init",
+       "workload": "c",
+       "container": "init",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "7aa607447b93958d15f20491d4bb511306cb6bf5cc971cbf8c36d082fc975677",
+      "ruleId": "iac:k8s-resource-limits",
+      "severity": "warning",
+      "message": "container has no CPU and memory limits: CronJob c container init",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 13,
+       "endLine": 13
+      },
+      "evidence": {
+       "check": "k8s-resource-limits",
+       "detail": "CronJob c container init",
+       "workload": "c",
+       "container": "init",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     },
+     {
+      "id": "6035eceb250f2cfb44e2bb8363ef25c361c7976a68c4aa5b85e6a9cfdeb69618",
+      "ruleId": "iac:k8s-latest-image",
+      "severity": "warning",
+      "message": "image is untagged or :latest: CronJob c container init uses busybox",
+      "location": {
+       "file": "k8s/cron.yml",
+       "startLine": 14,
+       "endLine": 14
+      },
+      "evidence": {
+       "check": "k8s-latest-image",
+       "detail": "CronJob c container init uses busybox",
+       "workload": "c",
+       "container": "init",
+       "image": "busybox",
+       "provenance": {
+        "source": "scan",
+        "confidence": 1
+       }
+      }
+     }
+    ],
+    "analyzed": [],
+    "cached": [
+     "app.properties",
+     "compose.yaml",
+     "conf/x.ini",
+     "img.dockerfile",
+     "infra/sg.tf",
+     "k8s/cron.yml"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/app": {
+  "scenario": {
+   "base": "test/fixtures/app",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     ".skim-rules.yaml",
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts",
+     "tsconfig.json"
+    ],
+    "cached": [
+     ".skim-rules.yaml",
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts",
+     "tsconfig.json"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     ".skim-rules.yaml",
+     "src/clients/notify.ts",
+     "src/consumers/payment.ts",
+     "src/db.ts",
+     "src/domain/pricing.ts",
+     "src/events.ts",
+     "src/routes/orders.ts",
+     "src/routes/webhooks.ts",
+     "src/server.ts",
+     "src/ui/view.ts",
+     "src/util/format.ts",
+     "src/util/money.ts",
+     "tsconfig.json"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/workspace": {
+  "scenario": {
+   "base": "test/fixtures/workspace",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "orders/package.json",
+     "orders/src/events.ts",
+     "orders/src/orders.ts",
+     "orders/src/payments.ts",
+     "orders/src/server.ts",
+     "orders/tsconfig.json",
+     "payments/app/__init__.py",
+     "payments/app/consumer.py",
+     "payments/app/main.py",
+     "payments/openapi.yaml",
+     "payments/pyproject.toml"
+    ],
+    "cached": [
+     "orders/package.json",
+     "orders/src/events.ts",
+     "orders/src/orders.ts",
+     "orders/src/payments.ts",
+     "orders/src/server.ts",
+     "orders/tsconfig.json",
+     "payments/app/__init__.py",
+     "payments/app/consumer.py",
+     "payments/app/main.py",
+     "payments/openapi.yaml",
+     "payments/pyproject.toml"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     "orders/package.json",
+     "orders/src/events.ts",
+     "orders/src/orders.ts",
+     "orders/src/payments.ts",
+     "orders/src/server.ts",
+     "orders/tsconfig.json",
+     "payments/app/__init__.py",
+     "payments/app/consumer.py",
+     "payments/app/main.py",
+     "payments/openapi.yaml",
+     "payments/pyproject.toml"
+    ]
+   }
+  ]
+ },
+ "test/fixtures/poly": {
+  "scenario": {
+   "base": "test/fixtures/poly",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "README.md",
+     "config/app.yaml",
+     "cpp/src/main.cpp",
+     "cpp/src/store.h",
+     "cs/Shop/App.cs",
+     "cs/Shop/Models/Store.cs",
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "docs/guide.md",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/go.mod",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "php/src/App.php",
+     "php/src/Models/Store.php",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
+     "rs/Cargo.toml",
+     "rs/src/main.rs",
+     "rs/src/store.rs",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "sh/lib.sh",
+     "sh/run.sh",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ],
+    "cached": [
+     "README.md",
+     "config/app.yaml",
+     "cpp/src/main.cpp",
+     "cpp/src/store.h",
+     "cs/Shop/App.cs",
+     "cs/Shop/Models/Store.cs",
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "docs/guide.md",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/go.mod",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "php/src/App.php",
+     "php/src/Models/Store.php",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
+     "rs/Cargo.toml",
+     "rs/src/main.rs",
+     "rs/src/store.rs",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "sh/lib.sh",
+     "sh/run.sh",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     "README.md",
+     "config/app.yaml",
+     "cpp/src/main.cpp",
+     "cpp/src/store.h",
+     "cs/Shop/App.cs",
+     "cs/Shop/Models/Store.cs",
+     "dart/lib/app.dart",
+     "dart/lib/store.dart",
+     "docs/guide.md",
+     "ex/lib/shop/app.ex",
+     "ex/lib/shop/store.ex",
+     "go/go.mod",
+     "go/hooks/hooks.go",
+     "go/main.go",
+     "go/store/store.go",
+     "go/util.go",
+     "java/src/main/java/com/shop/App.java",
+     "java/src/main/java/com/shop/PaymentController.java",
+     "java/src/main/java/com/shop/repo/OrderRepo.java",
+     "kt/src/main/kotlin/com/shop/App.kt",
+     "kt/src/main/kotlin/com/shop/store/OrderStore.kt",
+     "lua/main.lua",
+     "lua/shop/orders.lua",
+     "lua/shop/util.lua",
+     "php/src/App.php",
+     "php/src/Models/Store.php",
+     "py/app/__init__.py",
+     "py/app/db.py",
+     "py/app/ledger.py",
+     "py/app/service.py",
+     "py/app/util.py",
+     "py/hooks/__init__.py",
+     "py/hooks/stripe.py",
+     "py/hooks/tasks.py",
+     "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
+     "rs/Cargo.toml",
+     "rs/src/main.rs",
+     "rs/src/store.rs",
+     "scala/src/main/scala/com/shop/App.scala",
+     "scala/src/main/scala/com/shop/store/OrderStore.scala",
+     "sh/lib.sh",
+     "sh/run.sh",
+     "swift/Sources/Shop/App.swift",
+     "swift/Sources/Store/OrderStore.swift"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/configs": {
+  "scenario": {
+   "base": "bench/corpus/configs",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "architecture/.dependency-cruiser.cjs",
+     "architecture/.skim-rules.yaml",
+     "generic/.dependency-cruiser.cjs"
+    ],
+    "cached": [
+     "architecture/.dependency-cruiser.cjs",
+     "architecture/.skim-rules.yaml",
+     "generic/.dependency-cruiser.cjs"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     "architecture/.dependency-cruiser.cjs",
+     "architecture/.skim-rules.yaml",
+     "generic/.dependency-cruiser.cjs"
+    ]
+   }
+  ]
+ },
+ "bench/corpus/taint": {
+  "scenario": {
+   "base": "bench/corpus/taint",
+   "files": {}
+  },
+  "runs": [
+   {
+    "findings": [],
+    "analyzed": [
+     "go/go.mod",
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/pom.xml",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "py/requirements.txt",
+     "ts/package.json",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts",
+     "ts/tsconfig.json"
+    ],
+    "cached": [
+     "go/go.mod",
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/pom.xml",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "py/requirements.txt",
+     "ts/package.json",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts",
+     "ts/tsconfig.json"
+    ]
+   },
+   {
+    "findings": [],
+    "analyzed": [],
+    "cached": [
+     "go/go.mod",
+     "go/jobs.go",
+     "go/main.go",
+     "go/store.go",
+     "java/pom.xml",
+     "java/src/main/java/com/example/corpus/Application.java",
+     "java/src/main/java/com/example/corpus/ReportService.java",
+     "java/src/main/java/com/example/corpus/UserController.java",
+     "java/src/main/java/com/example/corpus/UserRepository.java",
+     "py/app.py",
+     "py/jobs.py",
+     "py/repo.py",
+     "py/requirements.txt",
+     "ts/package.json",
+     "ts/src/db.ts",
+     "ts/src/reports.ts",
+     "ts/src/server.ts",
+     "ts/src/users.ts",
+     "ts/tsconfig.json"
+    ]
+   }
+  ]
+ }
+}

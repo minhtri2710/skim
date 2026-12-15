@@ -1,0 +1,449 @@
+[
+ {
+  "name": "skim_explore",
+  "title": "Explore",
+  "description": "Start here. No query: a brief of the repository or of scope (a directory: overview and repo map; a file: outline, imports and dependents, exported symbols by callers and effects). query naming one symbol (a target, or the only symbol of that name under scope): its context, plus references and the file's imports with depth=deep. A name of several symbols lists their targets and chooses none. Any other query: matching symbols, files and lines, with the callers, callees and effects of the best matches and a repo map around them. The answer fits budget (default 2048 tokens brief, 6144 deep).",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "query": {
+     "description": "a target, a symbol name or text to search; omit for a brief",
+     "type": "string"
+    },
+    "scope": {
+     "default": "",
+     "description": "a directory or file (root-relative) to brief or to search under",
+     "type": "string"
+    },
+    "depth": {
+     "default": "brief",
+     "type": "string",
+     "enum": [
+      "brief",
+      "deep"
+     ]
+    },
+    "reuse": {
+     "default": false,
+     "description": "replace sections this session already sent unchanged (same index state) with a reference to the earlier answer; off by default, so every answer stands alone",
+     "type": "boolean"
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_discover",
+  "title": "Discover",
+  "description": "Find where a name or text occurs: matching symbols first, then file paths, then lines of workspace files classified as code, comment or string. Smart case; zero matches return recovery hints.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1
+    },
+    "in": {
+     "default": "all",
+     "type": "string",
+     "enum": [
+      "code",
+      "comments",
+      "strings",
+      "all"
+     ]
+    },
+    "regex": {
+     "default": false,
+     "type": "boolean"
+    },
+    "scope": {
+     "default": "",
+     "description": "restrict to a file or directory (root-relative)",
+     "type": "string"
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_context",
+  "title": "Symbol context",
+  "description": "Source, flow map (entry/decision/loop/action/return nodes with reads, writes and calls), direct callers and callees, and own and transitive side effects of a target. A line target also returns the statement slice of the calls on that line.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "minLength": 3,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+    },
+    "reuse": {
+     "default": false,
+     "description": "replace sections this session already sent unchanged (same index state) with a reference to the earlier answer; off by default, so every answer stands alone",
+     "type": "boolean"
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "target"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_show",
+  "title": "Read source",
+  "description": "Numbered lines of one or more comma-separated targets: a file, line ranges (\"src/a.ts:3-9,20-25\"), a symbol (\"src/a.ts:Class.method\"), a markdown section (\"README.md:Install\") or a YAML/JSON key (\"config.yaml:server.port\").",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "targets": {
+     "type": "string",
+     "minLength": 1
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "targets"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_refs",
+  "title": "References",
+  "description": "Every reference to a symbol grouped by file with line snippets: calls (also through the interface or base members it implements), reads, writes, type names and import/export clauses. kind filters one of them.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "minLength": 3,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+    },
+    "kind": {
+     "default": "all",
+     "type": "string",
+     "enum": [
+      "call",
+      "read",
+      "write",
+      "type",
+      "import",
+      "all"
+     ]
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "target"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_trace",
+  "title": "Trace calls and dependencies",
+  "description": "mode=callers or callees: transitive callers or callees of target up to depth (default 1), with the edge that reached each. mode=path: shortest call path from target to to. mode=deps: project files a file (target) imports, its external modules and the files that import it. mode=graph: dependency graph at level symbol (calls), module (imports, default) or project, as Mermaid (or JSON in structuredContent only), within depth hops (default 2) of target when given.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string",
+     "enum": [
+      "callers",
+      "callees",
+      "path",
+      "deps",
+      "graph"
+     ]
+    },
+    "target": {
+     "description": "a symbol target (callers, callees, path, graph at symbol level), a file (deps, graph at module level) or a project name (graph at project level)",
+     "type": "string",
+     "minLength": 1
+    },
+    "to": {
+     "description": "mode=path: the target to reach",
+     "type": "string",
+     "minLength": 3
+    },
+    "depth": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50
+    },
+    "level": {
+     "default": "module",
+     "description": "mode=graph",
+     "type": "string",
+     "enum": [
+      "symbol",
+      "module",
+      "project"
+     ]
+    },
+    "format": {
+     "default": "mermaid",
+     "description": "mode=graph",
+     "type": "string",
+     "enum": [
+      "mermaid",
+      "json"
+     ]
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "mode"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_slice",
+  "title": "Program slice",
+  "description": "forward: functions on call paths from the target to side effects, across HTTP route calls and queue topics into other services (effects=true adds the statement slice of each effect). backward: callers up to entry points, and on across the services calling a handler's route or publishing to a consumer. Each step has its edge and the path's lowest confidence. intra: statement-level slice of the calls on a <relpath>:<line> target.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "minLength": 3,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+    },
+    "mode": {
+     "default": "forward",
+     "type": "string",
+     "enum": [
+      "forward",
+      "backward",
+      "intra"
+     ]
+    },
+    "effects": {
+     "default": false,
+     "type": "boolean"
+    },
+    "depth": {
+     "default": 12,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "target"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_review",
+  "title": "Review a change",
+  "description": "Without base or head: evidence for reviewing uncommitted work: changed symbols with signatures before and after, outlines of untracked files, the blast classification, rule findings the change introduces or resolves, and architecture drift as advice that never fails anything (new cross-service imports, grown importers, concentration points, files that usually change with these but did not, from bounded history) (mode worktree, the default: staged, unstaged and untracked changes against HEAD; staged: the git index against HEAD; branch: the working tree against the merge-base with origin/main, else main, else HEAD~1). With base and/or head (git refs; head defaults to the working tree): the blast radius of that range: SAFE, WATCH (reaches entry points or side effects) or BREAKING (changed exported contract with users in other files, removed route or topic). Both list the affected test files (changed, or reaching a changed symbol), nearest first, with paths and confidence.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string",
+     "enum": [
+      "worktree",
+      "staged",
+      "branch"
+     ]
+    },
+    "base": {
+     "type": "string"
+    },
+    "head": {
+     "type": "string"
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_check",
+  "title": "Rule findings",
+  "description": "Run every rule (architecture, idempotency, taint, unused code, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "rule": {
+     "description": "rule id or family, e.g. \"idempotency\" or \"forbidden:ui-not-to-db\"",
+     "type": "string"
+    },
+    "hideRejected": {
+     "default": false,
+     "type": "boolean"
+    },
+    "newSince": {
+     "description": "git ref: report only findings that did not exist at this revision",
+     "type": "string"
+    },
+    "all": {
+     "default": false,
+     "description": "also show triaged findings with their status",
+     "type": "boolean"
+    },
+    "owner": {
+     "description": "only findings of this owner, e.g. \"@org/team\" or a git author name",
+     "type": "string"
+    },
+    "minRisk": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": true
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "skim_audit",
+  "title": "Dependency vulnerability audit (uses the network)",
+  "description": "USES THE NETWORK: sends every locked package name and version from the lockfiles to OSV (https://api.osv.dev, or SKIM_OSV_URL) and returns known vulnerabilities with severity, fixed versions and whether entry points reach code importing the package. Results are cached in .skim/osv; refresh ignores the cache. skim_check shows the cached results without network access.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "refresh": {
+     "default": false,
+     "type": "boolean"
+    },
+    "budget": {
+     "description": "approximate token budget of the answer (chars/4): the text and the structured data are compacted to fit",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 9007199254740991
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": true,
+   "openWorldHint": true
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ }
+]

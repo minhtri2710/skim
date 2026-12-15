@@ -1,0 +1,3177 @@
+{
+  "generatedAt": "2026-12-15T22:16:38.407Z",
+  "durationS": 168,
+  "workDir": "skim-bench-s2",
+  "reps": 3,
+  "versions": null,
+  "semgrepRules": {
+    "p/default": "4a43258cf315397d8c8b676f206573a6083b4e72ec6caa9f9195985bc6c6445f",
+    "p/owasp-top-ten": "95596574d1deaa64f8de537c3a4957833f301ec93ad1637c451a279235292817"
+  },
+  "unavailable": [
+    "semgrep",
+    "dependency-cruiser",
+    "knip",
+    "codegraph",
+    "srcwalk"
+  ],
+  "corpus": {
+    "rows": [
+      {
+        "tool": "skim",
+        "category": "taint",
+        "applicable": true,
+        "crossTool": true,
+        "all": {
+          "tp": 16,
+          "fp": 0,
+          "fn": 0,
+          "tn": 16,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "inScope": {
+          "tp": 16,
+          "fp": 0,
+          "fn": 0,
+          "tn": 16,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      {
+        "tool": "skim",
+        "category": "architecture",
+        "applicable": true,
+        "crossTool": true,
+        "all": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "tn": 5,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "inScope": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "tn": 5,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      {
+        "tool": "skim",
+        "category": "unused",
+        "applicable": true,
+        "crossTool": true,
+        "all": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "tn": 10,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "inScope": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "tn": 10,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      {
+        "tool": "skim",
+        "category": "idempotency",
+        "applicable": true,
+        "crossTool": false,
+        "all": {
+          "tp": 10,
+          "fp": 0,
+          "fn": 0,
+          "tn": 7,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "inScope": {
+          "tp": 10,
+          "fp": 0,
+          "fn": 0,
+          "tn": 7,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      {
+        "tool": "skim",
+        "category": "callgraph",
+        "applicable": true,
+        "crossTool": true,
+        "all": {
+          "tp": 56,
+          "fp": 0,
+          "fn": 0,
+          "tn": 24,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "inScope": {
+          "tp": 56,
+          "fp": 0,
+          "fn": 0,
+          "tn": 24,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "callees": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 12,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "callers": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 12,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      },
+      {
+        "tool": "semgrep",
+        "category": "taint",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "semgrep",
+        "category": "architecture",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "semgrep",
+        "category": "unused",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "semgrep",
+        "category": "idempotency",
+        "applicable": false,
+        "crossTool": false,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "semgrep",
+        "category": "callgraph",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "dependency-cruiser",
+        "category": "taint",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "dependency-cruiser",
+        "category": "architecture",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "dependency-cruiser",
+        "category": "unused",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "dependency-cruiser",
+        "category": "idempotency",
+        "applicable": false,
+        "crossTool": false,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "dependency-cruiser",
+        "category": "callgraph",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "knip",
+        "category": "taint",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "knip",
+        "category": "architecture",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "knip",
+        "category": "unused",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "knip",
+        "category": "idempotency",
+        "applicable": false,
+        "crossTool": false,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "knip",
+        "category": "callgraph",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "codegraph",
+        "category": "taint",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "codegraph",
+        "category": "architecture",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "codegraph",
+        "category": "unused",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "codegraph",
+        "category": "idempotency",
+        "applicable": false,
+        "crossTool": false,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "codegraph",
+        "category": "callgraph",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "srcwalk",
+        "category": "taint",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "srcwalk",
+        "category": "architecture",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "srcwalk",
+        "category": "unused",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "srcwalk",
+        "category": "idempotency",
+        "applicable": false,
+        "crossTool": false,
+        "all": null,
+        "inScope": null
+      },
+      {
+        "tool": "srcwalk",
+        "category": "callgraph",
+        "applicable": false,
+        "crossTool": true,
+        "all": null,
+        "inScope": null
+      }
+    ],
+    "details": {
+      "skim": {
+        "taint": [
+          {
+            "id": "taint-typescript-01",
+            "rule": "sql-injection",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-02",
+            "rule": "sql-injection",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-03",
+            "rule": "sql-injection",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-04",
+            "rule": "sql-injection",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-05",
+            "rule": "command-injection",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-06",
+            "rule": "command-injection",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-07",
+            "rule": "command-injection",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-typescript-08",
+            "rule": "command-injection",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-09",
+            "rule": "sql-injection",
+            "language": "python",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-10",
+            "rule": "sql-injection",
+            "language": "python",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-11",
+            "rule": "sql-injection",
+            "language": "python",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-12",
+            "rule": "sql-injection",
+            "language": "python",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-13",
+            "rule": "command-injection",
+            "language": "python",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-14",
+            "rule": "command-injection",
+            "language": "python",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-15",
+            "rule": "command-injection",
+            "language": "python",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-python-16",
+            "rule": "command-injection",
+            "language": "python",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-17",
+            "rule": "sql-injection",
+            "language": "go",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-18",
+            "rule": "sql-injection",
+            "language": "go",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-19",
+            "rule": "sql-injection",
+            "language": "go",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-20",
+            "rule": "sql-injection",
+            "language": "go",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-21",
+            "rule": "command-injection",
+            "language": "go",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-22",
+            "rule": "command-injection",
+            "language": "go",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-23",
+            "rule": "command-injection",
+            "language": "go",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-go-24",
+            "rule": "command-injection",
+            "language": "go",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-25",
+            "rule": "sql-injection",
+            "language": "java",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-26",
+            "rule": "sql-injection",
+            "language": "java",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-27",
+            "rule": "sql-injection",
+            "language": "java",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-28",
+            "rule": "sql-injection",
+            "language": "java",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-29",
+            "rule": "command-injection",
+            "language": "java",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-30",
+            "rule": "command-injection",
+            "language": "java",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-31",
+            "rule": "command-injection",
+            "language": "java",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "taint-java-32",
+            "rule": "command-injection",
+            "language": "java",
+            "outcome": "TN",
+            "inScope": true
+          }
+        ],
+        "architecture": [
+          {
+            "id": "architecture-typescript-33",
+            "rule": "forbidden-layer",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-34",
+            "rule": "forbidden-layer",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-35",
+            "rule": "forbidden-layer",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-36",
+            "rule": "forbidden-layer",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-37",
+            "rule": "circular",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-39",
+            "rule": "circular",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-40",
+            "rule": "dev-dependency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-41",
+            "rule": "dev-dependency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "architecture-typescript-42",
+            "rule": "dev-dependency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          }
+        ],
+        "unused": [
+          {
+            "id": "unused-typescript-43",
+            "rule": "unused-export",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-44",
+            "rule": "unused-export",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-45",
+            "rule": "unused-export",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-46",
+            "rule": "unused-export",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-47",
+            "rule": "unused-export",
+            "language": "typescript",
+            "outcome": "optional",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-48",
+            "rule": "unused-file",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-49",
+            "rule": "unused-file",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-50",
+            "rule": "unused-file",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-51",
+            "rule": "unused-dependency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-52",
+            "rule": "unused-dependency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-62",
+            "rule": "unused-dependency",
+            "language": "typescript",
+            "outcome": "optional",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-53",
+            "rule": "unused-class-member",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-54",
+            "rule": "unused-class-member",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-55",
+            "rule": "unused-class-member",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-56",
+            "rule": "unused-enum-member",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-57",
+            "rule": "unused-enum-member",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "unused-typescript-58",
+            "rule": "unused-enum-member",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          }
+        ],
+        "idempotency": [
+          {
+            "id": "idempotency-typescript-59",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-60",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-61",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-62",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-63",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-64",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-65",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-66",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-67",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-68",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-69",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-70",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-71",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-72",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-73",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-74",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TN",
+            "inScope": true
+          },
+          {
+            "id": "idempotency-typescript-75",
+            "rule": "idempotency",
+            "language": "typescript",
+            "outcome": "TP",
+            "inScope": true
+          }
+        ],
+        "callgraph": [
+          {
+            "id": "callgraph-typescript-01",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-02",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-typescript-03",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-04",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-typescript-05",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-06",
+            "language": "typescript",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-typescript-07",
+            "language": "typescript",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-08",
+            "language": "typescript",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-09",
+            "language": "typescript",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-typescript-10",
+            "language": "typescript",
+            "kind": "aliased-import",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-11",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-12",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-python-13",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-14",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-python-15",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-16",
+            "language": "python",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-python-17",
+            "language": "python",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-18",
+            "language": "python",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-19",
+            "language": "python",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-python-20",
+            "language": "python",
+            "kind": "aliased-import",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-21",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-22",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-go-23",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-24",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-go-25",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-26",
+            "language": "go",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-go-27",
+            "language": "go",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-28",
+            "language": "go",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-29",
+            "language": "go",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-go-30",
+            "language": "go",
+            "kind": "aliased-import",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-31",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-32",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-java-33",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-34",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-java-35",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-36",
+            "language": "java",
+            "kind": "typed-receiver",
+            "expected": false,
+            "callees": "TN",
+            "callers": "TN"
+          },
+          {
+            "id": "callgraph-java-37",
+            "language": "java",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-38",
+            "language": "java",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-39",
+            "language": "java",
+            "kind": "interface-dispatch",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          },
+          {
+            "id": "callgraph-java-40",
+            "language": "java",
+            "kind": "aliased-import",
+            "expected": true,
+            "callees": "TP",
+            "callers": "TP"
+          }
+        ]
+      },
+      "semgrep": {},
+      "dependency-cruiser": {},
+      "knip": {},
+      "codegraph": {},
+      "srcwalk": {}
+    },
+    "unlisted": [],
+    "graphBreakdown": {
+      "skim": {
+        "kind:aliased-import": {
+          "tp": 8,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "kind:interface-dispatch": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "kind:typed-receiver": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 24,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "language:go": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 0,
+          "tn": 6,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "language:java": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 0,
+          "tn": 6,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "language:python": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 0,
+          "tn": 6,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        },
+        "language:typescript": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 0,
+          "tn": 6,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1
+        }
+      }
+    },
+    "taintBreakdown": {
+      "skim": {
+        "typescript/same-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "typescript/cross-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "python/same-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "python/cross-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "go/same-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "go/cross-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "java/same-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        },
+        "java/cross-function": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "precision": null,
+          "recall": 1,
+          "f1": null
+        }
+      }
+    }
+  },
+  "performance": [
+    {
+      "tool": "skim",
+      "target": "corpus-taint-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 1639,
+        "maxRssBytes": 66011136,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 160,
+        "runsMs": [
+          208,
+          160,
+          152
+        ],
+        "maxRssBytes": 21348352,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-py",
+      "phase": "check",
+      "cold": {
+        "wallMs": 272,
+        "maxRssBytes": 25788416,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 226,
+        "runsMs": [
+          222,
+          226,
+          268
+        ],
+        "maxRssBytes": 21184512,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-go",
+      "phase": "check",
+      "cold": {
+        "wallMs": 400,
+        "maxRssBytes": 24920064,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 189,
+        "runsMs": [
+          187,
+          189,
+          195
+        ],
+        "maxRssBytes": 21037056,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-taint-java",
+      "phase": "check",
+      "cold": {
+        "wallMs": 306,
+        "maxRssBytes": 25624576,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 184,
+        "runsMs": [
+          168,
+          184,
+          196
+        ],
+        "maxRssBytes": 21151744,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-architecture-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 487,
+        "maxRssBytes": 47300608,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 248,
+        "runsMs": [
+          271,
+          248,
+          222
+        ],
+        "maxRssBytes": 21594112,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-unused-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 391,
+        "maxRssBytes": 46972928,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 244,
+        "runsMs": [
+          244,
+          245,
+          185
+        ],
+        "maxRssBytes": 21217280,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-idempotency-ts",
+      "phase": "check",
+      "cold": {
+        "wallMs": 1060,
+        "maxRssBytes": 70909952,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 395,
+        "runsMs": [
+          456,
+          373,
+          395
+        ],
+        "maxRssBytes": 46432256,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-ts",
+      "phase": "index",
+      "cold": {
+        "wallMs": 328,
+        "maxRssBytes": 37961728,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 44,
+        "runsMs": [
+          44,
+          51,
+          34
+        ],
+        "maxRssBytes": 11681792,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-py",
+      "phase": "index",
+      "cold": {
+        "wallMs": 56,
+        "maxRssBytes": 14270464,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 54,
+        "runsMs": [
+          49,
+          64,
+          54
+        ],
+        "maxRssBytes": 10780672,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-go",
+      "phase": "index",
+      "cold": {
+        "wallMs": 85,
+        "maxRssBytes": 13123584,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 47,
+        "runsMs": [
+          56,
+          47,
+          46
+        ],
+        "maxRssBytes": 10780672,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-java",
+      "phase": "index",
+      "cold": {
+        "wallMs": 70,
+        "maxRssBytes": 13582336,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 43,
+        "runsMs": [
+          43,
+          40,
+          60
+        ],
+        "maxRssBytes": 10944512,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "ts-realworld",
+      "phase": "check",
+      "cold": {
+        "wallMs": 3301,
+        "maxRssBytes": 78888960,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 572,
+        "runsMs": [
+          733,
+          572,
+          444
+        ],
+        "maxRssBytes": 26755072,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "ts-outline",
+      "phase": "check",
+      "cold": {
+        "wallMs": 59142,
+        "maxRssBytes": 795377664,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 1175,
+        "runsMs": [
+          1132,
+          1185,
+          1175
+        ],
+        "maxRssBytes": 188563456,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "py-fastapi-template",
+      "phase": "check",
+      "cold": {
+        "wallMs": 2194,
+        "maxRssBytes": 80461824,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 230,
+        "runsMs": [
+          232,
+          230,
+          228
+        ],
+        "maxRssBytes": 30916608,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "go-gin-realworld",
+      "phase": "check",
+      "cold": {
+        "wallMs": 1094,
+        "maxRssBytes": 50905088,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 147,
+        "runsMs": [
+          147,
+          150,
+          140
+        ],
+        "maxRssBytes": 24985600,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "java-petclinic",
+      "phase": "check",
+      "cold": {
+        "wallMs": 1034,
+        "maxRssBytes": 42975232,
+        "exit": 0,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 143,
+        "runsMs": [
+          143,
+          143,
+          142
+        ],
+        "maxRssBytes": 26017792,
+        "exits": [
+          0,
+          0,
+          0
+        ],
+        "timedOut": false
+      }
+    },
+    {
+      "tool": "skim",
+      "target": "java-owasp-benchmark",
+      "phase": "check",
+      "cold": {
+        "wallMs": 56920,
+        "maxRssBytes": 676757504,
+        "exit": 1,
+        "timedOut": false
+      },
+      "warm": {
+        "medianMs": 1599,
+        "runsMs": [
+          2105,
+          1599,
+          1448
+        ],
+        "maxRssBytes": 316948480,
+        "exits": [
+          1,
+          1,
+          1
+        ],
+        "timedOut": false
+      }
+    }
+  ],
+  "queries": [
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-ts",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 87,
+      "maxRssBytes": 12042240
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-py",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 95,
+      "maxRssBytes": 11173888
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-go",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 72,
+      "maxRssBytes": 11173888
+    },
+    {
+      "tool": "skim",
+      "target": "corpus-callgraph-java",
+      "count": 11,
+      "failed": 0,
+      "medianMs": 95,
+      "maxRssBytes": 11337728
+    },
+    {
+      "tool": "skim",
+      "target": "ts-outline",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 223,
+      "maxRssBytes": 27312128
+    },
+    {
+      "tool": "skim",
+      "target": "py-fastapi-template",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 122,
+      "maxRssBytes": 14893056
+    },
+    {
+      "tool": "skim",
+      "target": "go-gin-realworld",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 76,
+      "maxRssBytes": 12206080
+    },
+    {
+      "tool": "skim",
+      "target": "java-petclinic",
+      "count": 20,
+      "failed": 0,
+      "medianMs": 90,
+      "maxRssBytes": 13795328
+    }
+  ],
+  "repos": {
+    "ts-realworld": {
+      "counts": {
+        "skim": {
+          "other/iac:docker-user-root": 1,
+          "architecture/circular": 1,
+          "unused/unused-dependency": 14
+        }
+      },
+      "agreement": [],
+      "callgraph": {
+        "samples": [],
+        "pairs": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "codegraph",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ]
+      }
+    },
+    "ts-outline": {
+      "counts": {
+        "skim": {
+          "other/pattern:builtin/sql-string-building": 7,
+          "unused/unused-export": 319,
+          "other/undeclared": 60,
+          "other/secrets:private-key": 6,
+          "architecture/dev-dependency": 5,
+          "other/secrets:env-file": 2,
+          "other/pattern:builtin/jwt-hardcoded-secret": 4,
+          "other/pattern:builtin/tls-verification-disabled": 3,
+          "other/secrets:generic": 15,
+          "architecture/circular": 10,
+          "other/iac:docker-user-root": 1,
+          "unused/unused-class-member": 205,
+          "unused/unused-enum-member": 17,
+          "taint/open-redirect": 1,
+          "unused/unused-file": 64,
+          "unused/unused-dependency": 14
+        }
+      },
+      "agreement": [],
+      "callgraph": {
+        "samples": [
+          {
+            "symbol": "app/utils/history.ts:toLocationDescriptor",
+            "callers": {
+              "skim": [
+                "app/components/SplitView/index.tsx:handled",
+                "app/utils/history.test.ts:<module>",
+                "app/utils/history.ts:<module>",
+                "app/utils/history.ts:descriptor"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/marks/Highlight.ts:Highlight.isPresetColor",
+            "callers": {
+              "skim": [
+                "app/editor/menus/formatting.tsx:formattingMenuItems"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/models/Document.ts:Document.isTasks",
+            "callers": {
+              "skim": [
+                "app/models/Document.ts:tasksPercentage"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/models/Team.ts:Team.color",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/marks/Placeholder.ts:Placeholder.toMarkdown",
+            "callers": {
+              "skim": [
+                "shared/editor/lib/ExtensionManager.ts:serializer"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/utils/urls.ts:isTruthyQueryValue",
+            "callers": {
+              "skim": [
+                "app/components/Notifications/NotificationsPopover.tsx:NotificationsPopover",
+                "app/scenes/Document/components/History/History.tsx:History",
+                "app/scenes/Document/components/MarkAsViewed.ts:MarkAsViewed",
+                "app/scenes/Search/searchFilters.tsx:readFilter",
+                "app/stores/UiStore.ts:sidebarHidden",
+                "app/utils/urls.test.ts:<module>",
+                "plugins/github/client/Settings.tsx:GitHub",
+                "plugins/gitlab/client/Settings.tsx:GitLab"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/scenes/DocumentPublish.tsx:DocumentPublish",
+            "callers": {
+              "skim": [
+                "app/actions/definitions/documents.tsx:publishDocument",
+                "app/scenes/Document/components/Document.tsx:DocumentScene",
+                "app/scenes/DocumentPublish.tsx:<module>",
+                "app/scenes/DocumentPublish.tsx:publish"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/storage/files/BaseStorage.ts:BaseStorage.store",
+            "callers": {
+              "skim": [
+                "server/commands/attachmentCreator.ts:attachmentCreator",
+                "server/models/Attachment.ts:writeFile",
+                "server/queues/tasks/ExportTask.ts:perform",
+                "server/queues/tasks/UploadOAuthClientLogoTask.ts:perform",
+                "server/routes/api/documents/documents.ts:callback",
+                "server/storage/files/BaseStorage.ts:storeFromUrl"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/models/Collection.ts:Collection.setIndex",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/commands/userProvisioner.ts:userProvisioner",
+            "callers": {
+              "skim": [
+                "server/commands/accountProvisioner.ts:accountProvisioner",
+                "server/commands/userProvisioner.test.ts:<module>",
+                "server/commands/userProvisioner.test.ts:result",
+                "server/commands/userProvisioner.test.ts:tname2Result"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/queues/tasks/ExportTask.ts:ExportTask.options",
+            "callers": {
+              "skim": [
+                "server/queues/tasks/RevokeUserNotificationsTask.ts:options",
+                "server/queues/tasks/base/BaseTask.ts:schedule"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/rules/toggleBlocks.ts:toggleBlocks",
+            "callers": {
+              "skim": [
+                "shared/editor/nodes/ToggleBlock.ts:rulePlugins"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/nodes/Mention.tsx:Mention.keys",
+            "callers": {
+              "skim": [
+                "shared/editor/lib/ExtensionManager.ts:keymaps",
+                "shared/editor/nodes/Mention.test.ts:<module>",
+                "shared/editor/nodes/Mention.test.ts:handled"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/queues/tasks/MarkdownAPIImportTask.ts:MarkdownAPIImportTask.rewriteMarkdown",
+            "callers": {
+              "skim": [
+                "server/queues/tasks/MarkdownAPIImportTask.ts:convertPage"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/queues/processors/ImportsProcessor.ts:ImportsProcessor.preserveCollectionUrlId",
+            "callers": {
+              "skim": [
+                "server/queues/processors/ImportsProcessor.ts:createCollectionsAndDocuments"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/components/Portal.tsx:Portal",
+            "callers": {
+              "skim": [
+                "app/components/CommandBar/CommandBar.tsx:KBarPortal",
+                "app/components/CommandBar/SharedCommandBar.tsx:KBarPortal",
+                "app/components/HoverPreview/HoverPreview.tsx:HoverPreviewDesktop",
+                "app/components/ModelSelectionToolbar.tsx:ModelSelectionToolbar",
+                "app/editor/components/FloatingToolbar.tsx:FloatingToolbar",
+                "app/editor/components/MentionHoverMenu.tsx:MentionHoverMenu",
+                "app/editor/components/StickyBlockToolbar.tsx:StickyBlockToolbar"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/nodes/CodeBlock.ts:CodeBlock.markdownToken",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "shared/editor/marks/Bold.ts:Bold.parseMarkdown",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "server/queues/tasks/EmptyTrashTask.ts:EmptyTrashTask.perform",
+            "callers": {
+              "skim": [
+                "server/queues/tasks/EmptyTrashTask.test.ts:<module>",
+                "server/services/worker.ts:init",
+                "server/test/setup.ts:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "app/stores/SharesStore.ts:SharesStore.orderedData",
+            "callers": {
+              "skim": [
+                "app/components/Sharing/components/GroupMembersPopover.tsx:GroupMembersPopover",
+                "app/models/Collection.ts:members",
+                "app/models/Document.ts:childDocuments",
+                "app/models/Group.ts:admins",
+                "app/models/Group.ts:documentMemberships",
+                "app/models/User.ts:groupsWithDocumentMemberships",
+                "app/scenes/Document/components/History/History.tsx:History",
+                "app/scenes/Settings/APIAndAccess.tsx:APIAndAccess",
+                "app/scenes/Settings/ApiKeys.tsx:ApiKeys",
+                "app/scenes/Settings/Applications.tsx:Applications",
+                "app/scenes/Settings/GroupMembers.tsx:GroupMembersPage",
+                "app/scenes/Settings/Import.tsx:Import",
+                "app/stores/ApiKeysStore.ts:personalApiKeys",
+                "app/stores/DocumentsStore.ts:all",
+                "app/stores/DocumentsStore.ts:archived",
+                "app/stores/DocumentsStore.ts:archivedInCollectionAt",
+                "app/stores/DocumentsStore.ts:deletedFiltered",
+                "app/stores/DocumentsStore.ts:removeInCollection",
+                "app/stores/DocumentsStore.ts:unarchivedInCollection",
+                "app/stores/EventsStore.ts:getByDocumentId",
+                "app/stores/GroupMembershipsStore.ts:inCollection",
+                "app/stores/GroupMembershipsStore.ts:inDocument",
+                "app/stores/GroupUsersStore.ts:inGroup",
+                "app/stores/GroupsStore.ts:inCollection",
+                "app/stores/GroupsStore.ts:notInCollection",
+                "app/stores/GroupsStore.ts:notInDocument",
+                "app/stores/MembershipsStore.ts:inCollection",
+                "app/stores/RevisionsStore.ts:getByDocumentId",
+                "app/stores/SearchesStore.ts:recent",
+                "app/stores/SharesStore.ts:get",
+                "app/stores/SharesStore.ts:getByCollectionId",
+                "app/stores/SharesStore.ts:getByDocumentId",
+                "app/stores/SharesStore.ts:published",
+                "app/stores/UsersStore.ts:inCollection",
+                "app/stores/UsersStore.ts:inGroup",
+                "app/stores/UsersStore.ts:notInCollection",
+                "app/stores/UsersStore.ts:notInGroup",
+                "app/stores/ViewsStore.ts:inDocument",
+                "app/stores/ViewsStore.ts:touch",
+                "app/stores/WebhookSubscriptionStore.ts:disabled",
+                "app/stores/WebhookSubscriptionStore.ts:enabled",
+                "app/stores/base/Store.ts:fetchAll",
+                "app/stores/base/Store.ts:filter",
+                "app/stores/base/Store.ts:find",
+                "app/stores/base/Store.ts:findByQuery",
+                "app/stores/base/Store.ts:getByIdOrUrlId",
+                "app/stores/base/StorePersistence.test.ts:<module>",
+                "plugins/webhooks/client/Settings.tsx:Webhooks"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          }
+        ],
+        "pairs": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "codegraph",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ]
+      }
+    },
+    "py-fastapi-template": {
+      "counts": {
+        "skim": {
+          "other/iac:compose-docker-sock": 1,
+          "other/secrets:env-file": 2,
+          "unused/unused-export": 67,
+          "other/pattern:builtin/insecure-random-token": 1,
+          "other/iac:docker-curl-pipe-sh": 1,
+          "other/iac:docker-user-root": 2,
+          "unused/unused-class-member": 6,
+          "unused/unused-dependency": 10,
+          "unused/unused-file": 13
+        }
+      },
+      "agreement": [],
+      "callgraph": {
+        "samples": [
+          {
+            "symbol": "backend/app/crud.py:create_item",
+            "callers": {
+              "skim": [
+                "backend/tests/utils/item.py:create_random_item"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/routes/_layout/admin.tsx:UsersTable",
+            "callers": {
+              "skim": [
+                "frontend/src/routes/_layout/admin.tsx:Admin"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/client/sdk.gen.ts:UsersService.deleteUser",
+            "callers": {
+              "skim": [
+                "frontend/src/components/Admin/DeleteUser.tsx:deleteUser"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/utils.py:generate_new_account_email",
+            "callers": {
+              "skim": [
+                "backend/app/api/routes/users.py:create_user"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/api/routes/utils.py:health_check",
+            "callers": {
+              "skim": [
+                "backend/app/api/routes/utils.py:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/Sidebar/User.tsx:UserInfo",
+            "callers": {
+              "skim": [
+                "frontend/src/components/Sidebar/User.tsx:User"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/select.tsx:SelectValue",
+            "callers": {
+              "skim": [
+                "frontend/src/components/Common/DataTable.tsx:DataTable"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/routes/login.tsx:Login",
+            "callers": {
+              "skim": [
+                "frontend/src/routes/login.tsx:Route"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/tabs.tsx:TabsContent",
+            "callers": {
+              "skim": [
+                "frontend/src/routes/_layout/settings.tsx:UserSettings"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/form.tsx:FormMessage",
+            "callers": {
+              "skim": [
+                "frontend/src/components/Admin/AddUser.tsx:AddUser",
+                "frontend/src/components/Admin/EditUser.tsx:EditUser",
+                "frontend/src/components/Items/AddItem.tsx:AddItem",
+                "frontend/src/components/Items/EditItem.tsx:EditItem",
+                "frontend/src/components/UserSettings/ChangePassword.tsx:ChangePassword",
+                "frontend/src/components/UserSettings/UserInformation.tsx:UserInformation",
+                "frontend/src/routes/login.tsx:Login",
+                "frontend/src/routes/recover-password.tsx:RecoverPassword",
+                "frontend/src/routes/reset-password.tsx:ResetPassword",
+                "frontend/src/routes/signup.tsx:SignUp"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/sheet.tsx:SheetClose",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/client/sdk.gen.ts:UsersService.updateUserMe",
+            "callers": {
+              "skim": [
+                "frontend/src/components/UserSettings/UserInformation.tsx:UserInformation"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/dropdown-menu.tsx:DropdownMenuPortal",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/components/ui/alert.tsx:AlertDescription",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/api/routes/users.py:update_password_me",
+            "callers": {
+              "skim": [
+                "backend/app/api/routes/users.py:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/utils.py:render_email_template",
+            "callers": {
+              "skim": [
+                "backend/app/utils.py:generate_new_account_email",
+                "backend/app/utils.py:generate_reset_password_email",
+                "backend/app/utils.py:generate_test_email"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/api/routes/users.py:read_users",
+            "callers": {
+              "skim": [
+                "backend/app/api/routes/users.py:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "backend/app/api/routes/users.py:delete_user_me",
+            "callers": {
+              "skim": [
+                "backend/app/api/routes/users.py:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "frontend/src/client/sdk.gen.ts:UsersService.createUser",
+            "callers": {
+              "skim": [
+                "frontend/src/components/Admin/AddUser.tsx:AddUser"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "scripts/prepare_release.py:parse_version",
+            "callers": {
+              "skim": [
+                "scripts/prepare_release.py:bump_version",
+                "scripts/prepare_release.py:update_release_notes"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          }
+        ],
+        "pairs": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "codegraph",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ]
+      }
+    },
+    "go-gin-realworld": {
+      "counts": {
+        "skim": {
+          "unused/unused-export": 38
+        }
+      },
+      "agreement": [],
+      "callgraph": {
+        "samples": [
+          {
+            "symbol": "articles/routers.go:ArticleCommentList",
+            "callers": {
+              "skim": [
+                "articles/routers.go:ArticlesAnonymousRegister"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/routers.go:UserRetrieve",
+            "callers": {
+              "skim": [
+                "users/routers.go:UserRegister"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/routers.go:TagList",
+            "callers": {
+              "skim": [
+                "articles/routers.go:TagsAnonymousRegister"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/database.go:GetTestDBPath",
+            "callers": {
+              "skim": [
+                "common/database.go:TestDBFree",
+                "common/database.go:TestDBInit",
+                "common/unit_test.go:TestConnectingTestDatabase",
+                "common/unit_test.go:TestDBDirCreation",
+                "common/unit_test.go:TestDBPathOverride"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/utils.go:Bind",
+            "callers": {
+              "skim": [
+                "articles/validators.go:Bind",
+                "common/unit_test.go:TestNewValidatorError",
+                "users/validators.go:Bind"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/routers.go:UserUpdate",
+            "callers": {
+              "skim": [
+                "users/routers.go:UserRegister"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/validators.go:LoginValidator.Bind",
+            "callers": {
+              "skim": [
+                "users/routers.go:UsersLogin"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/utils.go:CommonError.MarkInvalidFields",
+            "callers": {
+              "skim": [
+                "articles/routers.go:ArticleUpdate",
+                "common/nullable_test.go:TestMarkInvalidFields",
+                "users/routers.go:UserUpdate"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/models.go:SaveOne",
+            "callers": {
+              "skim": [
+                "users/routers.go:UserUpdate",
+                "users/routers.go:UsersRegistration"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/utils.go:RandString",
+            "callers": {
+              "skim": [
+                "common/unit_test.go:TestRandString"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/models.go:FindManyArticle",
+            "callers": {
+              "skim": [
+                "articles/routers.go:ArticleList",
+                "articles/unit_test.go:TestFindManyArticle"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/middlewares.go:AuthMiddleware",
+            "callers": {
+              "skim": [
+                "articles/unit_test.go:TestArticleFeedWithoutAuthenticatedUser",
+                "articles/unit_test.go:TestArticleRouters",
+                "articles/unit_test.go:setupRouter",
+                "hello.go:main",
+                "users/unit_test.go:TestAuthMiddlewareInvalidToken",
+                "users/unit_test.go:TestAuthMiddlewareNoToken",
+                "users/unit_test.go:TestAuthMiddlewareRejectsNonHMACToken",
+                "users/unit_test.go:TestExtractTokenFromQueryParameter",
+                "users/unit_test.go:TestUserUpdateNullAndBlankSemantics",
+                "users/unit_test.go:TestUserUpdateOverlongPasswordRejected",
+                "users/unit_test.go:TestUserUpdateWrongTypedIdentityFields",
+                "users/unit_test.go:TestWithoutAuth"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/routers.go:ArticlesRegister",
+            "callers": {
+              "skim": [
+                "articles/unit_test.go:TestArticleFeedWithoutAuthenticatedUser",
+                "articles/unit_test.go:TestArticleRouters",
+                "articles/unit_test.go:setupRouter",
+                "hello.go:main"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/serializers.go:TagsSerializer.Response",
+            "callers": {
+              "skim": [
+                "articles/routers.go:TagList"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/validators.go:ArticleUpdateValidator.Bind",
+            "callers": {
+              "skim": [
+                "articles/routers.go:ArticleUpdate"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/nullable.go:init",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "users/models.go:UserModel.GetFollowings",
+            "callers": {
+              "skim": [
+                "articles/models.go:GetArticleFeed",
+                "users/unit_test.go:TestUserModel"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/validators.go:NewArticleModelValidator",
+            "callers": {
+              "skim": [
+                "articles/routers.go:ArticleCreate"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "articles/models.go:buildTagModels",
+            "callers": {
+              "skim": [
+                "articles/models.go:ReplaceTags",
+                "articles/models.go:setTags"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "common/utils.go:errorMessageForTag",
+            "callers": {
+              "skim": [
+                "common/utils.go:NewValidatorError"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          }
+        ],
+        "pairs": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "codegraph",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ]
+      }
+    },
+    "java-petclinic": {
+      "counts": {
+        "skim": {
+          "other/iac:k8s-latest-image": 1,
+          "other/iac:k8s-resource-limits": 2,
+          "other/iac:docker-user-root": 1,
+          "other/iac:k8s-run-as-non-root": 2,
+          "other/iac:k8s-privilege-escalation": 2
+        }
+      },
+      "agreement": [],
+      "callgraph": {
+        "samples": [
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetTypeRepository.java:PetTypeRepository.findPetTypes",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:populatePetTypes",
+                "src/main/java/org/springframework/samples/petclinic/owner/PetTypeFormatter.java:parse",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetControllerTests.java:setup",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetTypeFormatterTests.java:shouldParse",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetTypeFormatterTests.java:shouldThrowParseException",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAllowSamePetNameForDifferentOwners",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFailToInsertDuplicatePetNameForSameOwner",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFindAllPetTypes",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldInsertPetIntoDatabaseAndGenerateId"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetTypeFormatter.java:PetTypeFormatter.parse",
+            "callers": {
+              "skim": [
+                "src/test/java/org/springframework/samples/petclinic/owner/PetTypeFormatterTests.java:shouldParse",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetTypeFormatterTests.java:shouldThrowParseException"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/PetClinicRuntimeHints.java:PetClinicRuntimeHints.registerHints",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/model/NamedEntity.java:NamedEntity.setName",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:updatePetDetails",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:george",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerTests.java:addPetAddsPersistedPet",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerTests.java:addPetDoesNotAddDuplicatePet",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetControllerTests.java:setup",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetTypeFormatterTests.java:testPrint",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetValidatorTests.java:validate",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAllowSamePetNameForDifferentOwners",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFailToInsertDuplicatePetNameForSameOwner",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldInsertPetIntoDatabaseAndGenerateId",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldUpdatePetName",
+                "src/test/java/org/springframework/samples/petclinic/vet/VetControllerTests.java:helen"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Owner.java:Owner.getPet",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/Owner.java:addVisit",
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:findPet",
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:updatePetDetails",
+                "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java:loadPetWithVisit",
+                "src/test/java/org/springframework/samples/petclinic/PetClinicConcurrencyTests.java:testDuplicatePetNameRaceConditionIsBlocked",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:setup",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAddNewVisitForPet",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAllowSamePetNameForDifferentOwners",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFindVisitsByPetId",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldInsertPetIntoDatabaseAndGenerateId",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldUpdatePetName"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:PetController.initOwnerBinder",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Visit.java:Visit.setDescription",
+            "callers": {
+              "skim": [
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAddNewVisitForPet"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:PetController.processUpdateForm",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:PetController.initUpdateForm",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:<module>"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Owner.java:Owner.getAddress",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/model/NamedEntity.java:NamedEntity.toString",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Owner.java:Owner.addVisit",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java:processNewVisitForm",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAddNewVisitForPet"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:PetController.findPet",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/vet/VetRepository.java:VetRepository.findAll@54",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/vet/VetController.java:findPaginated",
+                "src/test/java/org/springframework/samples/petclinic/vet/VetControllerTests.java:setup"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Visit.java:Visit.setDate",
+            "callers": {
+              "skim": [
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:setup"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java:VisitController.loadPetWithVisit",
+            "callers": {
+              "skim": [],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/OwnerRepository.java:OwnerRepository.findById",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java:findOwner",
+                "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java:showOwner",
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:findOwner",
+                "src/main/java/org/springframework/samples/petclinic/owner/PetController.java:findPet",
+                "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java:loadPetWithVisit",
+                "src/test/java/org/springframework/samples/petclinic/PetClinicConcurrencyTests.java:testDuplicatePetNameRaceConditionIsBlocked",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:processUpdateOwnerFormWithIdMismatch",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:setup",
+                "src/test/java/org/springframework/samples/petclinic/owner/PetControllerTests.java:setup",
+                "src/test/java/org/springframework/samples/petclinic/owner/VisitControllerTests.java:init",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAddNewVisitForPet",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldAllowSamePetNameForDifferentOwners",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFailToInsertDuplicatePetNameForSameOwner",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFindSingleOwnerWithPet",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldFindVisitsByPetId",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldInsertPetIntoDatabaseAndGenerateId",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldUpdateOwner",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldUpdatePetName"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/Visit.java:Visit.getDate",
+            "callers": {
+              "skim": [
+                "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java:processNewVisitForm"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetValidator.java:PetValidator.validate",
+            "callers": {
+              "skim": [
+                "src/test/java/org/springframework/samples/petclinic/owner/PetValidatorTests.java:validate"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          },
+          {
+            "symbol": "src/main/java/org/springframework/samples/petclinic/model/Person.java:Person.setFirstName",
+            "callers": {
+              "skim": [
+                "src/test/java/org/springframework/samples/petclinic/model/ValidatorTests.java:shouldNotValidateWhenFirstNameEmpty",
+                "src/test/java/org/springframework/samples/petclinic/model/ValidatorTests.java:shouldNotValidateWhenLastNameEmpty",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:george",
+                "src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java:processUpdateOwnerFormWithIdMismatch",
+                "src/test/java/org/springframework/samples/petclinic/service/ClinicServiceTests.java:shouldInsertOwner",
+                "src/test/java/org/springframework/samples/petclinic/vet/VetControllerTests.java:helen",
+                "src/test/java/org/springframework/samples/petclinic/vet/VetControllerTests.java:james",
+                "src/test/java/org/springframework/samples/petclinic/vet/VetTests.java:serialization"
+              ],
+              "codegraph": null,
+              "srcwalk": null
+            }
+          }
+        ],
+        "pairs": [
+          {
+            "a": "skim",
+            "b": "codegraph",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "skim",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          },
+          {
+            "a": "codegraph",
+            "b": "srcwalk",
+            "meanJaccard": null,
+            "identical": 0,
+            "compared": 0
+          }
+        ]
+      }
+    },
+    "java-owasp-benchmark": {
+      "counts": {
+        "skim": {
+          "taint/xss": 282,
+          "taint/sql-injection": 272,
+          "taint/command-injection": 126,
+          "taint/path-traversal": 133,
+          "other/iac:docker-user-root": 1,
+          "other/iac:docker-latest": 1,
+          "unused/unused-file": 6,
+          "other/openapi-drift": 1
+        }
+      },
+      "agreement": [],
+      "callgraph": null
+    }
+  },
+  "owasp": {
+    "rows": [
+      {
+        "cwe": 89,
+        "category": "sqli",
+        "tp": 272,
+        "fn": 0,
+        "fp": 0,
+        "tn": 232,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 78,
+        "category": "cmdi",
+        "tp": 126,
+        "fn": 0,
+        "fp": 0,
+        "tn": 125,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 79,
+        "category": "xss",
+        "tp": 246,
+        "fn": 0,
+        "fp": 0,
+        "tn": 209,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      },
+      {
+        "cwe": 22,
+        "category": "pathtraver",
+        "tp": 133,
+        "fn": 0,
+        "fp": 0,
+        "tn": 135,
+        "tpr": 1,
+        "fpr": 0,
+        "score": 1,
+        "tool": "skim",
+        "supported": true
+      }
+    ],
+    "cases": 2740
+  },
+  "skimParity": [
+    {
+      "target": "corpus-taint-ts",
+      "equal": true,
+      "binary": 6,
+      "source": 6
+    },
+    {
+      "target": "corpus-taint-py",
+      "equal": true,
+      "binary": 7,
+      "source": 7
+    },
+    {
+      "target": "corpus-taint-go",
+      "equal": true,
+      "binary": 4,
+      "source": 4
+    },
+    {
+      "target": "corpus-taint-java",
+      "equal": true,
+      "binary": 5,
+      "source": 5
+    },
+    {
+      "target": "corpus-architecture-ts",
+      "equal": true,
+      "binary": 9,
+      "source": 9
+    },
+    {
+      "target": "corpus-unused-ts",
+      "equal": true,
+      "binary": 6,
+      "source": 6
+    },
+    {
+      "target": "corpus-idempotency-ts",
+      "equal": true,
+      "binary": 11,
+      "source": 11
+    }
+  ],
+  "errors": [
+    {
+      "tool": "semgrep",
+      "target": "-",
+      "phase": "install",
+      "message": "not installed at /tmp/skim-bench-s2/tools/semgrep/bin/semgrep"
+    },
+    {
+      "tool": "dependency-cruiser",
+      "target": "-",
+      "phase": "install",
+      "message": "not installed at /tmp/skim-bench-s2/tools/dependency-cruiser/node_modules/.bin/depcruise"
+    },
+    {
+      "tool": "knip",
+      "target": "-",
+      "phase": "install",
+      "message": "not installed at /tmp/skim-bench-s2/tools/knip/node_modules/.bin/knip"
+    },
+    {
+      "tool": "codegraph",
+      "target": "-",
+      "phase": "install",
+      "message": "not installed at /tmp/skim-bench-s2/tools/codegraph/node_modules/.bin/codegraph"
+    },
+    {
+      "tool": "srcwalk",
+      "target": "-",
+      "phase": "install",
+      "message": "not installed at /tmp/skim-bench-s2/tools/srcwalk/bin/srcwalk"
+    }
+  ]
+}

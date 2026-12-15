@@ -1,0 +1,77 @@
+[
+ {
+  "config": {
+   "enabled": false,
+   "servers": {}
+  },
+  "salt": ""
+ },
+ {
+  "config": {
+   "enabled": true,
+   "servers": {
+    "python": {
+     "command": [
+      "<D>/srv",
+      "--stdio"
+     ]
+    },
+    "go": {
+     "command": [
+      "<D>/noexec"
+     ]
+    },
+    "java": {
+     "command": [
+      "<D>/dir"
+     ]
+    },
+    "rust": {
+     "command": [
+      "<D>//srv"
+     ]
+    },
+    "csharp": {
+     "command": [
+      "<D>/missing"
+     ]
+    }
+   }
+  },
+  "salt": "[{\"python\":{\"command\":[\"<D>/srv\",\"--stdio\"]},\"go\":{\"command\":[\"<D>/noexec\"]},\"java\":{\"command\":[\"<D>/dir\"]},\"rust\":{\"command\":[\"<D>//srv\"]},\"csharp\":{\"command\":[\"<D>/missing\"]}},[\"[[\\\"<D>/srv\\\",\\\"--stdio\\\"],\\\"<D>/srv\\\",3,1000000000500]\",null,null,\"[[\\\"<D>//srv\\\"],\\\"<D>//srv\\\",3,1000000000500]\",null]]"
+ },
+ {
+  "config": {
+   "enabled": true,
+   "servers": {
+    "csharp": {
+     "command": [
+      "<D>/./srv"
+     ]
+    },
+    "python": {
+     "command": [
+      "no-such-binary-skim-xyz",
+      "a b"
+     ]
+    },
+    "go": {
+     "command": [
+      "<D>/srv"
+     ]
+    },
+    "java": {
+     "command": [
+      "<D>/srv"
+     ]
+    },
+    "rust": {
+     "command": [
+      "<D>/srv"
+     ]
+    }
+   }
+  },
+  "salt": "[{\"csharp\":{\"command\":[\"<D>/./srv\"]},\"python\":{\"command\":[\"no-such-binary-skim-xyz\",\"a b\"]},\"go\":{\"command\":[\"<D>/srv\"]},\"java\":{\"command\":[\"<D>/srv\"]},\"rust\":{\"command\":[\"<D>/srv\"]}},[null,\"[[\\\"<D>/srv\\\"],\\\"<D>/srv\\\",3,1000000000500]\",\"[[\\\"<D>/srv\\\"],\\\"<D>/srv\\\",3,1000000000500]\",\"[[\\\"<D>/srv\\\"],\\\"<D>/srv\\\",3,1000000000500]\",\"[[\\\"<D>/./srv\\\"],\\\"<D>/./srv\\\",3,1000000000500]\"]]"
+ }
+]

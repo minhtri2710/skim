@@ -1,0 +1,3 @@
+# Vendored third-party sources keep their upstream whitespace.
+crates/skim-grammars/vendor/** -whitespace
+crates/skim/tslibs/** -whitespace

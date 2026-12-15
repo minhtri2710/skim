@@ -1,0 +1,23 @@
+[package]
+name = "skim-grammars"
+description = "Tree-sitter grammars of skim: registry crates and vendored C sources (see vendor/*/LICENSE)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+tree-sitter = "=0.25.10"
+tree-sitter-python = "=0.25.0"
+tree-sitter-go = "=0.25.0"
+tree-sitter-java = "=0.23.5"
+tree-sitter-rust = "=0.24.0"
+tree-sitter-ruby = "=0.23.1"
+tree-sitter-php = "=0.24.2"
+tree-sitter-bash = "=0.25.0"
+tree-sitter-lua = "=0.4.1"
+tree-sitter-scala = "=0.24.0"
+
+[build-dependencies]
+cc = "1"

@@ -1,0 +1,203 @@
+//! A minimal TOML editor for one table: adds, replaces or removes [<name>] (with its subtables [<name>.*]) and
+//! leaves every other byte untouched. It refuses files that define the table in a form it cannot edit safely:
+//! arrays of tables, inline tables, or dotted keys reaching into it (src/install/toml.ts).
+
+use super::EditError;
+
+struct Line {
+    start: usize,
+    end: usize,
+    text: String,
+    /// Normalized header name of a [table] line, "[[...]]" headers prefixed with "[[".
+    header: Option<String>,
+    /// The line starts inside a multi-line string.
+    quoted: bool,
+}
+
+fn normalize_key(raw: &str) -> String {
+    raw.split('.')
+        .map(|s| {
+            let s = crate::js::trim(s);
+            for q in ['"', '\''] {
+                if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+                    return s[1..s.len() - 1].to_string();
+                }
+            }
+            s.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Lines outside multi-line strings, with table headers recognized.
+fn scan(text: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut pos = 0;
+    let mut in_string: Option<&'static str> = None;
+    while pos < text.len() {
+        let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i + 1);
+        let line = &text[pos..end];
+        let mut entry = Line {
+            start: pos,
+            end,
+            text: line.to_string(),
+            header: None,
+            quoted: in_string.is_some(),
+        };
+        if in_string.is_none() {
+            let body = crate::re!(r"\r?\n$").replace_first(line, "");
+            if let Some(h) = crate::re!(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(#.*)?$").exec(&body) {
+                entry.header = Some(format!(
+                    "{}{}",
+                    if h.get(1).as_deref() == Some("[[") {
+                        "[["
+                    } else {
+                        ""
+                    },
+                    normalize_key(&h.get(2).unwrap_or_default())
+                ));
+            }
+        }
+        for delim in ["\"\"\"", "'''"] {
+            if in_string.is_some_and(|d| d != delim) {
+                continue;
+            }
+            if line.matches(delim).count() % 2 == 1 {
+                in_string = if in_string.is_none() {
+                    Some(delim)
+                } else {
+                    None
+                };
+            }
+        }
+        lines.push(entry);
+        pos = end;
+    }
+    lines
+}
+
+fn belongs(header: &str, name: &str) -> bool {
+    header == name || header.starts_with(&format!("{name}."))
+}
+
+/// Fails when [name] is defined in a form other than plain [name] / [name.*] tables.
+fn assert_editable(lines: &[Line], name: &str) -> Result<(), EditError> {
+    // true when a table or key named n is name itself, inside it, or one of its ancestors
+    let overlaps = |n: &str| belongs(n, name) || belongs(name, n);
+    let mut table = String::new();
+    for l in lines {
+        if l.quoted {
+            continue;
+        }
+        if let Some(h) = &l.header {
+            if let Some(inner) = h.strip_prefix("[[")
+                && overlaps(inner)
+            {
+                return Err(EditError(format!(
+                    "array of tables [[{inner}]] cannot be edited safely"
+                )));
+            }
+            table = h.clone();
+            continue;
+        }
+        // keys inside [name] itself are replaced with the table; elsewhere a key reaching name is an inline table or dotted key
+        if belongs(&table, name) {
+            continue;
+        }
+        let Some(key) = crate::re!(r#"^\s*([A-Za-z0-9_\-."' ]+?)\s*="#).exec(&l.text) else {
+            continue;
+        };
+        let k = key.get(1).unwrap_or_default();
+        let full = normalize_key(&if table.is_empty() {
+            k
+        } else {
+            format!("{table}.{k}")
+        });
+        if overlaps(&full) {
+            return Err(EditError(format!(
+                "{full} is defined as an inline table or dotted key, which cannot be edited safely"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn blocks(lines: &[Line], name: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open: Option<usize> = None;
+    for i in 0..=lines.len() {
+        let l = lines.get(i);
+        if l.is_none() || l.is_some_and(|l| l.header.is_some()) {
+            if let Some(o) = open {
+                out.push((o, i));
+            }
+            open = l
+                .filter(|l| belongs(l.header.as_deref().unwrap_or(""), name))
+                .map(|_| i);
+        }
+    }
+    out
+}
+
+/// The text with [name] set to body (the table body after its header line); other bytes kept.
+pub fn set_table(text: &str, name: &str, body: &str) -> Result<String, EditError> {
+    let lines = scan(text);
+    assert_editable(&lines, name)?;
+    let table = format!("[{name}]\n{body}");
+    let found = blocks(&lines, name);
+    if found.is_empty() {
+        if text.is_empty() {
+            return Ok(table);
+        }
+        return Ok(format!(
+            "{text}{}\n{table}",
+            if text.ends_with('\n') { "" } else { "\n" }
+        ));
+    }
+    let mut out = String::new();
+    let mut pos = 0;
+    for (i, (b0, b1)) in found.iter().enumerate() {
+        let start = lines[*b0].start;
+        let end = lines[b1 - 1].end;
+        // keep the blank lines that separate the block from the next table
+        let trailing = crate::re!(r"\n((?:[ \t]*\r?\n)*)$")
+            .exec(&text[start..end])
+            .and_then(|m| m.get(1))
+            .unwrap_or_default();
+        out.push_str(&text[pos..start]);
+        if i == 0 {
+            out.push_str(&table);
+            out.push_str(&trailing);
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    Ok(out)
+}
+
+/// The text without [name] and its subtables; unchanged when absent.
+pub fn remove_table(text: &str, name: &str) -> Result<String, EditError> {
+    let lines = scan(text);
+    assert_editable(&lines, name)?;
+    let mut out = String::new();
+    let mut pos = 0;
+    for (b0, b1) in blocks(&lines, name) {
+        let mut start = lines[b0].start;
+        let end = lines[b1 - 1].end;
+        // a table at the end of the file also takes the blank line that set_table put before it
+        if end == text.len() && text[..start].ends_with("\n\n") {
+            start -= 1;
+        }
+        out.push_str(&text[pos..start]);
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    Ok(out)
+}
+
+/// True when the text has a [name] table.
+pub fn has_table(text: &str, name: &str) -> bool {
+    scan(text)
+        .iter()
+        .any(|l| l.header.as_deref().is_some_and(|h| belongs(h, name)))
+}

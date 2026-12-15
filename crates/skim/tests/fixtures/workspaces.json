@@ -1,0 +1,386 @@
+[
+ {
+  "name": "implicit-walk",
+  "files": {
+   "a.ts": "",
+   "dist/x.js": "",
+   "build/y": "",
+   "vendor/v": "",
+   "target/t": "",
+   "node_modules/m/i.js": "",
+   ".skim/s": "",
+   "src/node_modules/q.js": "",
+   "src/.skim/r": "",
+   ".git/HEAD": "",
+   "sub/.git/x": "",
+   "Z.md": "",
+   "é.txt": "",
+   "b/ä.ts": "",
+   "ﬀ": "",
+   "😀.ts": ""
+  },
+  "links": [
+   [
+    "a.ts",
+    "link.ts"
+   ],
+   [
+    "missing",
+    "dangling.ts"
+   ],
+   [
+    "src",
+    "srclink"
+   ]
+  ],
+  "probes": [
+   "a.ts",
+   "src",
+   "/nope/x",
+   "srclink/node_modules/q.js",
+   "../outside"
+  ],
+  "expected": {
+   "root": "",
+   "projects": [
+    {
+     "name": "",
+     "path": ".",
+     "root": "",
+     "prefix": ""
+    }
+   ],
+   "serviceHosts": {},
+   "files": [
+    [
+     "Z.md",
+     "a.ts",
+     "b/ä.ts",
+     "link.ts",
+     "é.txt",
+     "😀.ts",
+     "ﬀ"
+    ]
+   ],
+   "fromAbsolute": [
+    "a.ts",
+    "src",
+    "nope/x",
+    "srclink/node_modules/q.js",
+    null
+   ],
+   "absPath": [
+    "/a.ts",
+    "/src",
+    "/nope/x",
+    "/srclink/node_modules/q.js",
+    ""
+   ]
+  }
+ },
+ {
+  "name": "git",
+  "files": {
+   ".gitignore": "ignored/\n*.log\n",
+   "a.ts": "",
+   "ignored/x.ts": "",
+   "x.log": "",
+   "dist/kept.js": "",
+   "node_modules/m/i.js": ""
+  },
+  "git": {
+   "add": true,
+   "after": {
+    "untracked.ts": "",
+    "z.log": ""
+   }
+  },
+  "expected": {
+   "root": "",
+   "projects": [
+    {
+     "name": "",
+     "path": ".",
+     "root": "",
+     "prefix": ""
+    }
+   ],
+   "serviceHosts": {},
+   "files": [
+    [
+     ".gitignore",
+     "a.ts",
+     "dist/kept.js",
+     "untracked.ts"
+    ]
+   ],
+   "fromAbsolute": [],
+   "absPath": []
+  }
+ },
+ {
+  "name": "git-sub",
+  "files": {
+   ".gitignore": "",
+   "p/a.ts": "",
+   "p/b/c.ts": "",
+   "q/d.ts": "",
+   "skim.workspace.yaml": "projects:\n  - { name: pp, path: p }\n  - { name: q, path: ./q/ }\n"
+  },
+  "git": {
+   "add": false
+  },
+  "probes": [
+   "p/a.ts",
+   "q",
+   "q/d.ts",
+   "skim.workspace.yaml"
+  ],
+  "expected": {
+   "root": "",
+   "projects": [
+    {
+     "name": "pp",
+     "path": "p",
+     "root": "/p",
+     "prefix": "pp/"
+    },
+    {
+     "name": "q",
+     "path": "./q/",
+     "root": "/q",
+     "prefix": "q/"
+    }
+   ],
+   "serviceHosts": {},
+   "files": [
+    [
+     "a.ts",
+     "b/c.ts"
+    ],
+    [
+     "d.ts"
+    ]
+   ],
+   "fromAbsolute": [
+    "pp/a.ts",
+    "q/",
+    "q/d.ts",
+    null
+   ],
+   "absPath": [
+    "ERR no workspace project owns p/a.ts",
+    "ERR no workspace project owns q",
+    "/q/d.ts",
+    "ERR no workspace project owns skim.workspace.yaml"
+   ]
+  }
+ },
+ {
+  "name": "exclude",
+  "files": {
+   ".skim-rules.yaml": "exclude: ['^b/', 'x\\.ts$']\n",
+   "skim.workspace.yaml": "projects:\n  - { name: b, path: bb }\n  - { name: a, path: aa }\n",
+   "aa/x.ts": "",
+   "aa/y.ts": "",
+   "bb/z.ts": ""
+  },
+  "expected": {
+   "root": "",
+   "projects": [
+    {
+     "name": "a",
+     "path": "aa",
+     "root": "/aa",
+     "prefix": "a/"
+    },
+    {
+     "name": "b",
+     "path": "bb",
+     "root": "/bb",
+     "prefix": "b/"
+    }
+   ],
+   "serviceHosts": {},
+   "files": [
+    [
+     "y.ts"
+    ],
+    []
+   ],
+   "fromAbsolute": [],
+   "absPath": []
+  }
+ },
+ {
+  "name": "nest",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: outer, path: . }\n  - { name: inner, path: sub }\n",
+   "sub/a": ""
+  },
+  "expected": "ERR skim.workspace.yaml: project \"inner\" (sub) lies inside project \"outer\" (.); project directories must not nest"
+ },
+ {
+  "name": "dup",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: a, path: . }\n  - { name: a, path: . }\n"
+  },
+  "expected": "ERR invalid skim.workspace.yaml:\n  projects.1.name: duplicate project name \"a\""
+ },
+ {
+  "name": "missing",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: a, path: missing }\n"
+  },
+  "expected": "ERR skim.workspace.yaml: project \"a\" path missing is not a directory"
+ },
+ {
+  "name": "notdir",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: a, path: f }\n",
+   "f": ""
+  },
+  "expected": "ERR skim.workspace.yaml: project \"a\" path f is not a directory"
+ },
+ {
+  "name": "empty",
+  "files": {
+   "skim.workspace.yaml": ""
+  },
+  "expected": "ERR invalid skim.workspace.yaml:\n  projects: Invalid input: expected array, received undefined"
+ },
+ {
+  "name": "nulls",
+  "files": {
+   "skim.workspace.yaml": "projects: ~\nservices: ~\n"
+  },
+  "expected": "ERR invalid skim.workspace.yaml:\n  projects: Invalid input: expected array, received null\n  services: Invalid input: expected record, received null"
+ },
+ {
+  "name": "services",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: b, path: . }\nservices:\n  b: [x.internal]\n  a: [y]\n  1: [z]\n"
+  },
+  "expected": {
+   "root": "",
+   "projects": [
+    {
+     "name": "b",
+     "path": ".",
+     "root": "",
+     "prefix": "b/"
+    }
+   ],
+   "serviceHosts": {
+    "1": [
+     "z"
+    ],
+    "b": [
+     "x.internal"
+    ],
+    "a": [
+     "y"
+    ]
+   },
+   "files": [
+    [
+     "skim.workspace.yaml"
+    ]
+   ],
+   "fromAbsolute": [],
+   "absPath": []
+  }
+ },
+ {
+  "name": "emptyproj",
+  "files": {
+   "skim.workspace.yaml": "projects: []\n"
+  },
+  "expected": "ERR invalid skim.workspace.yaml:\n  projects: Too small: expected array to have >=1 items"
+ },
+ {
+  "name": "rootname",
+  "files": {
+   "skim.workspace.yaml": "projects:\n  - { name: '', path: . }\n",
+   "a/b": ""
+  },
+  "probes": [
+   "a/b"
+  ],
+  "expected": "ERR invalid skim.workspace.yaml:\n  projects.0.name: use letters, digits, '.', '_' or '-', starting with a letter or digit"
+ },
+ {
+  "name": "outside",
+  "files": {
+   "root/skim.workspace.yaml": "projects:\n  - { name: beta, path: beta }\n  - { name: alpha, path: ../alpha }\n",
+   "root/beta/a.ts": "",
+   "alpha/b.ts": ""
+  },
+  "root": "root",
+  "probes": [
+   "../alpha/b.ts",
+   "beta/a.ts",
+   "../alpha",
+   "x"
+  ],
+  "expected": {
+   "root": "/root",
+   "projects": [
+    {
+     "name": "alpha",
+     "path": "../alpha",
+     "root": "/alpha",
+     "prefix": "alpha/"
+    },
+    {
+     "name": "beta",
+     "path": "beta",
+     "root": "/root/beta",
+     "prefix": "beta/"
+    }
+   ],
+   "serviceHosts": {},
+   "files": [
+    [
+     "b.ts"
+    ],
+    [
+     "a.ts"
+    ]
+   ],
+   "fromAbsolute": [
+    "alpha/b.ts",
+    "beta/a.ts",
+    "alpha/",
+    null
+   ],
+   "absPath": [
+    "ERR no workspace project owns ../alpha/b.ts",
+    "/root/beta/a.ts",
+    "ERR no workspace project owns ../alpha",
+    "ERR no workspace project owns x"
+   ]
+  }
+ },
+ {
+  "name": "badyaml",
+  "files": {
+   "skim.workspace.yaml": "projects: [\n"
+  },
+  "expected": "ERR Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\nprojects: [\n\n^\n"
+ },
+ {
+  "name": "badrules",
+  "files": {
+   ".skim-rules.yaml": "exclude: 5\n"
+  },
+  "expected": "ERR invalid .skim-rules.yaml:\n  exclude: Invalid input: expected array, received number"
+ },
+ {
+  "name": "badregex",
+  "files": {
+   ".skim-rules.yaml": "exclude: ['(']\n"
+  },
+  "expected": "ERR invalid .skim-rules.yaml:\n  exclude.0: invalid regular expression"
+ }
+]
