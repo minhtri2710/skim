@@ -56,7 +56,7 @@ cargo install --path crates/skim --locked   # or put `skim` on PATH
 skim install        # register the MCP server with your coding agents (see below)
 ```
 
-Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The benchmark harness in `bench/` is separate Bun tooling and is not needed to build or use skim.
+Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The benchmark harness in `bench/` is separate TypeScript tooling run with Bun and is not needed to build or use skim.
 
 ## Languages
 
@@ -66,7 +66,7 @@ Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings
 | Python, Go, Java | scope + declared types (tree-sitter), optional LSP | calls resolved through scopes and declared or inferred types (provenance scope: 0.85 typed, 0.75 inherited, 0.7 interface dispatch, 0.6 single bare-name candidate; ambiguous calls stay unresolved), references, side effects, entry points, statement slices, flow maps, taint across calls along scope or lsp edges of confidence 0.75 or more and per object field; Python also unused files, Go and Python unused exports |
 | C#, Rust | scope + declared types (tree-sitter), optional LSP | symbols, imports, calls resolved as above, references, statement slices, flow maps, taint across calls and per object field |
 | Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++ | syntax (tree-sitter) with scopes | symbols, imports, calls resolved as above (C/C++: a local `#include` brings in what its header and the source file beside it define), references, statement slices, flow maps, taint across calls and per object field |
-| Bash, Elixir, Lua | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares (Lua: a module-level table is a class, `require("a.b")` resolves to `a/b.lua` or `a/b/init.lua`, calls through a required module resolve to the table its file returns) |
+| Bash, Elixir, Lua | syntax (tree-sitter) with scopes | symbols, imports, calls resolved through scopes and the types the code declares, references, statement slices, flow maps, taint across calls (Lua: a module-level table is a class, `require("a.b")` resolves to `a/b.lua` or `a/b/init.lua`, calls through a required module resolve to the table its file returns) |
 | SQL (`.sql` files) | statements (sqlparser-rs, generic to Oracle dialects) | tables and views as symbols with their primary and unique keys (CREATE TABLE, CREATE UNIQUE INDEX, ALTER TABLE), the tables each statement reads and writes through joins, aliases, subqueries and CTEs; a statement no dialect parses is an `unparsed` effect |
 | Other recognized languages (Perl, CSS) | file only | language and hash |
 
@@ -90,18 +90,17 @@ file declares is a `uses-table` edge, so `callers` of a table list the code that
 declared in several schemas links each, at a share of the confidence). The idempotency rule counts an
 INSERT that binds a declared primary or unique key from the delivery as guarded.
 
-Grammars embedded in the binary: the tree-sitter runtime and most grammars from
-`@vscode/tree-sitter-wasm` (MIT); Kotlin, Swift, Dart and Elixir from `tree-sitter-wasms`
-(Unlicense, prebuilt from the upstream grammar repositories); Lua from
-`@tree-sitter-grammars/tree-sitter-lua` 0.4.1 (MIT, Munif Tanjim: its prebuilt `tree-sitter-lua.wasm`,
-ABI 15, installed with scripts blocked); Scala from `tree-sitter-scala` 0.24.0 (MIT: its prebuilt
-`tree-sitter-scala.wasm`, ABI 14, installed with scripts blocked).
+Grammars compiled into the binary: the tree-sitter runtime 0.25.10 and the crates tree-sitter-python,
+-go, -java, -rust, -ruby, -php, -bash, -lua 0.4.1 and -scala 0.24.0 (all MIT). C and C++ (tree-sitter-cpp at
+12bd6f7), C# (tree-sitter-c-sharp at 485f0ba), Dart (UserNobody14/tree-sitter-dart at d4d8f3e), Kotlin
+(tree-sitter-kotlin 0.3.8, MIT, fwcd), Swift (tree-sitter-swift 0.4.3, MIT, alex-pinkus) and Elixir
+(tree-sitter-elixir 0.1.1, Apache-2.0) are vendored in `crates/skim-grammars/vendor/<name>/` with their
+licenses and built by `crates/skim-grammars/build.rs`.
 
-SQL parser embedded in the binary: `@guanmingchiu/sqlparser-ts` 0.64.0 (Apache-2.0, Guan-Ming Chiu: its
-prebuilt wasm of Apache DataFusion sqlparser-rs 0.64.0, loaded on the first SQL text). Its notice: "Apache
-DataFusion sqlparser-rs. Copyright 2024-2026 The Apache Software Foundation. This product includes software
-developed at The Apache Software Foundation (http://www.apache.org/)." The Apache License 2.0 is at
-https://www.apache.org/licenses/LICENSE-2.0.
+SQL parser compiled into the binary: the `sqlparser` crate 0.64.0 (Apache-2.0), Apache DataFusion
+sqlparser-rs. Its notice: "Apache DataFusion sqlparser-rs. Copyright 2024-2026 The Apache Software
+Foundation. This product includes software developed at The Apache Software Foundation
+(http://www.apache.org/)." The Apache License 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.
 
 ## Commands
 
@@ -462,8 +461,7 @@ jobs:
   symbol has that name, else it stays unresolved. Taint follows only edges of confidence 0.75 or more,
   and a call it cannot follow passes its arguments' taint through. Taint tracks object fields up to 4
   levels deep (`a.b.c.d`); a deeper path folds into its 4-level prefix, and a write through a
-  computed key taints every property of the object. Bash, Elixir and Lua get no references, statement
-  slices, flow maps or taint. C has no preprocessor: macros are not expanded, and a call reaches a
+  computed key taints every property of the object. C has no preprocessor: macros are not expanded, and a call reaches a
   function of another file only through a local `#include` of its header.
 - The unused rules see static imports and references only. Tool configs are parsed, never run: setup files,
   bundler entries and plugin names they hold as literals, `path.resolve(__dirname, ...)`, `require.resolve`,
@@ -496,5 +494,5 @@ jobs:
   unlinked, and topic publishers outside the built-in catalog are not recognized.
 - The index schema is version 1 and changes in place before the first release. After an upgrade, delete
   `.skim` and run `skim index`.
-- Large TypeScript monorepos need memory: on nest (2,258 files, 99 tsconfigs), a cold index took about
-  19 s and 2 GB, and check about 19 s and 2.1 GB.
+- Large TypeScript monorepos need memory: a cold check of ts-outline peaks above 2 GB, and the OWASP
+  Benchmark cold check takes tens of seconds. docs/benchmark.md has the measured numbers per repository.
