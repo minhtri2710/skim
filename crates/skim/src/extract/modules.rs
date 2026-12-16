@@ -912,6 +912,7 @@ mod tests {
 
     use super::*;
     use crate::js::{Object, Value};
+    use crate::tmpdir::TmpDir;
     use crate::workspace::{discover_files, load_workspace};
 
     /// Import edges and pre-parsed imports of synthetic workspaces against the reference's ModuleResolver
@@ -923,9 +924,7 @@ mod tests {
         for sc in cases.as_array().unwrap() {
             let sc = sc.as_object().unwrap();
             let name = sc.get("name").unwrap().as_str().unwrap();
-            let tmp = std::env::temp_dir().join(format!("skim-mod-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
-            std::fs::create_dir_all(&tmp).unwrap();
+            let tmp = TmpDir::new(&format!("mod-{name}"));
             let dir = std::fs::canonicalize(&tmp)
                 .unwrap()
                 .to_string_lossy()
@@ -999,7 +998,6 @@ mod tests {
                     ));
                 }
             }
-            let _ = std::fs::remove_dir_all(&tmp);
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

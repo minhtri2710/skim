@@ -2,19 +2,18 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use skim::tmpdir::TmpDir;
 use support::skim;
 
-fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("skim-res-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn project(name: &str, files: &[(&str, &str)]) -> TmpDir {
+    let root = TmpDir::canonical(&format!("res-{name}"));
     for (path, text) in files {
         let p = root.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    let root = std::fs::canonicalize(&root).unwrap();
     let run = skim(&root, &["index"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     root

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmpdir::TmpDir;
 
 fn prov(file: &str) -> Provenance {
     Provenance {
@@ -267,19 +268,6 @@ fn a_failing_transaction_leaves_previous_facts_intact() {
     assert_eq!(dump(&store), before);
 }
 
-fn tmpdir() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "skim-store-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 fn mismatch(path: &str) -> String {
     match open_database(path) {
         Err(StoreError::SchemaMismatch(m)) => m,
@@ -290,7 +278,7 @@ fn mismatch(path: &str) -> String {
 
 #[test]
 fn mismatched_user_version_fails_fast() {
-    let dir = tmpdir();
+    let dir = TmpDir::new("store-mismatch");
     let path = dir.join("skim.db").to_string_lossy().into_owned();
     drop(open_database(&path).unwrap());
     Connection::open(&path)
@@ -320,19 +308,17 @@ fn mismatched_user_version_fails_fast() {
         .execute_batch("DROP INDEX refs_from")
         .unwrap();
     assert!(mismatch(&unindexed).contains("other SQLite indexes or triggers"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn reopening_a_v1_database_keeps_its_facts() {
-    let dir = tmpdir();
+    let dir = TmpDir::new("store-reopen");
     let path = dir.join("skim.db").to_string_lossy().into_owned();
     let store = open_database(&path).unwrap();
     write_facts(&store);
     let before = dump(&store);
     drop(store);
     assert_eq!(dump(&open_database(&path).unwrap()), before);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The reference's dump and reads of one fact set (tests/fixtures/store-dump.json from bun:sqlite).

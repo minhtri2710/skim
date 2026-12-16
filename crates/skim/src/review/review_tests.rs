@@ -1,12 +1,13 @@
 //! Finding diff and architecture drift (test/review.test.ts, library level).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::change::{ChangeContext, analyze_change, diff_findings};
 use super::drift::architecture_drift;
 use crate::blast::git::{Revision, rev_parse};
 use crate::js::Value;
 use crate::model::{FindingFact, Location};
+use crate::tmpdir::TmpDir;
 
 fn finding(id: &str, line: i64, message: &str) -> FindingFact {
     FindingFact {
@@ -57,11 +58,8 @@ fn put(root: &Path, file: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("skim-drift-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+fn tmp(name: &str) -> TmpDir {
+    TmpDir::canonical(&format!("drift-{name}"))
 }
 
 /// The drift of the working tree against HEAD.
@@ -188,7 +186,6 @@ fn drift_is_advice_cross_service_import_importers_and_co_change() {
         d.limits,
         ["co-change: the clone is shallow, so the history is cut short"]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -244,5 +241,4 @@ fn a_file_crossing_a_threshold_is_a_concentration_point_and_metrics_are_determin
             .to_js(),
         d.to_js()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

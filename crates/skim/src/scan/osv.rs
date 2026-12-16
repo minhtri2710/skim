@@ -595,6 +595,7 @@ pub fn fixed_versions(v: &Value, q: &PackageQuery) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::http::testserver::serve;
+    use crate::tmpdir::TmpDir;
 
     fn q(name: &str, version: &str) -> PackageQuery {
         PackageQuery {
@@ -602,13 +603,6 @@ mod tests {
             name: name.into(),
             version: version.into(),
         }
-    }
-
-    fn tmp(name: &str) -> String {
-        let d = std::env::temp_dir().join(format!("skim-osv-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.to_string_lossy().into_owned()
     }
 
     #[test]
@@ -689,7 +683,8 @@ mod tests {
             _ => (404, "no".into()),
         });
         let base = mock.url.clone();
-        let root = tmp("batch");
+        let dir = TmpDir::new("osv-batch");
+        let root = dir.str().to_string();
         let cache = OsvCache::new(&root);
         let pkgs = [
             q("vulnerable", "1.0.0"),
@@ -723,6 +718,5 @@ mod tests {
         let err =
             fetch_vulns(&base, &cache, &["CVE-0".to_string()], false, &mut again).unwrap_err();
         assert!(err.contains("failed with HTTP 404: no"), "{err}");
-        let _ = std::fs::remove_dir_all(root);
     }
 }

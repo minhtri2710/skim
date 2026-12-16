@@ -7,12 +7,11 @@ use crate::js::Value;
 use crate::nav::context::NavContext;
 use crate::nav::nav_tests::{at, fixture, indexed};
 use crate::slice::graph::CallGraph;
+use crate::tmpdir::TmpDir;
 
 /// A temporary workspace of the given files plus the app fixture's tsconfig.
-fn workspace(name: &str, files: &[(&str, &str)]) -> String {
-    let root: PathBuf =
-        std::env::temp_dir().join(format!("skim-refs-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn workspace(name: &str, files: &[(&str, &str)]) -> TmpDir {
+    let root = TmpDir::canonical(&format!("refs-{name}"));
     for (path, text) in files {
         let p = root.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -23,10 +22,7 @@ fn workspace(name: &str, files: &[(&str, &str)]) -> String {
         root.join("tsconfig.json"),
     )
     .unwrap();
-    std::fs::canonicalize(&root)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+    root
 }
 
 fn hits(ctx: &NavContext, target: &str, kind: &str) -> Vec<Value> {
@@ -92,7 +88,7 @@ fn ts_interface_type_usages_import_and_barrel_reexport() {
             ),
         ],
     );
-    ctx_of!(root, ctx);
+    ctx_of!(root.str(), ctx);
     let p = refs(&ctx, "src/shape.ts:Shape", "all").unwrap();
     let got: Vec<String> = at(&p.data, &["refs"])
         .as_array()
@@ -128,7 +124,6 @@ fn ts_interface_type_usages_import_and_barrel_reexport() {
         .map(|h| s(h, "file"))
         .collect();
     assert_eq!(imports, ["src/draw.ts", "src/index.ts"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -223,7 +218,7 @@ fn rust_csharp_kotlin_ruby_php_fields() {
             ),
         ],
     );
-    ctx_of!(root, ctx);
+    ctx_of!(root.str(), ctx);
     expect(
         kll(&ctx, "kt/A.kt:A.count"),
         &[
@@ -279,7 +274,6 @@ fn rust_csharp_kotlin_ruby_php_fields() {
             ("read", 8, "rs/src/a.rs:A.find"),
         ],
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -346,7 +340,7 @@ fn swift_scala_dart_c_cpp_fields() {
             ),
         ],
     );
-    ctx_of!(root, ctx);
+    ctx_of!(root.str(), ctx);
     expect(
         kll(&ctx, "swift/A.swift:A.count"),
         &[
@@ -398,5 +392,4 @@ fn swift_scala_dart_c_cpp_fields() {
         kll(&ctx, "c/a.c:A.count"),
         &[("write", 3, "c/a.c:find"), ("read", 4, "c/a.c:find")],
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

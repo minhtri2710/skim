@@ -319,10 +319,10 @@ pub fn run_audit(ws: &Workspace, refresh: bool) -> Result<AuditRun, String> {
 mod tests {
     use super::*;
     use crate::http::testserver::serve;
+    use crate::tmpdir::TmpDir;
 
-    fn project(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("skim-audit-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+    fn project(name: &str) -> TmpDir {
+        let d = TmpDir::canonical(&format!("audit-{name}"));
         std::fs::create_dir_all(d.join("src")).unwrap();
         std::fs::write(d.join("package-lock.json"), "{\n  \"packages\": {\n    \"node_modules/left-pad\": {\"version\": \"1.0.0\"},\n    \"node_modules/clean\": {\"version\": \"2.0.0\"}\n  }\n}\n").unwrap();
         std::fs::write(d.join("package.json"), "{\"name\":\"p\"}\n").unwrap();
@@ -332,7 +332,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(d.join("src/main.ts"), "import leftPad from \"left-pad\";\nexport function main(): string { return leftPad(\"x\"); }\n").unwrap();
-        std::fs::canonicalize(&d).unwrap()
+        d
     }
 
     #[test]
@@ -412,6 +412,5 @@ mod tests {
             get(&f.evidence, "reachability").and_then(Value::as_str),
             Some("imported")
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 }

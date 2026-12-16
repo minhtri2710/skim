@@ -1852,6 +1852,7 @@ fn to_compiler_options(o: &Opts) -> CompilerOptions {
 mod tests {
     use super::*;
     use crate::js::Object;
+    use crate::tmpdir::TmpDir;
 
     fn tri(t: Tristate) -> Value {
         match t {
@@ -2086,9 +2087,7 @@ mod tests {
     fn configs_match_reference() {
         let fixture =
             js::parse_json(include_str!("../../tests/fixtures/tsconfig-options.json")).unwrap();
-        let tmp = std::env::temp_dir().join(format!("skim-tsconfig-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = TmpDir::new("tsconfig");
         let dir =
             tspath::normalize_slashes(&std::fs::canonicalize(&tmp).unwrap().to_string_lossy());
         for (p, c) in fixture
@@ -2175,7 +2174,6 @@ mod tests {
                 ));
             }
         }
-        let _ = std::fs::remove_dir_all(&tmp);
         assert!(
             failures.is_empty(),
             "{} of {} configs differ:\n{}",

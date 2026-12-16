@@ -1,5 +1,6 @@
 use super::*;
 use crate::js::Value;
+use crate::tmpdir::TmpDir;
 use crate::workspace::load_workspace;
 
 /// Frontend for workspaces without TS/JS or tree-sitter files: nothing to import or extract.
@@ -102,10 +103,7 @@ fn index_runs_match_reference() {
     let mut failures = Vec::new();
     for sc in cases.as_array().unwrap() {
         let name = obj(sc, "name").as_str().unwrap().to_string();
-        let root = std::env::temp_dir().join(format!("skim-idx-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let root = std::fs::canonicalize(&root).unwrap();
+        let root = TmpDir::canonical(&format!("idx-{name}"));
         let write = |files: &Value, t: f64| {
             for (p, c) in files.as_object().unwrap().iter() {
                 let path = root.join(&p);
@@ -163,7 +161,6 @@ fn index_runs_match_reference() {
                 ));
             }
         }
-        std::fs::remove_dir_all(&root).unwrap();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -218,9 +215,7 @@ fn a_failure_during_the_update_keeps_the_previous_index() {
             unreachable!()
         }
     }
-    let root = std::env::temp_dir().join(format!("skim-idx-fail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TmpDir::new("idx-fail");
     std::fs::write(root.join("a.css"), "a{}").unwrap();
     let store = crate::store::open_database(":memory:").unwrap();
     let ws = load_workspace(&root.to_string_lossy()).unwrap();
@@ -233,5 +228,4 @@ fn a_failure_during_the_update_keeps_the_previous_index() {
         "disk full"
     );
     assert_eq!(store.dump().unwrap().to_json(), before);
-    std::fs::remove_dir_all(&root).unwrap();
 }

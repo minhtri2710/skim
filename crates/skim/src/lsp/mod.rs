@@ -749,6 +749,7 @@ pub fn lsp_references(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmpdir::TmpDir;
     use std::os::unix::fs::PermissionsExt;
 
     /// Server identities of configured absolute commands against the reference (tests/fixtures/lsp-salt.json):
@@ -880,8 +881,7 @@ mod tests {
 
     #[test]
     fn salt_matches_reference() {
-        let tmp = std::env::temp_dir().join(format!("skim-lsp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = TmpDir::new("lsp");
         std::fs::create_dir_all(tmp.join("dir")).unwrap();
         let d = std::fs::canonicalize(&tmp)
             .unwrap()
@@ -910,6 +910,5 @@ mod tests {
                 o.get("salt").unwrap().as_str().unwrap()
             );
         }
-        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

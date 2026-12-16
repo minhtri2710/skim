@@ -16,6 +16,7 @@ use crate::js::Value;
 use crate::output::packet::{Packet, Surface, estimate_tokens, render_text};
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
+use crate::tmpdir::TmpDir;
 use crate::workspace::Workspace;
 
 pub(crate) fn fixture(name: &str) -> String {
@@ -556,10 +557,8 @@ pub(crate) fn copy(from: &Path, to: &Path) {
 
 #[test]
 fn map_without_a_focus_follows_working_tree_changes() {
-    let root: PathBuf = std::env::temp_dir().join(format!("skim-map-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = TmpDir::canonical("map");
     copy(&PathBuf::from(fixture("app")), &root);
-    let root = std::fs::canonicalize(&root).unwrap();
     let git = |args: &[&str]| {
         let o = std::process::Command::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])
@@ -612,7 +611,6 @@ fn map_without_a_focus_follows_working_tree_changes() {
         Some("changed")
     );
     assert_eq!(map_files(&changed)[0], "src/domain/pricing.ts");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

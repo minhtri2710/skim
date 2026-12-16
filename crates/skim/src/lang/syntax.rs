@@ -4463,6 +4463,7 @@ mod tests {
     use crate::config::load_rules_config;
     use crate::lang::catalog::compile_catalog;
     use crate::model::from_js;
+    use crate::tmpdir::TmpDir;
     use std::path::Path;
 
     fn ref_js(r: &RefFact) -> js::Value {
@@ -4622,9 +4623,7 @@ mod tests {
         let mut checked = 0;
         for (i, proj) in projects.iter().enumerate() {
             let proj = proj.as_object().unwrap();
-            let tmp =
-                std::env::temp_dir().join(format!("skim-syntax-cap-{}-{i}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
+            let tmp = TmpDir::new(&format!("syntax-cap-{i}"));
             for (f, t) in proj.get("texts").unwrap().as_object().unwrap().iter() {
                 let text = match blobs {
                     Some(b) => b.get(t.as_str().unwrap()).unwrap().as_str().unwrap(),
@@ -4647,7 +4646,7 @@ mod tests {
                 .map(|f| f.as_str().unwrap().to_string())
                 .collect();
             let prefix = proj.get("prefix").unwrap().as_str().unwrap().to_string();
-            let root = tmp.clone();
+            let root = tmp.to_path_buf();
             let sp = SyntaxProject::new(
                 &prefix,
                 &files,
@@ -4660,7 +4659,6 @@ mod tests {
                 checked += 1;
                 compare(&format!("#{i}"), file, &sp, per, &mut failures);
             }
-            let _ = std::fs::remove_dir_all(&tmp);
         }
         (checked, failures)
     }

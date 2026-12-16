@@ -7,6 +7,7 @@ use std::path::Path;
 use super::taint::taint_findings;
 use crate::js::{self, Value};
 use crate::slice::source::SourceView;
+use crate::tmpdir::TmpDir;
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -44,13 +45,8 @@ fn taint_findings_match_reference() {
     let mut runs_checked = 0;
     for (name, want) in fixture.as_object().unwrap().iter() {
         let sc = get(want, "scenario");
-        let tmp = std::env::temp_dir().join(format!(
-            "skim-taint-{}-{}",
-            std::process::id(),
-            name.replace('/', "-")
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TmpDir::new(&format!("taint-{}", name.replace('/', "-")));
+        let tmp = _guard.to_path_buf();
         if let Some(base) = get(sc, "base").as_str() {
             copy_dir(&repo.join(base), &tmp);
         }
@@ -116,7 +112,6 @@ fn taint_findings_match_reference() {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     assert_eq!(runs_checked, 45);
     assert!(
@@ -134,9 +129,7 @@ fn syntax_taint_tree_cache_is_bounded() {
     use crate::slice::taint_syntax::{CallSites, SyntaxTaintAnalyzer, TREE_CACHE};
     let fixture = js::parse_json(include_str!("../../tests/fixtures/taint-ref.json")).unwrap();
     let sc = get(get(&fixture, "lru"), "scenario");
-    let tmp = std::env::temp_dir().join(format!("skim-taint-lru-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = TmpDir::new("taint-lru");
     put(&tmp, get(sc, "files"));
     let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
     let store = crate::store::open_database(":memory:").unwrap();
@@ -189,7 +182,6 @@ fn syntax_taint_tree_cache_is_bounded() {
             app_lines - 1
         )]
     );
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 fn pattern_run(root: &Path, store: &crate::store::Store) -> Result<(Value, usize), String> {
@@ -228,9 +220,7 @@ fn pattern_findings_match_reference() {
     let mut failures = Vec::new();
     let mut checked = 0;
     for (i, run) in get(&fixture, "runs").as_array().unwrap().iter().enumerate() {
-        let tmp = std::env::temp_dir().join(format!("skim-pattern-{}-{i}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = TmpDir::new(&format!("pattern-{i}"));
         put(&tmp, get(run, "files"));
         std::fs::write(tmp.join("tsconfig.json"), &tsconfig).unwrap();
         std::fs::write(
@@ -260,20 +250,14 @@ fn pattern_findings_match_reference() {
                 got.map(|g| g.0.to_json())
             )),
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     for (name, want) in fixture.as_object().unwrap().iter() {
         if name == "runs" {
             continue;
         }
         let sc = get(want, "scenario");
-        let tmp = std::env::temp_dir().join(format!(
-            "skim-pattern-{}-{}",
-            std::process::id(),
-            name.replace('/', "-")
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TmpDir::new(&format!("pattern-{}", name.replace('/', "-")));
+        let tmp = _guard.to_path_buf();
         if let Some(base) = get(sc, "base").as_str() {
             copy_dir(&repo.join(base), &tmp);
         }
@@ -340,7 +324,6 @@ fn pattern_findings_match_reference() {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     assert_eq!(checked, 23 + 29);
     assert!(
@@ -515,13 +498,8 @@ fn scan_findings_match_reference() {
     let mut runs_checked = 0;
     for (name, want) in fixture.as_object().unwrap().iter() {
         let sc = get(want, "scenario");
-        let tmp = std::env::temp_dir().join(format!(
-            "skim-scan-{}-{}",
-            std::process::id(),
-            name.replace('/', "-")
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TmpDir::new(&format!("scan-{}", name.replace('/', "-")));
+        let tmp = _guard.to_path_buf();
         if let Some(base) = get(sc, "base").as_str() {
             copy_dir(&repo.join(base), &tmp);
         }
@@ -612,7 +590,6 @@ fn scan_findings_match_reference() {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     assert_eq!(runs_checked, 23);
     assert!(

@@ -320,6 +320,7 @@ pub fn discover_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmpdir::TmpDir;
 
     /// p.slice(dir.length), as the generator computed it.
     fn rel(dir: &str, p: &str) -> String {
@@ -329,9 +330,7 @@ mod tests {
     fn run(sc: &Value) -> String {
         let o = sc.as_object().unwrap();
         let name = o.get("name").unwrap().as_str().unwrap();
-        let tmp = std::env::temp_dir().join(format!("skim-wsg-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = TmpDir::new(&format!("wsg-{name}"));
         let dir = path_str(&std::fs::canonicalize(&tmp).unwrap());
         for (p, c) in o.get("files").unwrap().as_object().unwrap().iter() {
             let path = Path::new(&dir).join(&p);
@@ -440,7 +439,6 @@ mod tests {
                 Value::Object(r)
             }
         };
-        std::fs::remove_dir_all(&tmp).unwrap();
         out.to_json()
     }
 

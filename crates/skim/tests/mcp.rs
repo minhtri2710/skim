@@ -4,6 +4,7 @@
 mod support;
 
 use serde_json::json;
+use skim::tmpdir::TmpDir;
 use support::{Fixture, Mcp};
 
 const TOOLS: [&str; 10] = [
@@ -369,7 +370,8 @@ fn watch_mode_keeps_the_index_current_between_calls() {
 #[test]
 fn the_binary_needs_no_network_and_no_runtime_files_beside_it() {
     let fx = Fixture::new("app");
-    let exe = std::env::temp_dir().join(format!("skim-lone-{}", std::process::id()));
+    let lone = TmpDir::new("lone");
+    let exe = lone.join("skim");
     std::fs::copy(support::BIN, &exe).unwrap();
     let out = std::process::Command::new(&exe)
         .args(["explore", "--root", fx.path()])
@@ -379,7 +381,6 @@ fn the_binary_needs_no_network_and_no_runtime_files_beside_it() {
         .current_dir(&fx.root)
         .output()
         .unwrap();
-    let _ = std::fs::remove_file(&exe);
     assert_eq!(
         out.status.code(),
         Some(0),

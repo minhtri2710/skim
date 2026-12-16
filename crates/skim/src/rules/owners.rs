@@ -306,6 +306,7 @@ impl<'w> Owners<'w> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmpdir::TmpDir;
 
     #[test]
     fn codeowners_patterns_follow_gitignore_anchoring() {
@@ -336,8 +337,7 @@ mod tests {
 
     #[test]
     fn last_matching_rule_wins_blame_is_the_fallback_and_cached() {
-        let root = std::env::temp_dir().join(format!("skim-owners-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TmpDir::new("owners");
         std::fs::create_dir_all(root.join(".github")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("package.json"), "{\"name\":\"p\"}\n").unwrap();
@@ -393,6 +393,5 @@ mod tests {
                 .count(),
             1
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 }

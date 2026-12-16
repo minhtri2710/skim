@@ -131,17 +131,12 @@ impl TriageEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tmp(name: &str) -> String {
-        let d = std::env::temp_dir().join(format!("skim-triage-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.to_string_lossy().into_owned()
-    }
+    use crate::tmpdir::TmpDir;
 
     #[test]
     fn save_and_load_round_trip_sorted_and_without_file_is_empty() {
-        let root = tmp("rt");
+        let dir = TmpDir::new("triage-rt");
+        let root = dir.str().to_string();
         assert!(load_triage(&root).unwrap().is_empty());
         let (a, b) = ("a".repeat(64), "b".repeat(64));
         let entries = vec![
@@ -169,12 +164,12 @@ mod tests {
             serialize_triage(&loaded),
             std::fs::read_to_string(Path::new(&root).join(TRIAGE_FILE)).unwrap()
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn invalid_files_name_the_problem() {
-        let root = tmp("bad");
+        let dir = TmpDir::new("triage-bad");
+        let root = dir.str().to_string();
         let write = |t: &str| std::fs::write(Path::new(&root).join(TRIAGE_FILE), t).unwrap();
         write("- id: nope\n  status: fixed\n  note: x\n");
         assert_eq!(
@@ -197,6 +192,5 @@ mod tests {
             err.contains("0.status:") && err.contains("0: Unrecognized key"),
             "{err}"
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 }

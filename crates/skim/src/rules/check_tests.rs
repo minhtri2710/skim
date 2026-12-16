@@ -9,6 +9,7 @@ use crate::js::{self, Value};
 use crate::model::FindingFact;
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
+use crate::tmpdir::TmpDir;
 
 fn copy_dir(from: &Path, to: &Path, skip: &[&str]) {
     std::fs::create_dir_all(to).unwrap();
@@ -27,18 +28,15 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str]) {
     }
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("skim-rules-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+fn tmp(name: &str) -> TmpDir {
+    TmpDir::canonical(&format!("rules-{name}"))
 }
 
 fn fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/app")
 }
 
-fn copy_fixture(name: &str) -> PathBuf {
+fn copy_fixture(name: &str) -> TmpDir {
     let root = tmp(name);
     copy_dir(&fixture_path(), &root, &[".skim"]);
     root
@@ -473,7 +471,7 @@ fn rules_config() {
 
 const KEY_SCHEMA: &str = "CREATE TABLE grants (id TEXT PRIMARY KEY, amount INT);\nCREATE TABLE fees (event_id TEXT, kind TEXT, amount INT, UNIQUE (event_id, kind));\n";
 
-fn key_project(name: &str, app: &str) -> PathBuf {
+fn key_project(name: &str, app: &str) -> TmpDir {
     let root = tmp(name);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("db")).unwrap();

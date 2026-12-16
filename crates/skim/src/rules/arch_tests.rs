@@ -1,7 +1,7 @@
 //! The dependency rules end to end (test/deprules.test.ts): allowed, reachable, deprecated/undeclared/dev-in-prod/types
 //! and the dependency-cruiser conditions, run on indexed fixture projects.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::arch::{
     allowed_findings, cycle_findings, forbidden_findings, layer_findings, reachable_findings,
@@ -9,6 +9,7 @@ use super::arch::{
 use super::packages::package_findings;
 use crate::js::Value;
 use crate::model::FindingFact;
+use crate::tmpdir::TmpDir;
 
 fn write(root: &Path, file: &str, text: &str) {
     let p = root.join(file);
@@ -32,16 +33,13 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("skim-deprules-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+fn tmp(name: &str) -> TmpDir {
+    TmpDir::canonical(&format!("deprules-{name}"))
 }
 
 const OFF: &str = "undeclared: null\ndevInProd: null\ntypesMissing: null\nunusedExport: null\nunusedFile: null\nunusedDependency: null\nnoCircular: null\n";
 
-fn app_fixture(name: &str, rules: &str) -> PathBuf {
+fn app_fixture(name: &str, rules: &str) -> TmpDir {
     let root = tmp(name);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/app");
     copy_dir(&app, &root);
@@ -183,7 +181,7 @@ typesMissing: null
     );
 }
 
-fn arch_fixture(name: &str, rules: &str) -> PathBuf {
+fn arch_fixture(name: &str, rules: &str) -> TmpDir {
     let root = tmp(name);
     write(&root, ".skim-rules.yaml", &format!("{OFF}{rules}"));
     write(

@@ -364,6 +364,7 @@ mod tests {
     use super::*;
     use crate::http::testserver::serve;
     use crate::model::Location;
+    use crate::tmpdir::TmpDir;
 
     fn finding(id: &str, file: &str) -> FindingFact {
         let location = Location {
@@ -394,8 +395,7 @@ mod tests {
 
     #[test]
     fn verdicts_are_cached_by_request_remapped_by_threshold_and_failures_name_the_endpoint() {
-        let root = std::env::temp_dir().join(format!("skim-decide-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TmpDir::new("decide");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("package.json"), "{\"name\":\"p\"}\n").unwrap();
         std::fs::write(root.join("src/a.ts"), "export const a = 1;\n").unwrap();
@@ -489,6 +489,5 @@ mod tests {
             ),
             "{err}"
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,12 +1,11 @@
 //! The unused rules end to end (test/unused.test.ts).
 
-use std::path::PathBuf;
-
 use serde_json::json;
 
 use super::check::run_checks;
 use crate::nav::nav_tests::{at, indexed};
 use crate::slice::graph::CallGraph;
+use crate::tmpdir::TmpDir;
 
 type Files = Vec<(String, String)>;
 
@@ -29,24 +28,19 @@ fn with(base: &Files, extra: Files) -> Files {
     out
 }
 
-fn workspace(name: &str, files: &Files) -> String {
-    let root: PathBuf =
-        std::env::temp_dir().join(format!("skim-unused-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn workspace(name: &str, files: &Files) -> TmpDir {
+    let root = TmpDir::canonical(&format!("unused-{name}"));
     for (path, text) in files {
         let p = root.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    std::fs::canonicalize(&root)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+    root
 }
 
 fn unused(name: &str, files: &Files) -> Vec<String> {
     let root = workspace(name, files);
-    let (ws, store) = indexed(&root);
+    let (ws, store) = indexed(root.str());
     let graph = CallGraph::new(&store);
     let mut out: Vec<String> = run_checks(&ws, &store, &ws.root, &graph)
         .unwrap()
@@ -65,7 +59,6 @@ fn unused(name: &str, files: &Files) -> Vec<String> {
         })
         .collect();
     out.sort_by(|a, b| crate::js::cmp_utf16(a, b));
-    let _ = std::fs::remove_dir_all(&root);
     out
 }
 

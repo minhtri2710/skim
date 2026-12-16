@@ -3,8 +3,9 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use skim::tmpdir::TmpDir;
 use support::skim;
 
 const MAIN: &str = "#include \"api.h\"
@@ -18,9 +19,8 @@ int disabled(void) { return off(); }
 int main(void) { return api(); }
 ";
 
-fn project(name: &str, db: Option<&str>) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("skim-cdb-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn project(name: &str, db: Option<&str>) -> TmpDir {
+    let root = TmpDir::canonical(&format!("cdb-{name}"));
     let files = [
         ("src/main.c", MAIN),
         ("inc/api.h", "int api(void);\n"),
@@ -33,7 +33,6 @@ fn project(name: &str, db: Option<&str>) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    let root = std::fs::canonicalize(&root).unwrap();
     if let Some(db) = db {
         std::fs::write(
             root.join("compile_commands.json"),

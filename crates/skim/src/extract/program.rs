@@ -533,6 +533,7 @@ mod tests {
 
     use super::*;
     use crate::js::{self, Object, Value};
+    use crate::tmpdir::TmpDir;
     use crate::workspace::{discover_files, load_workspace};
 
     /// The reference's dump of a project (yp/projgen.ts).
@@ -620,9 +621,7 @@ mod tests {
         for sc in cases.as_array().unwrap() {
             let sc = sc.as_object().unwrap();
             let name = sc.get("name").unwrap().as_str().unwrap();
-            let tmp = std::env::temp_dir().join(format!("skim-proj-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
-            std::fs::create_dir_all(&tmp).unwrap();
+            let tmp = TmpDir::new(&format!("proj-{name}"));
             let dir = std::fs::canonicalize(&tmp)
                 .unwrap()
                 .to_string_lossy()
@@ -666,7 +665,6 @@ mod tests {
                     want.to_json()
                 ));
             }
-            let _ = std::fs::remove_dir_all(&tmp);
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

@@ -333,6 +333,7 @@ mod tests {
     use super::super::stmt::json;
     use super::*;
     use crate::js::Value;
+    use crate::tmpdir::TmpDir;
 
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -409,12 +410,8 @@ mod tests {
         let (mut checked, mut ts) = (0, 0);
         let mut commonjs = Vec::new();
         for (dir, entries) in fixture.as_object().unwrap().iter() {
-            let tmp = std::env::temp_dir().join(format!(
-                "skim-units-{}-{}",
-                std::process::id(),
-                dir.replace('/', "-")
-            ));
-            let _ = std::fs::remove_dir_all(&tmp);
+            let _guard = TmpDir::new(&format!("units-{}", dir.replace('/', "-")));
+            let tmp = _guard.to_path_buf();
             copy_dir(&repo.join(&dir), &tmp);
             let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
             let view = SourceView::new(&ws);
@@ -551,7 +548,6 @@ mod tests {
                 }
             }
             drop(view);
-            let _ = std::fs::remove_dir_all(&tmp);
         }
         assert_eq!((checked, ts), (690, 198));
         assert_eq!(

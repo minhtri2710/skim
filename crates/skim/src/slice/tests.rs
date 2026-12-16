@@ -11,6 +11,7 @@ use super::target::{Lines, display_target, resolve_target};
 use crate::error::Error;
 use crate::js::{self, Object, Value};
 use crate::model::sha256;
+use crate::tmpdir::TmpDir;
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -99,12 +100,8 @@ fn graph_and_slices_match_reference() {
         ("dependents", Direction::Dependents),
     ];
     for (dir, want) in fixture.as_object().unwrap().iter() {
-        let tmp = std::env::temp_dir().join(format!(
-            "skim-graph-{}-{}",
-            std::process::id(),
-            dir.replace('/', "-")
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _guard = TmpDir::new(&format!("graph-{}", dir.replace('/', "-")));
+        let tmp = _guard.to_path_buf();
         copy_dir(&repo.join(&dir), &tmp);
         let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
         let root = ws.root.clone();
@@ -313,7 +310,6 @@ fn graph_and_slices_match_reference() {
             want.get("entries").unwrap(),
         );
         drop(source);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
     assert_eq!(checked, 710);
     assert!(

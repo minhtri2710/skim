@@ -67,11 +67,11 @@ pub fn repo_of(root: &str) -> Result<Repo, GitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmpdir::TmpDir;
 
     #[test]
     fn errors_match_reference() {
-        let dir = std::env::temp_dir().join(format!("skim-git-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TmpDir::new("git");
         let d = dir.to_string_lossy().into_owned();
         assert_eq!(
             repo_of(&d).unwrap_err().to_string(),
@@ -88,6 +88,5 @@ mod tests {
                 .to_string(),
             "ENOENT: no such file or directory, posix_spawn 'git'"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

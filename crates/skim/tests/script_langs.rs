@@ -3,19 +3,19 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use skim::tmpdir::TmpDir;
 use support::skim;
 
-fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("skim-script-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn project(name: &str, files: &[(&str, &str)]) -> TmpDir {
+    let root = TmpDir::canonical(&format!("script-{name}"));
     for (path, text) in files {
         let p = root.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    std::fs::canonicalize(&root).unwrap()
+    root
 }
 
 fn out(root: &Path, args: &[&str]) -> String {

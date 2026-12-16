@@ -602,20 +602,8 @@ mod tests {
     use super::*;
     use crate::js::Value;
     use crate::model::{FileFact, ProjectFact, from_js};
+    use crate::tmpdir::TmpDir;
     use crate::workspace::load_workspace;
-
-    fn tmpdir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "skim-links-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
 
     fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
         v.as_object()
@@ -627,7 +615,10 @@ mod tests {
 
     fn run(sc: &Value) -> String {
         let o = sc.as_object().unwrap();
-        let root = tmpdir(o.get("name").unwrap().as_str().unwrap());
+        let root = TmpDir::new(&format!(
+            "links-{}",
+            o.get("name").unwrap().as_str().unwrap()
+        ));
         let files = o.get("files").unwrap().as_object().unwrap();
         for (p, c) in files.iter() {
             let path = root.join(&p);
@@ -710,7 +701,6 @@ mod tests {
             );
             Ok(Value::Object(r))
         })();
-        std::fs::remove_dir_all(&root).unwrap();
         match out {
             Ok(v) => v.to_json(),
             Err(m) => Value::String(format!("ERR {m}")).to_json(),

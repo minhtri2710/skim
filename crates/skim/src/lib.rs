@@ -44,6 +44,7 @@ pub mod scan;
 pub mod slice;
 pub mod sort;
 pub mod store;
+pub mod tmpdir;
 pub mod url;
 pub mod usage;
 pub mod watch;

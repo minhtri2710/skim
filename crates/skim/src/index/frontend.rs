@@ -255,6 +255,7 @@ mod tests {
     use super::*;
     use crate::index::index_workspace;
     use crate::js::{self, Value};
+    use crate::tmpdir::TmpDir;
     use crate::workspace::load_workspace;
 
     fn copy_dir(from: &Path, to: &Path) {
@@ -293,12 +294,8 @@ mod tests {
         let mut failures = Vec::new();
         let mut deltas = std::collections::BTreeMap::new();
         for (dir, want) in fixture.as_object().unwrap().iter() {
-            let tmp = std::env::temp_dir().join(format!(
-                "skim-idx-ref-{}-{}",
-                std::process::id(),
-                dir.replace('/', "-")
-            ));
-            let _ = std::fs::remove_dir_all(&tmp);
+            let _guard = TmpDir::new(&format!("idx-ref-{}", dir.replace('/', "-")));
+            let tmp = _guard.to_path_buf();
             copy_dir(&repo.join(&dir), &tmp);
             let root = std::fs::canonicalize(&tmp)
                 .unwrap()
@@ -396,9 +393,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         for variant in ["ok", "hang"] {
-            let tmp =
-                std::env::temp_dir().join(format!("skim-lsp-idx-{}-{variant}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
+            let tmp = TmpDir::new(&format!("lsp-idx-{variant}"));
             copy_dir(&repo.join("test/fixtures/typed/py"), &tmp.join("py"));
             let root = std::fs::canonicalize(&tmp)
                 .unwrap()
@@ -540,7 +535,6 @@ mod tests {
                 );
                 assert_eq!(requests().len(), before);
             }
-            std::fs::remove_dir_all(&tmp).unwrap();
         }
     }
 
@@ -549,8 +543,7 @@ mod tests {
     #[test]
     fn lsp_missing_server_and_references() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let tmp = std::env::temp_dir().join(format!("skim-lsp-miss-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = TmpDir::new("lsp-miss");
         copy_dir(&repo.join("test/fixtures/typed/py"), &tmp.join("py"));
         let root = std::fs::canonicalize(&tmp)
             .unwrap()
@@ -637,7 +630,6 @@ mod tests {
                 .locations
                 .is_empty()
         );
-        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     /// Scenarios of tests/fixtures/index-scenarios.json (from $S/yp/idxscen.ts) indexed natively; the differences from
@@ -652,10 +644,7 @@ mod tests {
             if !selected(name) {
                 continue;
             }
-            let tmp =
-                std::env::temp_dir().join(format!("skim-idx-scen-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
-            std::fs::create_dir_all(&tmp).unwrap();
+            let tmp = TmpDir::new(&format!("idx-scen-{name}"));
             let root = std::fs::canonicalize(&tmp)
                 .unwrap()
                 .to_string_lossy()
@@ -744,7 +733,6 @@ mod tests {
                 check("warm", run(), sc.get("warm").unwrap());
             }
             assert!(deltas.is_empty(), "{name}: printer deltas {deltas:?}");
-            let _ = std::fs::remove_dir_all(&tmp);
         }
         failures
     }
