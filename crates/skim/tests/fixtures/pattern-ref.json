@@ -2494,6 +2494,33 @@
       }
      },
      {
+      "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
+      "ruleId": "pattern:builtin/dynamic-eval",
+      "severity": "error",
+      "message": "$E runs code built at run time: remove it or use a data format",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/dynamic-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
       "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
       "ruleId": "pattern:no-eval",
       "severity": "warning",
@@ -2567,6 +2594,33 @@
       }
      },
      {
+      "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
+      "ruleId": "pattern:builtin/dynamic-eval",
+      "severity": "error",
+      "message": "$E runs code built at run time: remove it or use a data format",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/dynamic-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
       "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
       "ruleId": "pattern:no-eval",
       "severity": "warning",
@@ -2629,6 +2683,33 @@
        },
        "provenance": {
         "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
+      "ruleId": "pattern:builtin/dynamic-eval",
+      "severity": "error",
+      "message": "$E runs code built at run time: remove it or use a data format",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/dynamic-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
         "confidence": 1,
         "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
        }
@@ -2705,6 +2786,33 @@
       }
      },
      {
+      "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
+      "ruleId": "pattern:builtin/dynamic-eval",
+      "severity": "error",
+      "message": "$E runs code built at run time: remove it or use a data format",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/dynamic-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
       "id": "d55cc85e61028502f3fcc797653e672f3ee9373398e7a8516c09a0b5c5137126",
       "ruleId": "pattern:no-eval",
       "severity": "warning",
@@ -2772,6 +2880,33 @@
        },
        "provenance": {
         "source": "syntax",
+        "confidence": 1,
+        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
+       }
+      }
+     },
+     {
+      "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
+      "ruleId": "pattern:builtin/dynamic-eval",
+      "severity": "error",
+      "message": "$E runs code built at run time: remove it or use a data format",
+      "location": {
+       "file": "src/other.ts",
+       "startLine": 2,
+       "endLine": 2
+      },
+      "evidence": {
+       "rule": "builtin/dynamic-eval",
+       "language": "typescript",
+       "match": {
+        "text": "eval(code)",
+        "at": "src/other.ts:2:10"
+       },
+       "bindings": {
+        "X": "code"
+       },
+       "provenance": {
+        "source": "ast",
         "confidence": 1,
         "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
        }
@@ -3644,6 +3779,8 @@
      "py/hooks/stripe.py",
      "py/hooks/tasks.py",
      "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
      "scala/src/main/scala/com/shop/App.scala",
      "scala/src/main/scala/com/shop/store/OrderStore.scala",
      "swift/Sources/Shop/App.swift",
@@ -3676,6 +3813,8 @@
      "py/hooks/stripe.py",
      "py/hooks/tasks.py",
      "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
      "scala/src/main/scala/com/shop/App.scala",
      "scala/src/main/scala/com/shop/store/OrderStore.scala",
      "swift/Sources/Shop/App.swift",
@@ -3712,6 +3851,8 @@
      "py/hooks/stripe.py",
      "py/hooks/tasks.py",
      "py/hooks/views.py",
+     "rb/lib/shop.rb",
+     "rb/lib/shop/store.rb",
      "scala/src/main/scala/com/shop/App.scala",
      "scala/src/main/scala/com/shop/store/OrderStore.scala",
      "swift/Sources/Shop/App.swift",
@@ -3945,6 +4086,8 @@
      "py/loose.py",
      "py/raw.py",
      "py/repo.py",
+     "rb/app/controllers/users_controller.rb",
+     "rb/app/models/user_repo.rb",
      "scala/src/main/scala/shop/Run.scala",
      "scala/src/main/scala/shop/UserController.scala",
      "scala/src/main/scala/shop/UserRepo.scala",
@@ -3967,6 +4110,8 @@
      "py/loose.py",
      "py/raw.py",
      "py/repo.py",
+     "rb/app/controllers/users_controller.rb",
+     "rb/app/models/user_repo.rb",
      "scala/src/main/scala/shop/Run.scala",
      "scala/src/main/scala/shop/UserController.scala",
      "scala/src/main/scala/shop/UserRepo.scala",
@@ -4140,6 +4285,8 @@
      "py/loose.py",
      "py/raw.py",
      "py/repo.py",
+     "rb/app/controllers/users_controller.rb",
+     "rb/app/models/user_repo.rb",
      "scala/src/main/scala/shop/Run.scala",
      "scala/src/main/scala/shop/UserController.scala",
      "scala/src/main/scala/shop/UserRepo.scala",

@@ -493,6 +493,117 @@ fn rest_template(c: &CallView) -> Option<Vec<SinkMatch>> {
     one(http_match(Some(&m), url))
 }
 
+/// Display target of a call: its receiver text, else "?".
+fn receiver_target(c: &CallView) -> String {
+    c.receiver.unwrap_or("?").to_string()
+}
+
+/// Rails ActiveRecord: Model.create / Model.where on a constant, record.save! / record.destroy on a variable.
+fn activerecord(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let receiver = c.receiver.unwrap_or("");
+    let constant = re!(r"^(::)?[A-Z]\w*(::[A-Z]\w*)*$").test(receiver)
+        && !re!(
+            r"^(::)?(File|Dir|Hash|Array|IO|FileUtils|Set|Struct|Time|Date|Kernel|Process|Rails|ENV|Math|Random|Regexp|String|Integer|Enumerable|Comparable|Module|Class|Object|Net::HTTP)$"
+        )
+        .test(receiver);
+    let record = re!(r"^@?[a-z_]\w*$").test(receiver);
+    let (kind, operation, idempotent) = match c.callee {
+        "create" | "create!" | "insert" | "insert!" | "insert_all" | "insert_all!" if constant => {
+            ("db-write", "insert", false)
+        }
+        "update" | "update_all" | "update_counters" if constant => ("db-write", "update", false),
+        "upsert" | "upsert_all" | "find_or_create_by" | "find_or_create_by!" if constant => {
+            ("db-write", "upsert", true)
+        }
+        "destroy" | "destroy_all" | "destroy_by" | "delete" | "delete_all" | "delete_by"
+            if constant =>
+        {
+            ("db-write", "delete", true)
+        }
+        "find" | "find_by" | "find_by!" | "where" | "all" | "first" | "last" | "pluck"
+        | "count" | "exists?" | "find_each"
+            if constant =>
+        {
+            ("db-read", "select", true)
+        }
+        "save!" | "update!" if record => ("db-write", "update", false),
+        "destroy" | "destroy!" if record => ("db-write", "delete", true),
+        _ => return None,
+    };
+    one(op(kind, operation, idempotent, receiver_target(c)))
+}
+
+/// Sidekiq Worker.perform_async(...) and friends.
+fn sidekiq(c: &CallView) -> Option<Vec<SinkMatch>> {
+    one(op(
+        "queue-publish",
+        "publish",
+        false,
+        format!("sidekiq:{}", receiver_target(c)),
+    ))
+}
+
+/// Laravel Eloquent: Model::create(...) on a class, $model->save() on a variable.
+fn eloquent(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let receiver = c.receiver.unwrap_or("");
+    let model = re!(r"^(\\?\w+\\)*[A-Z]\w*$").test(receiver)
+        && !re!(
+            r"(^|\\)(DB|Route|Cache|Log|Config|Auth|Storage|Session|Http|Queue|Schema|Artisan|Event|Mail|Gate|Hash|Crypt|Validator|Request|Response)$"
+        )
+        .test(receiver);
+    let instance = re!(r"^\$\w+$").test(receiver) && receiver != "$this";
+    let (kind, operation, idempotent) = match c.callee {
+        "create" | "insert" | "insertOrIgnore" | "forceCreate" | "firstOrCreate" if model => {
+            ("db-write", "insert", false)
+        }
+        "upsert" | "updateOrCreate" if model => ("db-write", "upsert", true),
+        "destroy" | "truncate" if model => ("db-write", "delete", true),
+        "find" | "findOrFail" | "all" | "first" | "firstOrFail" | "where" | "pluck" | "count"
+            if model =>
+        {
+            ("db-read", "select", true)
+        }
+        "save" | "update" if instance => ("db-write", "update", false),
+        "delete" | "forceDelete" if instance => ("db-write", "delete", true),
+        _ => return None,
+    };
+    one(op(kind, operation, idempotent, receiver_target(c)))
+}
+
+/// HttpClient.GetAsync / PostStringAsync-style calls of ASP.NET code.
+fn dotnet_http(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let method = re!(r"^(Get|Post|Put|Patch|Delete)")
+        .exec(c.callee)
+        .and_then(|m| m.get(1));
+    one(http_match(
+        method.as_deref(),
+        arg_value(positional(c.args).first().copied()),
+    ))
+}
+
+/// reqwest: reqwest::get(url), client.post(url).
+fn verb_http(c: &CallView) -> Option<Vec<SinkMatch>> {
+    one(http_match(
+        Some(c.callee),
+        arg_value(positional(c.args).first().copied()),
+    ))
+}
+
+/// Exposed: Users.insert { ... }, Users.deleteWhere { ... } on a table object.
+fn exposed(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let (kind, operation, idempotent) = match c.callee {
+        "insert" | "insertAndGetId" | "batchInsert" | "insertIgnore" => {
+            ("db-write", "insert", false)
+        }
+        "update" => ("db-write", "update", false),
+        "upsert" | "replace" => ("db-write", "upsert", true),
+        "deleteWhere" | "deleteAll" | "deleteIgnoreWhere" => ("db-write", "delete", true),
+        "select" | "selectAll" | "slice" => ("db-read", "select", true),
+        _ => return None,
+    };
+    one(op(kind, operation, idempotent, receiver_target(c)))
+}
+
 fn rx(s: &str) -> JsRegex {
     JsRegex::new(s, "").unwrap()
 }
@@ -676,6 +787,94 @@ fn builtin_effects() -> Vec<EffectRule> {
                     arg_value(positional(c.args).first().copied()),
                 ))
             }),
+        ),
+        effect_rule(
+            &["ruby"],
+            None,
+            false,
+            Some(rx(r"\w")),
+            r"^(create!?|insert!?|insert_all!?|update!?|update_all|update_counters|upsert(_all)?|find_or_create_by!?|destroy(_all|_by|!)?|delete(_all|_by)?|find(_by!?|_each)?|where|all|first|last|pluck|count|exists\?|save!)$",
+            Box::new(activerecord),
+        ),
+        effect_rule(
+            &["ruby"],
+            None,
+            false,
+            Some(rx(r"^(::)?[A-Z]")),
+            "^(perform_async|perform_in|perform_at|perform_bulk)$",
+            Box::new(sidekiq),
+        ),
+        effect_rule(
+            &["php"],
+            None,
+            false,
+            Some(rx(r"(^|\\)DB$")),
+            "^(select|selectOne|cursor|insert|update|delete|statement|unprepared)$",
+            Box::new(|c| Some(sql(positional(c.args).first().copied()))),
+        ),
+        effect_rule(
+            &["php"],
+            Some(r"^(Illuminate\\Database\\Eloquent|App\\Models)"),
+            false,
+            Some(rx(r"^(\\?\w+\\)*[A-Z]\w*$|^\$\w+$")),
+            r"^(create|insert|insertOrIgnore|forceCreate|firstOrCreate|upsert|updateOrCreate|destroy|truncate|find|findOrFail|all|first|firstOrFail|where|pluck|count|save|update|delete|forceDelete)$",
+            Box::new(eloquent),
+        ),
+        effect_rule(
+            &["csharp"],
+            Some(r"^Microsoft\.EntityFrameworkCore"),
+            false,
+            None,
+            "^SaveChanges(Async)?$",
+            Box::new(|c| one(op("db-write", "save", false, receiver_target(c)))),
+        ),
+        effect_rule(
+            &["csharp"],
+            Some(r"^System\.Net\.Http"),
+            false,
+            Some(JsRegex::new(r"httpclient|^_?(http|client)$", "i").unwrap()),
+            "^(Get|Post|Put|Patch|Delete)(String|ByteArray|Stream)?Async$",
+            Box::new(dotnet_http),
+        ),
+        effect_rule(
+            &["rust"],
+            None,
+            false,
+            Some(rx(r"^reqwest(::blocking)?$")),
+            HTTP_VERBS,
+            Box::new(verb_http),
+        ),
+        effect_rule(
+            &["rust"],
+            Some(r"^reqwest\b"),
+            false,
+            Some(JsRegex::new(r"client|http", "i").unwrap()),
+            "^(get|post|put|patch|delete|head)$",
+            Box::new(verb_http),
+        ),
+        effect_rule(
+            &["rust"],
+            None,
+            false,
+            Some(rx(r"^sqlx$")),
+            "^(query|query_as|query_scalar)$",
+            Box::new(|c| Some(sql(positional(c.args).first().copied()))),
+        ),
+        effect_rule(
+            &["kotlin"],
+            Some(r"^org\.jetbrains\.exposed\b"),
+            false,
+            Some(rx(r"^[A-Z]\w*$")),
+            "^(insert|insertAndGetId|batchInsert|insertIgnore|update|upsert|replace|deleteWhere|deleteAll|deleteIgnoreWhere|select|selectAll|slice)$",
+            Box::new(exposed),
+        ),
+        effect_rule(
+            &["kotlin"],
+            Some(r"^java\.sql\b"),
+            false,
+            None,
+            "^(executeQuery|executeUpdate|execute|addBatch|prepareStatement)$",
+            Box::new(|c| Some(sql(positional(c.args).first().copied()))),
         ),
     ]
 }
@@ -894,6 +1093,123 @@ fn nest_route(v: &EntryView) -> Vec<EntryMatch> {
     vec![route_entry(method, &join_path(&prefix, &path))]
 }
 
+/// Rails routes.rb: get '/users', to: 'users#index'.
+fn rails_route(v: &EntryView) -> Vec<EntryMatch> {
+    let Some(path) = positional(v.args).first().and_then(|a| a.str.clone()) else {
+        return vec![];
+    };
+    if !path.starts_with('/') && !v.args.iter().any(|a| a.keys.contains_key("to")) {
+        return vec![];
+    }
+    vec![route_entry(v.name, &join_path("", &path))]
+}
+
+/// Laravel Route::get('/users', ...).
+fn laravel_route(v: &EntryView) -> Vec<EntryMatch> {
+    let Some(path) = positional(v.args).first().and_then(|a| a.str.clone()) else {
+        return vec![];
+    };
+    let verb = last_segment(v.name);
+    let method = if verb == "any" { "ALL" } else { verb };
+    vec![route_entry(method, &join_path("", &path))]
+}
+
+/// ASP.NET [HttpGet("{id}")] / [Route("x")] on an action, under the controller's [Route] prefix.
+fn aspnet_route(v: &EntryView) -> Vec<EntryMatch> {
+    if v.on != On::Function {
+        return vec![];
+    }
+    let prefix = v
+        .class_decorators
+        .iter()
+        .find(|d| d.name == "Route")
+        .and_then(|d| positional(&d.args).first().and_then(|a| a.str.clone()))
+        .unwrap_or_default();
+    let own = positional(v.args)
+        .first()
+        .and_then(|a| a.str.clone())
+        .unwrap_or_default();
+    let method = if v.name == "Route" {
+        "ALL"
+    } else {
+        v.name.trim_start_matches("Http")
+    };
+    vec![route_entry(method, &join_path(&prefix, &own))]
+}
+
+/// ASP.NET minimal APIs: app.MapGet("/ping", handler).
+fn aspnet_map(v: &EntryView) -> Vec<EntryMatch> {
+    let Some(path) = positional(v.args).first().and_then(|a| a.str.clone()) else {
+        return vec![];
+    };
+    let mut e = route_entry(
+        last_segment(v.name).trim_start_matches("Map"),
+        &join_path("", &path),
+    );
+    e.handler = Some(1);
+    vec![e]
+}
+
+/// actix-web #[get("/path")] on a handler.
+fn actix_route(v: &EntryView) -> Vec<EntryMatch> {
+    if v.on != On::Function {
+        return vec![];
+    }
+    let Some(path) = positional(v.args).first().and_then(|a| a.str.clone()) else {
+        return vec![];
+    };
+    vec![route_entry(last_segment(v.name), &join_path("", &path))]
+}
+
+/// axum Router::new().route("/a", get(h).post(h2)): one entry per method router.
+fn axum_route(v: &EntryView) -> Vec<EntryMatch> {
+    let pos = positional(v.args);
+    let Some(path) = pos.first().and_then(|a| a.str.clone()) else {
+        return vec![];
+    };
+    let routers = pos.get(1).map(|a| a.text.as_str()).unwrap_or("");
+    let verbs = re!(r"(?:^|\.)(get|post|put|patch|delete|head|options|any)\s*\(");
+    let mut methods: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(m) = verbs.exec_at(routers, from) {
+        let verb = m.get(1).unwrap();
+        let verb = if verb == "any" {
+            "ALL".to_string()
+        } else {
+            verb
+        };
+        if !methods.contains(&verb) {
+            methods.push(verb);
+        }
+        from = m.end();
+    }
+    if methods.is_empty() {
+        methods.push("ALL".into());
+    }
+    let mut out: Vec<EntryMatch> = methods
+        .iter()
+        .map(|m| route_entry(m, &join_path("", &path)))
+        .collect();
+    for e in &mut out {
+        e.handler = None;
+    }
+    out
+}
+
+/// Ktor routing { get("/users") { ... } }: the first argument is the parenthesized path.
+fn ktor_route(v: &EntryView) -> Vec<EntryMatch> {
+    let Some(path) = v.args.iter().find_map(|a| {
+        a.str.clone().or_else(|| {
+            re!(r#"^\(\s*"([^"]*)""#)
+                .exec(&a.text)
+                .and_then(|m| m.get(1))
+        })
+    }) else {
+        return vec![];
+    };
+    vec![route_entry(v.name, &join_path("", &path))]
+}
+
 fn entry_rule(
     langs: &[&str],
     pattern: Pattern,
@@ -1012,6 +1328,55 @@ fn builtin_entries() -> Vec<EntryRule> {
             "^RabbitListener$",
             Some(r"^org\.springframework\.amqp\b"),
             listener("amqp", &["queues"]),
+        ),
+        entry_rule(
+            &["ruby"],
+            Call,
+            "^(get|post|put|patch|delete)$",
+            None,
+            Box::new(rails_route),
+        ),
+        entry_rule(
+            &["php"],
+            Call,
+            r"(^|\\)Route\.(get|post|put|patch|delete|options|any)$",
+            None,
+            Box::new(laravel_route),
+        ),
+        entry_rule(
+            &["csharp"],
+            Decorator,
+            "^(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|HttpHead|HttpOptions|Route)$",
+            Some(r"^Microsoft\.AspNetCore\b"),
+            Box::new(aspnet_route),
+        ),
+        entry_rule(
+            &["csharp"],
+            Call,
+            r"^(\w+\.)?Map(Get|Post|Put|Patch|Delete)$",
+            None,
+            Box::new(aspnet_map),
+        ),
+        entry_rule(
+            &["rust"],
+            Decorator,
+            "^(actix_web::)?(get|post|put|patch|delete|head)$",
+            Some(r"^actix_web\b"),
+            Box::new(actix_route),
+        ),
+        entry_rule(
+            &["rust"],
+            Call,
+            r"(^|\.)route$",
+            Some(r"^axum\b"),
+            Box::new(axum_route),
+        ),
+        entry_rule(
+            &["kotlin"],
+            Call,
+            "^(get|post|put|patch|delete|head|options)$",
+            Some(r"^io\.ktor\b"),
+            Box::new(ktor_route),
         ),
     ]
 }

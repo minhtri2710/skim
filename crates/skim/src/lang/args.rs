@@ -272,7 +272,7 @@ pub fn args_of(list: Option<Node>) -> Vec<Arg> {
             if let (Some(k), Some(v)) = (k, v) {
                 out.push(arg(Some(k.text()), v));
             }
-        } else if t == "value_argument" || t == "argument" {
+        } else if t == "value_argument" || t == "argument" || t == "attribute_argument" {
             let kids: Vec<Node> = c
                 .named_children()
                 .into_iter()
@@ -313,6 +313,31 @@ pub fn args_of(list: Option<Node>) -> Vec<Arg> {
 pub struct Decorator {
     pub name: String,
     pub args: Vec<Arg>,
+}
+
+/// A Rust outer attribute such as #[get("/path")] as a decorator: its path and, when it opens with a string
+/// literal, that string as the first argument.
+pub fn rust_attribute(n: Node) -> Option<Decorator> {
+    if n.kind() != "attribute_item" {
+        return None;
+    }
+    let m = re!(r#"^#\[\s*([\w:]+)\s*(?:\(\s*"((?:[^"\\]|\\.)*)")?[\s\S]*\]$"#).exec(&n.text())?;
+    let args = match m.get(2) {
+        Some(s) => vec![Arg {
+            name: None,
+            text: format!("\"{s}\""),
+            str: Some(s.clone()),
+            strings: vec![s.clone()],
+            pieces: Some(vec![s]),
+            keys: IndexMap::new(),
+            reference: None,
+        }],
+        None => Vec::new(),
+    };
+    Some(Decorator {
+        name: m.get(1)?,
+        args,
+    })
 }
 
 /// Name and arguments of a Python decorator, a Java or Kotlin annotation, or a C# attribute.

@@ -37,7 +37,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
 | codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`cargo build --release`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
 | dependency-cruiser | `forbidden` (with `couldNotResolve`, `moreThanOneDependencyType` and `from.orphan`), `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, every dependency type including `aliased`, `npm-bundled`, `npm-unknown` and `exotic-require`, `graph --format dot\|mermaid\|json`, `report` | dependency types beyond local/unknown for languages other than TS/JS | |
-| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 6) |
+| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 14 rules) |
 | cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
@@ -80,7 +80,10 @@ Redis, Kafka, AMQP, BullMQ, AWS SDK, fetch/axios/undici, node:fs, child_process;
 Hono, Next.js routes, NestJS controllers and message handlers), Python (requests/httpx, DB-API, SQLAlchemy,
 Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go (net/http, database/sql,
 sarama/kafka-go; gin, echo, chi) and Java (Spring JdbcTemplate, RestTemplate, WebClient, KafkaTemplate;
-`@*Mapping`, `@KafkaListener`, `@RabbitListener`). Add your own with `effects` and `entryPoints`.
+`@*Mapping`, `@KafkaListener`, `@RabbitListener`), Ruby (Rails routes, ActiveRecord, Sidekiq `perform_async`),
+PHP (Laravel `Route::*`, `DB::*`, Eloquent), C# (ASP.NET `[Http*]`/`[Route]`, `MapGet`..., `SaveChanges`,
+`HttpClient`), Rust (axum `.route`, actix-web `#[get]`..., reqwest, `sqlx::query`) and Kotlin (Ktor routing,
+Exposed, JDBC). Add your own with `effects` and `entryPoints`.
 
 SQL text passed to a database call is parsed the same way, never executed: one effect per table each
 statement reads or writes. A table that is a run-time value (a template placeholder, a concatenated

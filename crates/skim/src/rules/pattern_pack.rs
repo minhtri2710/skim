@@ -474,6 +474,204 @@ const RAW: &str = r#"[
         "regex": "\\.\\."
       }
     }
+  },
+  {
+    "id": "builtin/unsafe-deserialization",
+    "language": "python",
+    "severity": "error",
+    "message": "$F deserializes untrusted bytes into arbitrary objects: use a data format such as JSON",
+    "pattern": "pickle.$F($$$)",
+    "where": {
+      "F": {
+        "regex": "^(load|loads)$"
+      }
+    }
+  },
+  {
+    "id": "builtin/unsafe-deserialization",
+    "language": "python",
+    "severity": "error",
+    "message": "yaml.load without a safe loader builds arbitrary objects: use yaml.safe_load",
+    "any": [
+      "yaml.load($A)",
+      "yaml.load($A, Loader=yaml.Loader)",
+      "yaml.load($A, Loader=yaml.UnsafeLoader)",
+      "yaml.load($A, Loader=yaml.FullLoader)"
+    ]
+  },
+  {
+    "id": "builtin/unsafe-deserialization",
+    "language": "ruby",
+    "severity": "error",
+    "message": "$C.load builds arbitrary objects from its input: use YAML.safe_load or JSON",
+    "pattern": "$C.load($A)",
+    "where": {
+      "C": {
+        "regex": "^(Marshal|YAML|Psych)$"
+      }
+    }
+  },
+  {
+    "id": "builtin/unsafe-deserialization",
+    "language": "java",
+    "severity": "error",
+    "message": "ObjectInputStream.readObject deserializes arbitrary classes: use a data format such as JSON or an allowlist filter",
+    "pattern": "new ObjectInputStream($$$).readObject()"
+  },
+  {
+    "id": "builtin/dynamic-eval",
+    "language": "typescript",
+    "severity": "error",
+    "message": "$E runs code built at run time: remove it or use a data format",
+    "any": [
+      "eval($X)",
+      "new Function($X)"
+    ],
+    "where": {
+      "X": {
+        "regex": "^[^\"'`]"
+      }
+    }
+  },
+  {
+    "id": "builtin/dynamic-eval",
+    "language": "python",
+    "severity": "error",
+    "message": "eval runs code built at run time: use ast.literal_eval or a parser",
+    "pattern": "eval($X)",
+    "where": {
+      "X": {
+        "regex": "^[^\"']"
+      }
+    }
+  },
+  {
+    "id": "builtin/dynamic-eval",
+    "language": "ruby",
+    "severity": "error",
+    "message": "eval runs code built at run time: remove it or use a data format",
+    "pattern": "eval($X)",
+    "where": {
+      "X": {
+        "regex": "^[^\"']"
+      }
+    }
+  },
+  {
+    "id": "builtin/cors-credentials-wildcard",
+    "language": "typescript",
+    "severity": "error",
+    "message": "CORS allows every origin together with credentials: list the trusted origins",
+    "any": [
+      "cors({ $$$, origin: \"*\", $$$, credentials: true, $$$ })",
+      "cors({ $$$, credentials: true, $$$, origin: \"*\", $$$ })",
+      "cors({ $$$, origin: true, $$$, credentials: true, $$$ })",
+      "cors({ $$$, credentials: true, $$$, origin: true, $$$ })"
+    ]
+  },
+  {
+    "id": "builtin/unsafe-html-sink",
+    "language": "typescript",
+    "severity": "warning",
+    "message": "innerHTML is assigned a run-time value: use textContent or sanitize it first",
+    "pattern": "$E.innerHTML = $V",
+    "where": {
+      "V": {
+        "regex": "^(?!([\"'][^\"'`]*[\"']|`[^`$]*`)$)"
+      }
+    }
+  },
+  {
+    "id": "builtin/unsafe-html-sink",
+    "language": "typescript",
+    "severity": "warning",
+    "message": "dangerouslySetInnerHTML receives a run-time value: sanitize it first",
+    "pattern": "{ $$$, __html: $X, $$$ }",
+    "where": {
+      "X": {
+        "regex": "^[^\"'`]"
+      }
+    }
+  },
+  {
+    "id": "builtin/insecure-cookie",
+    "language": "typescript",
+    "severity": "warning",
+    "message": "cookie is set without httpOnly or secure: script and plain HTTP can read it",
+    "any": [
+      "$R.cookie($$$, { $$$, httpOnly: false, $$$ })",
+      "$R.cookie($$$, { $$$, secure: false, $$$ })"
+    ]
+  },
+  {
+    "id": "builtin/insecure-cookie",
+    "language": "python",
+    "severity": "warning",
+    "message": "cookie is set without httponly or secure: script and plain HTTP can read it",
+    "any": [
+      "$R.set_cookie($$$, secure=False, $$$)",
+      "$R.set_cookie($$$, httponly=False, $$$)"
+    ]
+  },
+  {
+    "id": "builtin/weak-cipher",
+    "language": "typescript",
+    "severity": "error",
+    "message": "cipher $A is broken or unauthenticated: use aes-256-gcm or chacha20-poly1305",
+    "any": [
+      "$C.createCipheriv($A, $$$)",
+      "$C.createCipher($A, $$$)"
+    ],
+    "where": {
+      "A": {
+        "regex": "(?i)^[\"'](des|rc4|bf|rc2)|ecb[\"']$"
+      }
+    }
+  },
+  {
+    "id": "builtin/weak-cipher",
+    "language": "java",
+    "severity": "error",
+    "message": "cipher transformation $A is broken or unauthenticated: use AES/GCM/NoPadding",
+    "pattern": "Cipher.getInstance($A)",
+    "where": {
+      "A": {
+        "regex": "(?i)^\"(DES|DESede|RC4|RC2|Blowfish)\\b|ECB"
+      }
+    }
+  },
+  {
+    "id": "builtin/weak-cipher",
+    "language": "go",
+    "severity": "error",
+    "message": "$P is a broken cipher: use crypto/aes with cipher.NewGCM",
+    "pattern": "$P.NewCipher($$$)",
+    "where": {
+      "P": {
+        "regex": "^(des|rc4)$"
+      }
+    }
+  },
+  {
+    "id": "builtin/weak-cipher",
+    "language": "python",
+    "severity": "error",
+    "message": "AES in ECB mode leaks plaintext patterns: use AES.MODE_GCM",
+    "pattern": "AES.new($K, AES.MODE_ECB)"
+  },
+  {
+    "id": "builtin/jwt-none-algorithm",
+    "language": "typescript",
+    "severity": "error",
+    "message": "JWT verification accepts the none algorithm: list only signed algorithms",
+    "pattern": "$J.verify($$$, { $$$, algorithms: [$$$, \"none\", $$$], $$$ })"
+  },
+  {
+    "id": "builtin/debug-enabled",
+    "language": "python",
+    "severity": "warning",
+    "message": "$A.run starts the server with debug=True, which exposes an interactive debugger: read it from configuration",
+    "pattern": "$A.run($$$, debug=True, $$$)"
   }
 ]"#;
 

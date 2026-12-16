@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use super::args::{Arg, Decorator, args_of, decorator_of};
+use super::args::{Arg, Decorator, args_of, decorator_of, rust_attribute};
 use super::catalog::{
     CallView, Catalog, EntryMatch, EntryView, On, Pattern, match_effect, match_entries,
 };
@@ -4441,8 +4441,23 @@ fn enclosing(p: &ParsedFile, pos: usize) -> Option<&Rc<Def>> {
     best
 }
 
-/// Python decorators (on the enclosing decorated_definition), Java and Kotlin annotations (in the modifiers), C# attributes.
+/// Python decorators (on the enclosing decorated_definition), Java and Kotlin annotations (in the modifiers), C# attributes,
+/// Rust outer attributes (sibling attribute_items before a function).
 fn decorators(node: Node) -> Vec<Decorator> {
+    if node.kind() == "function_item" {
+        let mut out = Vec::new();
+        let mut prev = node.prev_named_sibling();
+        while let Some(p) = prev {
+            if is_comment(p.kind()) {
+            } else if let Some(d) = rust_attribute(p) {
+                out.insert(0, d);
+            } else if p.kind() != "attribute_item" {
+                break;
+            }
+            prev = p.prev_named_sibling();
+        }
+        return out;
+    }
     let holders: Vec<Node> = match node.parent() {
         Some(p) if p.kind() == "decorated_definition" => vec![p],
         _ => node
