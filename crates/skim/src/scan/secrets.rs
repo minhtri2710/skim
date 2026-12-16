@@ -8,6 +8,8 @@ struct SecretPattern {
     id: &'static str,
     name: &'static str,
     re: &'static JsRegex,
+    /// A match contains one of these literals, so a line without any cannot match (exact prefilter).
+    needles: &'static [&'static str],
     /// Capture group holding the secret; 0 for the whole match.
     group: usize,
     confidence: f64,
@@ -18,6 +20,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "aws-access-key",
             name: "AWS access key id",
+            needles: &["AKIA", "ASIA", "ABIA", "ACCA"],
             re: crate::re!(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
             group: 1,
             confidence: 1.0,
@@ -25,6 +28,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "github-token",
             name: "GitHub token",
+            needles: &["gh", "github_pat_"],
             re: crate::re!(r"\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"),
             group: 1,
             confidence: 1.0,
@@ -32,6 +36,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "gitlab-token",
             name: "GitLab token",
+            needles: &["glpat-"],
             re: crate::re!(r"\b(glpat-[A-Za-z0-9_-]{20})\b"),
             group: 1,
             confidence: 1.0,
@@ -39,6 +44,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "slack-token",
             name: "Slack token or webhook",
+            needles: &["xox", "hooks.slack.com"],
             re: crate::re!(
                 r"\b(xox[abprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,})"
             ),
@@ -48,6 +54,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "stripe-key",
             name: "Stripe secret key",
+            needles: &["sk_", "rk_"],
             re: crate::re!(r"\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b"),
             group: 1,
             confidence: 1.0,
@@ -55,6 +62,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "openai-key",
             name: "OpenAI API key",
+            needles: &["T3BlbkFJ"],
             re: crate::re!(
                 r"\b(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,})\b"
             ),
@@ -64,6 +72,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "google-api-key",
             name: "Google API key",
+            needles: &["AIza"],
             re: crate::re!(r"\b(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
             group: 1,
             confidence: 1.0,
@@ -71,6 +80,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "private-key",
             name: "private key block",
+            needles: &["-----BEGIN"],
             re: crate::re!(
                 r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----)"
             ),
@@ -80,6 +90,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "jwt",
             name: "JSON Web Token",
+            needles: &["eyJ"],
             re: crate::re!(r"\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"),
             group: 1,
             confidence: 0.9,
@@ -111,6 +122,16 @@ fn generic_bare() -> &'static JsRegex {
         .unwrap()
     });
     &R
+}
+
+/// Every match of SECRET_KEY holds one of these words (ASCII, any case). Only decided for ASCII lines: the `i` flag
+/// may fold some non-ASCII letters, so other lines always run the regexes.
+fn may_hold_credential_key(line: &str) -> bool {
+    const WORDS: [&str; 8] = [
+        "passw", "pwd", "secret", "token", "api", "access", "private", "auth",
+    ];
+    let lower = line.to_ascii_lowercase();
+    WORDS.iter().any(|w| lower.contains(w))
 }
 
 const MIN_ENTROPY: f64 = 3.5;
@@ -229,6 +250,9 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
         let line = i as i64 + 1;
         let mut taken: Vec<(usize, usize)> = Vec::new();
         for p in &pats {
+            if !p.needles.iter().any(|n| line_text.contains(n)) {
+                continue;
+            }
             for m in match_all(p.re, &line_text) {
                 let value = m.get(p.group).unwrap_or_default();
                 let whole = units(&m.get(0).unwrap_or_default());
@@ -249,6 +273,9 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
                     vec![],
                 ));
             }
+        }
+        if line_text.is_ascii() && !may_hold_credential_key(&line_text) {
+            continue;
         }
         let quoted = generic_quoted();
         let generic: Vec<&JsRegex> = if env_like {
