@@ -411,6 +411,42 @@ fn declaration_text(sf: P<SourceFile>, node: P<Node>) -> String {
     out.join(" ")
 }
 
+/// Outermost bodies of functions, methods, constructors, accessors and arrows below n, in source order.
+fn body_spans(n: P<Node>, out: &mut Vec<(u32, u32, &'static str)>) {
+    for c in children(n) {
+        if ast::is_function_like(c)
+            && let Some(body) = c.body()
+        {
+            out.push((start(body), end(body), "body"));
+        } else {
+            body_spans(c, out);
+        }
+    }
+}
+
+/// What other files can see of a TypeScript file: its code tokens with every function body replaced by a marker
+/// (initializers, types, declarations and decorators stay), and the id, kind, export status, decorators and the
+/// checker's printed signature of every symbol (a signature carries a return type inferred from a body, and an id of
+/// an anonymous callback its line). Editing a body without changing any of these leaves it unchanged. A call that
+/// resolves through a type that prints the same from different declarations is the one case it cannot tell apart.
+pub fn interface_hash(sf: P<SourceFile>, symbols: &[SymbolFact]) -> String {
+    let mut bodies = Vec::new();
+    body_spans(sf.as_node(), &mut bodies);
+    let tokens = token_text(sf, 0, end(sf.as_node()), &bodies);
+    let mut parts = vec![js::quote(&tokens)];
+    for s in symbols {
+        parts.push(format!(
+            "[{},{},{},{},{}]",
+            js::quote(&s.id),
+            js::quote(&s.kind),
+            s.exported,
+            js::quote(&s.signature),
+            js::quote(&s.decorators.join(","))
+        ));
+    }
+    sha256(&parts.join(","))
+}
+
 /// Code tokens in [start, end), skipping comments and whitespace. Nested symbols are replaced by their kind, so a
 /// parent's hash does not change when a child changes or moves (anonymous callback ids carry their line).
 fn token_text(sf: P<SourceFile>, from: u32, to: u32, nested: &[(u32, u32, &str)]) -> String {

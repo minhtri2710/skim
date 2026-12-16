@@ -51,6 +51,18 @@ pub struct Workspace {
     pub config: RulesConfig,
     /// Hosts by service name from skim.workspace.yaml, in the file's key order.
     pub service_hosts: Vec<(String, Vec<String>)>,
+    discovered: DiscoveredFiles,
+}
+
+/// The files each project had when the index last discovered them, so one command lists them once. A clone starts
+/// empty: it is a different workspace load.
+#[derive(Debug, Default)]
+struct DiscoveredFiles(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+
+impl Clone for DiscoveredFiles {
+    fn clone(&self) -> Self {
+        DiscoveredFiles::default()
+    }
 }
 
 /// Project-relative posix path of an absolute path, or None when outside the directory.
@@ -177,6 +189,7 @@ pub fn load_workspace(root_dir: &str) -> Result<Workspace, String> {
         projects,
         config,
         service_hosts,
+        discovered: DiscoveredFiles::default(),
     })
 }
 
@@ -294,6 +307,24 @@ fn walk_files(dir: &str) -> Result<Vec<String>, String> {
 /// Files of a project as sorted project-relative posix paths: inside a git work tree the tracked and
 /// untracked-but-not-ignored files, otherwise a walk that skips build and dependency directories.
 pub fn discover_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
+    let files = list_files(ws, project)?;
+    ws.discovered
+        .0
+        .lock()
+        .unwrap()
+        .insert(project.name.clone(), files.clone());
+    Ok(files)
+}
+
+/// The files the last discover_files of the project found, or a fresh discovery when there was none.
+pub fn discovered_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
+    if let Some(files) = ws.discovered.0.lock().unwrap().get(&project.name) {
+        return Ok(files.clone());
+    }
+    discover_files(ws, project)
+}
+
+fn list_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
     let exclude: Vec<JsRegex> = ws
         .config
         .strings("exclude")

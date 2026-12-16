@@ -36,6 +36,7 @@ pub mod nav;
 pub mod npath;
 pub mod ops;
 pub mod output;
+pub mod par;
 pub mod refs;
 pub mod report;
 pub mod review;

@@ -1,16 +1,19 @@
 //! Incremental index of a workspace (src/index/indexer.ts): per project, a plan from the stat cache and Merkle
 //! hashes over the import graph, then one transaction that re-extracts changed files and rebuilds the links.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::js::{self, Value};
 use crate::jsre::JsRegex;
-use crate::lang::{self, Lang, layout::PackageLayout};
+use crate::lang::{
+    self, Lang,
+    layout::{PackageGroup, PackageLayout},
+};
 use crate::link::{Links, build_links};
 use crate::manifests::ManifestIndex;
-use crate::merkle::merkle_hashes;
+use crate::merkle::{Hashes, is_group_node, merkle_hashes};
 use crate::model::{
     EdgeFact, EffectFact, EntryPointFact, FileFact, ProjectFact, RefFact, SymbolFact, sha256,
 };
@@ -99,6 +102,9 @@ pub struct FileFacts {
     pub lsp_sites: Vec<lsp::LspSite>,
     /// The file has an effect without a kind, which the store refuses (frontend::KINDLESS_EFFECT_ERROR).
     pub kindless_effect: bool,
+    /// What other files extracted against this one can see of it (extract::symbols::interface_hash); None when
+    /// they see all of its content.
+    pub interface_hash: Option<String>,
 }
 
 /// The analysis of one workspace project, built from its discovered files.
@@ -166,10 +172,59 @@ struct ProjectPlan<'a> {
     languages: HashMap<String, Lang>,
     merkle: HashMap<String, String>,
     content_hashes: HashMap<String, String>,
+    /// The files to extract in the current round: those whose content changed or whose facts key moved.
     changed: Vec<String>,
+    /// Every file extracted so far, in this run.
+    extracted: BTreeSet<String>,
+    /// Files whose Merkle hash differs from the stored one.
+    moved: Vec<String>,
     /// In file order.
     stats: Vec<FileStat>,
     read: Vec<String>,
+    keys: KeyGraph,
+    /// The facts keys the files have now, given the interfaces extracted so far.
+    facts_key: HashMap<String, String>,
+}
+
+/// What decides whether a file's facts are current: the import graph with the hashes it is keyed by.
+struct KeyGraph {
+    salt: String,
+    /// Content hash of every node: the files, and the package group nodes (see merkle::is_group_node).
+    nodes: BTreeMap<String, String>,
+    /// What other files see of each node: its interface hash, or its content hash for files that show all of it.
+    interface: BTreeMap<String, String>,
+    succ: HashMap<String, Vec<String>>,
+    /// The facts key each file's stored or just extracted facts were made under.
+    produced: HashMap<String, String>,
+}
+
+impl KeyGraph {
+    fn hashes(&self) -> Hashes {
+        merkle_hashes(
+            &self.nodes,
+            &self.interface,
+            |n| self.succ[n].clone(),
+            &self.salt,
+        )
+    }
+
+    /// The files not yet extracted whose facts were made under another key than the one their file and the
+    /// interfaces it imports give now, sorted.
+    fn pending(
+        &self,
+        keys: &HashMap<String, String>,
+        files: &[String],
+        extracted: &BTreeSet<String>,
+    ) -> Vec<String> {
+        files
+            .iter()
+            .filter(|f| {
+                !extracted.contains(*f)
+                    && self.produced.get(*f).map(String::as_str) != Some(&keys[*f])
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 struct Stored {
@@ -180,7 +235,6 @@ struct Stored {
 
 struct Plan<'a> {
     projects: Vec<ProjectPlan<'a>>,
-    changed: Vec<String>,
     removed: Vec<String>,
     stored: HashMap<String, FileStat>,
 }
@@ -263,25 +317,6 @@ fn global_salt(
         hashed.join(",")
     );
     Ok(sha256(&json))
-}
-
-/// Union of two sorted lists, sorted, without duplicates.
-fn merge_sorted(a: Vec<String>, b: Vec<String>) -> Vec<String> {
-    if a.is_empty() {
-        return b;
-    }
-    if b.is_empty() {
-        return a;
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut seen = HashSet::new();
-    for x in a.into_iter().chain(b) {
-        if seen.insert(x.clone()) {
-            out.push(x);
-        }
-    }
-    js::sort_strings(&mut out);
-    out
 }
 
 fn plan_project<'a>(
@@ -372,17 +407,64 @@ fn plan_project<'a>(
             },
             deps_key: deps_key.clone(),
             deps,
+            interface_hash: String::new(),
+            facts_key: String::new(),
         });
     }
     // package siblings are derived per file while numbering: stored, they are quadratic in the files of one package
-    let edges_of = |file: &str| match languages[file] {
-        Lang::Known(name) if lang::is_syntax_language(Some(languages[file])) => {
-            merge_sorted(imports[file].clone(), layout.siblings(file, name))
+    let mut groups: HashMap<String, PackageGroup> = HashMap::new();
+    let mut file_edges: HashMap<&str, Vec<String>> = HashMap::new();
+    for file in &files {
+        let mut edges = imports[file].clone();
+        if let Lang::Known(name) = languages[file]
+            && lang::is_syntax_language(Some(languages[file]))
+        {
+            for g in layout.groups(file, name) {
+                edges.push(g.node.clone());
+                groups.insert(g.node.clone(), g);
+            }
         }
-        _ => imports[file].clone(),
+        file_edges.insert(file, edges);
+    }
+    let mut nodes = content_hashes.clone();
+    // a file other files see all of: its content; one whose interface was extracted keeps the stored one until it is
+    // extracted again (a changed file is extracted in the first round whatever the interface was)
+    let mut interface: BTreeMap<String, String> = content_hashes.clone();
+    let mut produced: HashMap<String, String> = HashMap::new();
+    for s in &stats {
+        let Some(p) = stored.stats.get(&s.path) else {
+            continue;
+        };
+        if languages[&s.path] == Lang::Known("typescript") {
+            interface.insert(s.path.clone(), p.interface_hash.clone());
+        }
+        produced.insert(s.path.clone(), p.facts_key.clone());
+    }
+    for node in groups.keys() {
+        nodes.insert(node.clone(), String::new());
+        interface.insert(node.clone(), String::new());
+    }
+    let mut succ: HashMap<String, Vec<String>> = file_edges
+        .into_iter()
+        .map(|(f, e)| (f.to_string(), e))
+        .collect();
+    for (node, g) in &groups {
+        succ.insert(node.clone(), layout.group_members(g));
+    }
+    let keys = KeyGraph {
+        salt,
+        nodes,
+        interface,
+        succ,
+        produced,
     };
-    let merkle = merkle_hashes(&content_hashes, edges_of, &salt);
-    let changed: Vec<String> = files
+    let Hashes {
+        mut merkle,
+        facts_key,
+    } = keys.hashes();
+    merkle.retain(|n, _| !is_group_node(n));
+    let changed = keys.pending(&facts_key, &files, &BTreeSet::new());
+    let moved: Vec<String> = files
         .iter()
         .filter(|f| stored.merkle.get(*f) != merkle.get(*f))
         .cloned()
@@ -396,8 +478,12 @@ fn plan_project<'a>(
         merkle,
         content_hashes: content_hashes.into_iter().collect(),
         changed,
+        extracted: BTreeSet::new(),
+        moved,
         stats,
         read,
+        keys,
+        facts_key,
     })
 }
 
@@ -424,11 +510,6 @@ fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<P
         projects.push(plan_project(ws, p, fe, &stored)?);
     }
     let current: HashSet<&String> = projects.iter().flat_map(|p| &p.files).collect();
-    let mut changed: Vec<String> = projects
-        .iter()
-        .flat_map(|p| p.changed.iter().cloned())
-        .collect();
-    js::sort_strings(&mut changed);
     let mut removed: Vec<String> = rows
         .iter()
         .map(|f| f.path.clone())
@@ -437,7 +518,6 @@ fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<P
     js::sort_strings(&mut removed);
     Ok(Plan {
         projects,
-        changed,
         removed,
         stored: stored.stats,
     })
@@ -449,6 +529,8 @@ fn same_stat(a: &FileStat, b: &FileStat) -> bool {
         && a.checked_ms == b.checked_ms
         && a.deps_key == b.deps_key
         && a.deps == b.deps
+        && a.interface_hash == b.interface_hash
+        && a.facts_key == b.facts_key
 }
 
 fn same_projects(ws: &Workspace, store: &Store) -> Result<bool, String> {
@@ -478,7 +560,11 @@ fn same_projects(ws: &Workspace, store: &Store) -> Result<bool, String> {
 /// True when the stored index does not match the workspace on disk.
 pub fn is_stale(ws: &Workspace, store: &Store, fe: &dyn Frontends) -> Result<bool, String> {
     let p = plan(ws, store, fe)?;
-    Ok(!p.changed.is_empty() || !p.removed.is_empty() || !same_projects(ws, store)?)
+    Ok(p.projects
+        .iter()
+        .any(|pp| !pp.changed.is_empty() || !pp.moved.is_empty())
+        || !p.removed.is_empty()
+        || !same_projects(ws, store)?)
 }
 
 /// Replaces uncertain scope call edges of the re-extracted files by language-server answers.
@@ -487,10 +573,10 @@ fn with_lsp(
     store: &Store,
     fe: &dyn Frontends,
     pp: &ProjectPlan,
+    round: &[String],
     facts: &mut HashMap<String, FileFacts>,
 ) -> Result<(Vec<String>, i64), String> {
-    let sites: Vec<lsp::LspSite> = pp
-        .changed
+    let sites: Vec<lsp::LspSite> = round
         .iter()
         .flat_map(|f| facts[f].lsp_sites.clone())
         .collect();
@@ -503,7 +589,7 @@ fn with_lsp(
         languages: &pp.languages,
     };
     let result = fe.resolve_lsp(ws, store, pp.wp, &ctx, &sites)?;
-    for file in &pp.changed {
+    for file in round {
         let own: Vec<EdgeFact> = result
             .edges
             .iter()
@@ -527,8 +613,55 @@ fn with_lsp(
     Ok((result.caveats, result.requests))
 }
 
+/// Extracts the files of a round, writing their facts as they come (with language-server answers, once the round's
+/// facts are all in). Returns what other files see of each: its interface hash, None when they see all of it.
+fn extract_round(
+    ws: &Workspace,
+    store: &Store,
+    fe: &dyn Frontends,
+    pp: &mut ProjectPlan,
+    round: &[String],
+    lsp_enabled: bool,
+) -> Result<(HashMap<String, Option<String>>, Vec<String>, i64), String> {
+    let languages = pp.languages.clone();
+    let view = PlanView {
+        wp: pp.wp,
+        languages: &languages,
+        content_hashes: &pp.content_hashes,
+        merkle: &pp.merkle,
+    };
+    let mut shown: HashMap<String, Option<String>> = HashMap::new();
+    if !lsp_enabled {
+        pp.frontend.extract(round, &languages, &mut |file, ff| {
+            shown.insert(file.to_string(), ff.interface_hash.clone());
+            view.write(store, file, &ff).map_err(|e| e.to_string())
+        })?;
+        return Ok((shown, Vec::new(), 0));
+    }
+    let mut facts: HashMap<String, FileFacts> = HashMap::new();
+    pp.frontend.extract(round, &languages, &mut |file, ff| {
+        facts.insert(file.to_string(), ff);
+        Ok(())
+    })?;
+    let (caveats, requests) = with_lsp(ws, store, fe, pp, round, &mut facts)?;
+    let view = PlanView {
+        wp: pp.wp,
+        languages: &languages,
+        content_hashes: &pp.content_hashes,
+        merkle: &pp.merkle,
+    };
+    for file in round {
+        shown.insert(file.clone(), facts[file].interface_hash.clone());
+        view.write(store, file, &facts[file])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok((shown, caveats, requests))
+}
+
 /// Incremental, idempotent index of every project of the workspace in one transaction: a failure keeps the
-/// previous index.
+/// previous index. A file is extracted when its content changed or the interface of anything it imports did (its
+/// facts key moved); extracting a file whose interface changed moves the keys of its importers, so extraction runs in
+/// rounds until no file is pending. Every file's Merkle hash is rewritten, as the check caches key on it.
 pub fn index_workspace(
     ws: &Workspace,
     store: &Store,
@@ -547,24 +680,6 @@ pub fn index_workspace(
             .and_then(|o| o.get("enabled")),
         Some(Value::Bool(true))
     );
-    let mut extracted: Option<Vec<HashMap<String, FileFacts>>> = None;
-    if lsp_enabled {
-        let mut all = Vec::new();
-        for pp in &mut p.projects {
-            let mut facts: HashMap<String, FileFacts> = HashMap::new();
-            let changed = pp.changed.clone();
-            pp.frontend
-                .extract(&changed, &pp.languages, &mut |file, ff| {
-                    facts.insert(file.to_string(), ff);
-                    Ok(())
-                })?;
-            let (c, r) = with_lsp(ws, store, fe, pp, &mut facts)?;
-            caveats.extend(c);
-            lsp_requests += r;
-            all.push(facts);
-        }
-        extracted = Some(all);
-    }
     let mut links: Option<Links> = None;
     store
         .transaction(|| -> Result<(), StoreError> {
@@ -576,7 +691,7 @@ pub fn index_workspace(
                     path: wp.path.clone(),
                 })?;
             }
-            for file in p.removed.iter().chain(&p.changed) {
+            for file in &p.removed {
                 store.delete_facts_for_file(file)?;
             }
             let live: HashSet<&str> = ws.projects.iter().map(|wp| wp.name.as_str()).collect();
@@ -585,43 +700,44 @@ pub fn index_workspace(
                     store.delete_project(&old.name)?;
                 }
             }
-            match &extracted {
-                Some(all) => {
-                    for (pp, facts) in p.projects.iter().zip(all) {
-                        let view = PlanView {
-                            wp: pp.wp,
-                            languages: &pp.languages,
-                            content_hashes: &pp.content_hashes,
-                            merkle: &pp.merkle,
-                        };
-                        for file in &pp.changed {
-                            view.write(store, file, &facts[file])?;
-                        }
+            for pp in &mut p.projects {
+                loop {
+                    let round = std::mem::take(&mut pp.changed);
+                    if round.is_empty() {
+                        break;
                     }
-                }
-                None => {
-                    for pp in &mut p.projects {
-                        let changed = pp.changed.clone();
-                        let languages = pp.languages.clone();
-                        let (wp, ch, mk) = (pp.wp, &pp.content_hashes, &pp.merkle);
-                        let view = PlanView {
-                            wp,
-                            languages: &languages,
-                            content_hashes: ch,
-                            merkle: mk,
+                    for file in &round {
+                        store.delete_facts_for_file(file)?;
+                    }
+                    let (shown, c, r) = extract_round(ws, store, fe, pp, &round, lsp_enabled)?;
+                    caveats.extend(c);
+                    lsp_requests += r;
+                    for file in round {
+                        let seen = match shown.get(&file) {
+                            Some(Some(h)) => h.clone(),
+                            _ => pp.content_hashes[&file].clone(),
                         };
-                        pp.frontend.extract(&changed, &languages, &mut |file, ff| {
-                            view.write(store, file, &ff).map_err(|e| e.to_string())
-                        })?;
+                        pp.keys.interface.insert(file.clone(), seen);
+                        pp.extracted.insert(file);
+                    }
+                    pp.facts_key = pp.keys.hashes().facts_key;
+                    pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
+                }
+                // files that kept their facts: the Merkle hash the check caches key on follows what they import
+                for file in &pp.moved {
+                    if !pp.extracted.contains(file) {
+                        store.update_merkle_hash(file, &pp.merkle[file])?;
                     }
                 }
             }
             // the stat cache of every indexed file: rewritten when re-extracted or its stat moved
-            let changed: HashSet<&String> = p.changed.iter().collect();
-            for pp in &p.projects {
-                for s in &pp.stats {
+            for pp in &mut p.projects {
+                for s in &mut pp.stats {
+                    s.interface_hash = pp.keys.interface[&s.path].clone();
+                    s.facts_key = pp.facts_key[&s.path].clone();
                     let prev = p.stored.get(&s.path);
-                    if changed.contains(&s.path) || prev.is_none_or(|prev| !same_stat(prev, s)) {
+                    if pp.extracted.contains(&s.path) || prev.is_none_or(|prev| !same_stat(prev, s))
+                    {
                         store.upsert_file_stat(s)?;
                     }
                 }
@@ -647,9 +763,15 @@ pub fn index_workspace(
         .flat_map(|pp| pp.read.iter().cloned())
         .collect();
     js::sort_strings(&mut read);
+    let mut reextracted: Vec<String> = p
+        .projects
+        .iter()
+        .flat_map(|pp| pp.extracted.iter().cloned())
+        .collect();
+    js::sort_strings(&mut reextracted);
     Ok(IndexReport {
         scanned: p.projects.iter().map(|pp| pp.files.len()).sum(),
-        reextracted: p.changed,
+        reextracted,
         removed: p.removed,
         symbols: counts["symbols"],
         edges: counts["edges"],

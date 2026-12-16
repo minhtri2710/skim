@@ -108,65 +108,232 @@ pub fn strongly_connected_components(
         .collect()
 }
 
-/// Merkle hash per file: sha256(JSON [salt, sorted "path:contentHash" of members, sorted hashes of imported SCCs]).
+/// A node that stands for a group of files (its name starts with NUL, which no path does) joins the graph so a
+/// package of n files that all see each other has n + 1 edges, not n squared. It is in the strongly connected
+/// component of the files it connects but not in its hash: the hashes are those of the files with an edge to each
+/// other.
+pub fn is_group_node(name: &str) -> bool {
+    name.starts_with('\0')
+}
+
+/// The hashes of every file of an import graph.
+pub struct Hashes {
+    /// Per file, sha256(JSON [salt, sorted "path:contentHash" of the members of its SCC, sorted merkle hashes of the
+    /// SCCs it imports]): changes with the content of anything the file reaches.
+    pub merkle: HashMap<String, String>,
+    /// Per file, sha256 of its own content hash and the interface hashes of its SCC and of everything it imports:
+    /// changes only with its own content and the interface of what it reaches (see interface_hash of the extractor).
+    pub facts_key: HashMap<String, String>,
+}
+
+/// Merkle hashes and facts keys. Group nodes (see is_group_node) are in content_hashes with any hash, and in the
+/// results too.
 pub fn merkle_hashes(
     content_hashes: &BTreeMap<String, String>,
+    interface_hashes: &BTreeMap<String, String>,
     imports: impl Fn(&str) -> Vec<String>,
     salt: &str,
-) -> HashMap<String, String> {
+) -> Hashes {
     let files: Vec<String> = content_hashes.keys().cloned().collect();
     let (names, succ) = number(&files, imports);
     let mut scc_of = vec![0usize; names.len()];
-    let mut hashes: Vec<String> = Vec::new();
+    // per component: its merkle hash, its interface merkle hash, and what its members' facts keys share
+    let mut merkle: Vec<String> = Vec::new();
+    let mut interface: Vec<String> = Vec::new();
+    let mut shared: Vec<String> = Vec::new();
+    let arr = |v: &[String]| {
+        format!(
+            "[{}]",
+            v.iter().map(|s| js::quote(s)).collect::<Vec<_>>().join(",")
+        )
+    };
     for scc in scc_ids(&succ) {
-        let id = hashes.len();
+        let id = merkle.len();
         for &m in &scc {
             scc_of[m as usize] = id;
         }
-        let members: Vec<String> = scc
-            .iter()
-            .map(|&m| {
-                format!(
-                    "{}:{}",
-                    names[m as usize], content_hashes[&names[m as usize]]
-                )
-            })
-            .collect();
-        let mut deps: Vec<&String> = Vec::new();
+        let members_of = |hashes: &BTreeMap<String, String>| -> Vec<String> {
+            scc.iter()
+                .filter(|&&m| !is_group_node(&names[m as usize]))
+                .map(|&m| format!("{}:{}", names[m as usize], hashes[&names[m as usize]]))
+                .collect()
+        };
+        let (content, shown) = (members_of(content_hashes), members_of(interface_hashes));
+        let mut deps: Vec<usize> = Vec::new();
         for &m in &scc {
             for &d in &succ[m as usize] {
                 let dep = scc_of[d as usize];
                 if dep != id {
-                    deps.push(&hashes[dep]);
+                    deps.push(dep);
                 }
             }
         }
-        deps.sort_unstable();
-        deps.dedup();
-        let arr = |v: &[String]| {
-            format!(
-                "[{}]",
-                v.iter().map(|s| js::quote(s)).collect::<Vec<_>>().join(",")
-            )
+        let hashes_of = |of: &[String]| -> Vec<String> {
+            let mut v: Vec<&String> = deps.iter().map(|&d| &of[d]).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.into_iter().cloned().collect()
         };
-        let deps: Vec<String> = deps.into_iter().cloned().collect();
-        hashes.push(sha256(&format!(
-            "[{},{},{}]",
-            js::quote(salt),
-            arr(&members),
-            arr(&deps)
-        )));
+        let one = |members: &[String], deps: &[String]| {
+            sha256(&format!(
+                "[{},{},{}]",
+                js::quote(salt),
+                arr(members),
+                arr(deps)
+            ))
+        };
+        let interface_deps = hashes_of(&interface);
+        shared.push(one(&shown, &interface_deps));
+        merkle.push(one(&content, &hashes_of(&merkle)));
+        interface.push(one(&shown, &interface_deps));
     }
-    names
+    let per_file = |of: &[String]| -> HashMap<String, String> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.clone(), of[scc_of[i]].clone()))
+            .collect()
+    };
+    let facts_key = names
         .iter()
         .enumerate()
-        .map(|(i, f)| (f.clone(), hashes[scc_of[i]].clone()))
-        .collect()
+        .map(|(i, f)| {
+            let own = format!("{f}:{}", content_hashes[f]);
+            (
+                f.clone(),
+                sha256(&format!(
+                    "[{},{}]",
+                    js::quote(&shared[scc_of[i]]),
+                    js::quote(&own)
+                )),
+            )
+        })
+        .collect();
+    Hashes {
+        merkle: per_file(&merkle),
+        facts_key,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group node in place of the edges between the files it connects hashes every file as the edges would.
+    #[test]
+    fn group_nodes_hash_as_edges() {
+        let ch: BTreeMap<String, String> = ["a", "b", "c", "x", "\0g"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), i.to_string()))
+            .collect();
+        let mut plain = ch.clone();
+        plain.remove("\0g");
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // a, b see each other; c sees both without being seen; x imports a
+        let with_group = |n: &str| match n {
+            "\0g" => list(&["a", "b"]),
+            "a" | "b" => list(&["\0g"]),
+            "c" => list(&["\0g", "x"]),
+            "x" => list(&["a"]),
+            _ => vec![],
+        };
+        let direct = |n: &str| match n {
+            "a" => list(&["b"]),
+            "b" => list(&["a"]),
+            "c" => list(&["a", "b", "x"]),
+            "x" => list(&["a"]),
+            _ => vec![],
+        };
+        let (g, d) = (
+            merkle_hashes(&ch, &ch, with_group, "s"),
+            merkle_hashes(&plain, &plain, direct, "s"),
+        );
+        for (f, h) in &d.merkle {
+            assert_eq!(&g.merkle[f], h, "{f}");
+        }
+        for (f, h) in &d.facts_key {
+            assert_eq!(&g.facts_key[f], h, "{f}");
+        }
+    }
+
+    /// A change that leaves a file's interface alone changes its own facts key and the Merkle hashes of what reaches
+    /// it, and no other facts key; a change of the interface changes the facts key of everything that reaches it.
+    #[test]
+    fn facts_keys_follow_interfaces() {
+        let names = ["a", "b", "c", "d"];
+        // a imports b imports c; d imports nothing
+        let imports = |n: &str| match n {
+            "a" => vec!["b".to_string()],
+            "b" => vec!["c".to_string()],
+            _ => vec![],
+        };
+        let map = |v: [&str; 4]| -> BTreeMap<String, String> {
+            names
+                .iter()
+                .zip(v)
+                .map(|(n, h)| (n.to_string(), h.to_string()))
+                .collect()
+        };
+        let base = merkle_hashes(
+            &map(["1", "2", "3", "4"]),
+            &map(["i1", "i2", "i3", "i4"]),
+            imports,
+            "s",
+        );
+        let body = merkle_hashes(
+            &map(["1", "2", "3x", "4"]),
+            &map(["i1", "i2", "i3", "i4"]),
+            imports,
+            "s",
+        );
+        let signature = merkle_hashes(
+            &map(["1", "2", "3x", "4"]),
+            &map(["i1", "i2", "i3x", "i4"]),
+            imports,
+            "s",
+        );
+        let changed =
+            |a: &Hashes, b: &Hashes, of: fn(&Hashes) -> &HashMap<String, String>| -> Vec<&str> {
+                names
+                    .iter()
+                    .copied()
+                    .filter(|n| of(a)[*n] != of(b)[*n])
+                    .collect()
+            };
+        assert_eq!(changed(&base, &body, |h| &h.facts_key), ["c"]);
+        assert_eq!(changed(&base, &body, |h| &h.merkle), ["a", "b", "c"]);
+        assert_eq!(
+            changed(&base, &signature, |h| &h.facts_key),
+            ["a", "b", "c"]
+        );
+    }
+
+    /// Files of an import cycle see each other's interfaces, not each other's bodies.
+    #[test]
+    fn a_body_edit_in_a_cycle_moves_one_facts_key() {
+        let map = |v: [&str; 3]| -> BTreeMap<String, String> {
+            ["a", "b", "c"]
+                .iter()
+                .zip(v)
+                .map(|(n, h)| (n.to_string(), h.to_string()))
+                .collect()
+        };
+        let imports = |n: &str| match n {
+            "a" => vec!["b".to_string()],
+            "b" => vec!["a".to_string()],
+            "c" => vec!["a".to_string()],
+            _ => vec![],
+        };
+        let shown = map(["i1", "i2", "i3"]);
+        let base = merkle_hashes(&map(["1", "2", "3"]), &shown, imports, "s");
+        let body = merkle_hashes(&map(["1x", "2", "3"]), &shown, imports, "s");
+        let moved: Vec<&str> = ["a", "b", "c"]
+            .into_iter()
+            .filter(|n| base.facts_key[*n] != body.facts_key[*n])
+            .collect();
+        assert_eq!(moved, ["a"]);
+    }
 
     /// Expected values from the reference (src/index/merkle.ts run under bun on the same graph).
     #[test]
@@ -193,7 +360,13 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.into_iter().map(str::to_string).collect()))
         .collect();
-        let got = merkle_hashes(&ch, |n| imports.get(n).cloned().unwrap_or_default(), "salt");
+        let got = merkle_hashes(
+            &ch,
+            &ch,
+            |n| imports.get(n).cloned().unwrap_or_default(),
+            "salt",
+        )
+        .merkle;
         for (k, v) in w.get("hashes").unwrap().as_object().unwrap().iter() {
             assert_eq!(got[&k], v.as_str().unwrap(), "{k}");
         }

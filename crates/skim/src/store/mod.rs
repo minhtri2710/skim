@@ -1,8 +1,9 @@
 //! The SQLite index (src/store/db.ts): schema v1, identical DDL, upserts keyed like the reference, and the reads
 //! callers rely on in the reference's row order.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -79,6 +80,10 @@ pub struct FileStat {
     pub checked_ms: f64,
     pub deps_key: String,
     pub deps: Vec<String>,
+    /// What other files can see of this one; see schema.sql.
+    pub interface_hash: String,
+    /// Hash of what the file's facts were extracted from; see schema.sql.
+    pub facts_key: String,
 }
 
 /// A reference or a non-import edge reduced to what a use of its target needs.
@@ -323,18 +328,89 @@ fn cell(v: ValueRef) -> Value {
 pub struct Store {
     pub db: Connection,
     tx_depth: Cell<u32>,
+    shared: RefCell<Shared>,
+}
+
+/// Whole-table reads the check phases each repeat, kept until the connection changes a row (total_changes counts
+/// every write, cascades and triggers included, rolled back or not) or another connection commits (data_version).
+#[derive(Default)]
+struct Shared {
+    changes: (u64, i64),
+    files: Option<Arc<Vec<FileFact>>>,
+    symbols: Option<Arc<Vec<SymbolFact>>>,
+    imports: Option<Arc<Vec<EdgeFact>>>,
 }
 
 impl Store {
     fn new(db: Connection) -> Result<Store> {
         db.execute_batch("PRAGMA foreign_keys = ON")?;
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;")?;
+        db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
         init_schema(&db)?;
         Ok(Store {
             db,
             tx_depth: Cell::new(0),
+            shared: RefCell::new(Shared::default()),
         })
+    }
+
+    /// A read-only connection to the same index file, for phases that run beside others; None for an in-memory
+    /// index, which one connection owns.
+    pub fn reader(&self) -> Result<Option<Store>> {
+        let Some(path) = self.db.path().filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
+        let db = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.execute_batch("PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
+        Ok(Some(Store {
+            db,
+            tx_depth: Cell::new(0),
+            shared: RefCell::new(Shared::default()),
+        }))
+    }
+
+    /// Runs read for the shared table of pick, or returns what it read since the last change.
+    fn shared_read<T>(
+        &self,
+        pick: impl Fn(&mut Shared) -> &mut Option<Arc<Vec<T>>>,
+        read: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<Arc<Vec<T>>> {
+        let changes = (
+            self.db.total_changes(),
+            self.db
+                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))?,
+        );
+        let mut shared = self.shared.borrow_mut();
+        if shared.changes != changes {
+            *shared = Shared {
+                changes,
+                ..Shared::default()
+            };
+        }
+        if let Some(v) = pick(&mut shared) {
+            return Ok(v.clone());
+        }
+        let v = Arc::new(read()?);
+        *pick(&mut shared) = Some(v.clone());
+        Ok(v)
+    }
+
+    /// list_files, shared between the readers of one unchanged index.
+    pub fn files(&self) -> Result<Arc<Vec<FileFact>>> {
+        self.shared_read(|s| &mut s.files, || self.list_files())
+    }
+
+    /// list_symbols(None), shared between the readers of one unchanged index.
+    pub fn symbols(&self) -> Result<Arc<Vec<SymbolFact>>> {
+        self.shared_read(|s| &mut s.symbols, || self.list_symbols(None))
+    }
+
+    /// list_edges(Some("imports")), shared between the readers of one unchanged index.
+    pub fn import_facts(&self) -> Result<Arc<Vec<EdgeFact>>> {
+        self.shared_read(|s| &mut s.imports, || self.list_edges(Some("imports")))
     }
 
     /// Runs f in one transaction (a savepoint when nested); rolls back when it fails.
@@ -667,11 +743,11 @@ impl Store {
     }
 
     /// Distinct targets of the references whose provenance detail is detail, unordered.
-    pub fn ref_targets(&self, detail: &str) -> Result<Vec<String>> {
-        let mut st = self
-            .db
-            .prepare_cached("SELECT DISTINCT to_id FROM refs WHERE prov_detail = ?1")?;
-        let rows = st.query_map([detail], |r| r.get(0))?;
+    pub fn dynamic_member_targets(&self) -> Result<Vec<String>> {
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT DISTINCT to_id FROM refs WHERE prov_detail = '{DYNAMIC_MEMBER_ACCESS}'"
+        ))?;
+        let rows = st.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -902,6 +978,8 @@ impl Store {
                 checked_ms: r.get("checked_ms")?,
                 deps_key: r.get("deps_key")?,
                 deps: json_strings(&deps),
+                interface_hash: r.get("interface_hash")?,
+                facts_key: r.get("facts_key")?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -910,11 +988,19 @@ impl Store {
     pub fn upsert_file_stat(&self, s: &FileStat) -> Result<()> {
         self.db
             .prepare_cached(
-                "INSERT INTO file_stats (path, size, mtime_ms, checked_ms, deps_key, deps) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO file_stats (path, size, mtime_ms, checked_ms, deps_key, deps, interface_hash, facts_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, checked_ms = excluded.checked_ms,
-           deps_key = excluded.deps_key, deps = excluded.deps",
+           deps_key = excluded.deps_key, deps = excluded.deps, interface_hash = excluded.interface_hash, facts_key = excluded.facts_key",
             )?
-            .execute(params![s.path, s.size as i64, s.mtime_ms, s.checked_ms, s.deps_key, json_array(&s.deps)])?;
+            .execute(params![s.path, s.size as i64, s.mtime_ms, s.checked_ms, s.deps_key, json_array(&s.deps), s.interface_hash, s.facts_key])?;
+        Ok(())
+    }
+
+    /// Sets the Merkle hash of a file whose facts stay as they are.
+    pub fn update_merkle_hash(&self, path: &str, merkle_hash: &str) -> Result<()> {
+        self.db
+            .prepare_cached("UPDATE files SET merkle_hash = ?2 WHERE path = ?1")?
+            .execute(params![path, merkle_hash])?;
         Ok(())
     }
 

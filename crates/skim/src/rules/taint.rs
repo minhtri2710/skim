@@ -370,7 +370,7 @@ pub fn taint_findings(
     ]);
     let mut cache = CheckCache::new(store, "taint", &settings)?;
     let mut per_file: Vec<Vec<FindingFact>> = Vec::new();
-    let files = store.list_files().map_err(se)?;
+    let files = store.files().map_err(se)?;
     let sites: OnceCell<CallSites> = OnceCell::new();
     let mut symbols_of: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     let mut symbols = |file: &str| -> Result<Vec<SymbolFact>, String> {

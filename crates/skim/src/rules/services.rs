@@ -276,7 +276,7 @@ fn boundary_findings(
         .map(|a| JsRegex::new(a, ""))
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
-    for e in import_edges(&store.list_edges(Some("imports")).map_err(se)?) {
+    for e in import_edges(&store.import_facts().map_err(se)?) {
         let Some(to_file) = e.to_file.as_deref() else {
             continue;
         };

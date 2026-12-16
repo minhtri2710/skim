@@ -12,7 +12,7 @@ use crate::extract::entrypoints::extract_entry_points;
 use crate::extract::modules::ModuleResolver;
 use crate::extract::program::Project;
 use crate::extract::refs::RefExtractor;
-use crate::extract::symbols::{Checkers, SymbolTable};
+use crate::extract::symbols::{Checkers, SymbolTable, interface_hash};
 use crate::lang::catalog::{Catalog, compile_catalog};
 use crate::lang::sql::sql_file_facts;
 use crate::lang::syntax::SyntaxProject;
@@ -135,6 +135,7 @@ impl ProjectFrontend for NativeProject<'_> {
                         entry_points: f.entry_points,
                         lsp_sites: f.lsp_sites,
                         kindless_effect: false,
+                        interface_hash: None,
                     },
                 )?;
                 continue;
@@ -169,14 +170,22 @@ impl ProjectFrontend for NativeProject<'_> {
             edges.extend(file_calls.edges.iter().cloned());
             edges.extend(entry.edges);
             let effects = extract_effects(project, file, &file_calls, &calls, &cx, &self.catalog)?;
+            let own_symbols = symbols.for_file(file, &cx)?.symbols.clone();
             let facts = FileFacts {
-                symbols: symbols.for_file(file, &cx)?.symbols.clone(),
+                symbols: own_symbols.clone(),
                 edges,
                 refs: refs.for_file(file)?,
                 effects: effects.effects,
                 entry_points: entry.entry_points,
                 lsp_sites: Vec::new(),
                 kindless_effect: effects.kindless,
+                // JSDoc types are comments, which the token fingerprint skips: a JavaScript file shows all of it
+                interface_hash: (l == Lang::Known("typescript")).then(|| {
+                    interface_hash(
+                        project.source_file(file).expect("indexed file"),
+                        &own_symbols,
+                    )
+                }),
             };
             emit(file, facts)?;
             if order

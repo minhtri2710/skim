@@ -1,6 +1,6 @@
 //! Workspace file access shared by the read commands (src/nav/files.ts).
 
-use crate::workspace::{Workspace, discover_files};
+use crate::workspace::{Workspace, discovered_files};
 
 /// Larger files are not read as text (generated bundles, data dumps).
 const MAX_TEXT_BYTES: u64 = 1_000_000;
@@ -10,7 +10,7 @@ pub fn workspace_files(ws: &Workspace) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for p in &ws.projects {
         out.extend(
-            discover_files(ws, p)?
+            discovered_files(ws, p)?
                 .into_iter()
                 .map(|f| format!("{}{f}", p.prefix)),
         );

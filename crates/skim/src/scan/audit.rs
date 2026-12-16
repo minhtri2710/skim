@@ -163,11 +163,11 @@ pub fn vuln_findings(
     cache_root: &str,
 ) -> Result<Vec<FindingFact>, String> {
     let cache = OsvCache::new(cache_root);
-    let imports = import_edges(
-        &store
-            .list_edges(Some("imports"))
-            .map_err(|e| e.to_string())?,
-    );
+    // no audit has filled the cache: no package has a cached result, so nothing is reported
+    if !cache.dir.exists() {
+        return Ok(Vec::new());
+    }
+    let imports = import_edges(&store.import_facts().map_err(|e| e.to_string())?);
     let mut reached: Option<HashSet<String>> = None;
     let mut out = Vec::new();
     for pkg in locked_packages(ws)? {

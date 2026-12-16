@@ -19,13 +19,18 @@ CREATE INDEX files_project ON files(project);
 -- match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
 -- deps (a JSON array) are the project files it depends on (resolved imports, and same-package files for the
 -- tree-sitter languages), valid while deps_key (salt and file listing) is unchanged.
+-- interface_hash is what other files can see of this one (its content for languages whose files see each other's
+-- text), and facts_key hashes the file's own content with the interface hashes of everything it imports,
+-- transitively: the file's facts are current while its facts_key is.
 CREATE TABLE file_stats (
   path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
   size INTEGER NOT NULL,
   mtime_ms REAL NOT NULL,
   checked_ms REAL NOT NULL,
   deps_key TEXT NOT NULL,
-  deps TEXT NOT NULL
+  deps TEXT NOT NULL,
+  interface_hash TEXT NOT NULL,
+  facts_key TEXT NOT NULL
 ) STRICT;
 
 -- Per-file results of the check phases that analyze one file at a time: machine-local, not facts, so left out of
@@ -56,6 +61,8 @@ CREATE TABLE symbols (
 ) STRICT;
 CREATE INDEX symbols_file ON symbols(file);
 CREATE INDEX symbols_name ON symbols(name);
+-- table and view symbols in id order: the links of every index read only these
+CREATE INDEX symbols_tables ON symbols(id) WHERE kind IN ('table', 'view');
 
 -- Symbol search: the lowercased (String.prototype.toLowerCase) name and id of every symbol, rowid = symbols.rowid,
 -- written with the symbol (Store.upsertSymbol) and deleted with it. Trigrams answer prefix and substring GLOBs
@@ -103,6 +110,8 @@ CREATE TABLE refs (
   PRIMARY KEY (prov_file, start_line, start_col, to_id)
 ) STRICT;
 CREATE INDEX refs_to ON refs(to_id);
+-- the targets read by a computed member name: unused-member checks skip their classes (Store.ref_targets)
+CREATE INDEX refs_dynamic ON refs(to_id) WHERE prov_detail = 'dynamic member access';
 -- every foreign key's child column leads an index: deleting or (with deferred keys, while any violation is
 -- outstanding) inserting a symbol looks up its children, a full scan of refs without this
 CREATE INDEX refs_from ON refs(from_id);

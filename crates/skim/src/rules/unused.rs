@@ -11,8 +11,7 @@ use crate::js::{self, Object, Value};
 use crate::jsre::JsRegex;
 use crate::lang::catalog::LIFECYCLE_MEMBERS;
 use crate::model::{
-    DYNAMIC_MEMBER_ACCESS, EntryPointFact, FileFact, FindingFact, Location, MODULE_NAME,
-    SymbolFact, finding_id,
+    EntryPointFact, FileFact, FindingFact, Location, MODULE_NAME, SymbolFact, finding_id,
 };
 use crate::nav::files::{read_text, workspace_files};
 use crate::npath;
@@ -256,7 +255,7 @@ fn parent_id(s: &SymbolFact) -> Option<String> {
 
 /// Classes and enums whose members some code reads by a computed name (this[key], getattr(self, name), Object.values(E)), sorted.
 pub fn dynamic_member_targets(store: &Store) -> Result<Vec<String>, String> {
-    let mut v = store.ref_targets(DYNAMIC_MEMBER_ACCESS).map_err(se)?;
+    let mut v = store.dynamic_member_targets().map_err(se)?;
     js::sort_strings(&mut v);
     Ok(v)
 }
@@ -264,7 +263,7 @@ pub fn dynamic_member_targets(store: &Store) -> Result<Vec<String>, String> {
 /// The index tables the unused rules read, each read once per run.
 struct Facts {
     languages: HashMap<String, String>,
-    symbols: Vec<SymbolFact>,
+    symbols: std::sync::Arc<Vec<SymbolFact>>,
     uses: Vec<Use>,
     dynamic: HashSet<String>,
     entry_points: Vec<EntryPointFact>,
@@ -368,7 +367,7 @@ fn member_findings(ctx: &MemberContext) -> Vec<FindingFact> {
         .flat_map(|m| public_entries(m, ctx.known))
         .collect();
     let mut public_api: HashSet<&str> = HashSet::new();
-    for s in &facts.symbols {
+    for s in facts.symbols.iter() {
         if s.exported && public_files.contains(&s.file) {
             public_api.insert(&s.id);
         }
@@ -380,7 +379,7 @@ fn member_findings(ctx: &MemberContext) -> Vec<FindingFact> {
     }
 
     let mut candidates: Vec<Candidate> = Vec::new();
-    for s in &facts.symbols {
+    for s in facts.symbols.iter() {
         if !MEMBER_KINDS.contains(&s.kind.as_str())
             || is_declaration(&s.file)
             || ctx.unreachable.contains(&s.file)
@@ -436,7 +435,7 @@ fn member_findings(ctx: &MemberContext) -> Vec<FindingFact> {
 
     // members sharing a name in one class (a getter and its setter, Java overloads) are used together
     let mut used_names: HashSet<String> = HashSet::new();
-    for s in &facts.symbols {
+    for s in facts.symbols.iter() {
         if let Some(pid) = parent_id(s)
             && used.contains(s.id.as_str())
         {
@@ -533,19 +532,32 @@ fn mention_index<'a>(
         guarded.iter().map(|c| family(Some(&c.language))).collect();
     let mut seen: HashMap<String, Vec<(String, i64)>> = HashMap::new();
     if !names.is_empty() {
-        for (file, language) in &ctx.facts.languages {
-            if !families.contains(&family(Some(language))) {
-                continue;
-            }
+        let files: Vec<&String> = ctx
+            .facts
+            .languages
+            .iter()
+            .filter(|(_, language)| families.contains(&family(Some(language))))
+            .map(|(file, _)| file)
+            .collect();
+        // the files are read and scanned on several threads; hits are merged in file order
+        let hits = crate::par::map(&files, |file| {
             let text = read_text(ctx.ws, file).unwrap_or_default();
+            let mut found: Vec<(&str, i64)> = Vec::new();
             for (i, line) in text.split('\n').enumerate() {
                 for w in words(line) {
-                    if names.contains(w) {
-                        seen.entry(w.to_string())
-                            .or_default()
-                            .push((file.clone(), i as i64 + 1));
+                    if let Some(name) = names.get(w) {
+                        found.push((name, i as i64 + 1));
                     }
                 }
+            }
+            found
+                .into_iter()
+                .map(|(w, line)| (w.to_string(), line))
+                .collect::<Vec<_>>()
+        });
+        for (file, found) in files.iter().zip(hits) {
+            for (w, line) in found {
+                seen.entry(w).or_default().push(((*file).clone(), line));
             }
         }
     }
@@ -820,18 +832,35 @@ pub fn unused_findings(
         .map(|r| JsRegex::new(r, ""))
         .collect::<Result<_, _>>()?;
     let pkgs = manifests(ws, &all);
-    let indexed: Vec<FileFact> = store.list_files().map_err(se)?;
+    let indexed = store.files().map_err(se)?;
+    // the uses are the largest read: loaded on a connection of their own, beside the rest
+    let uses_reader = store.reader().map_err(se)?;
+    let (uses, loaded) = std::thread::scope(|scope| {
+        let uses = uses_reader.map(|s| scope.spawn(move || s.list_uses()));
+        let rest = (|| -> Result<_, String> {
+            Ok((
+                store.symbols().map_err(se)?,
+                dynamic_member_targets(store)?,
+                store.list_entry_points().map_err(se)?,
+                import_edges(&store.import_facts().map_err(se)?),
+            ))
+        })();
+        (uses.map(|h| h.join().expect("uses read")), rest)
+    });
+    let (symbols, dynamic, entry_points, edges): (_, _, _, Vec<ImportEdge>) = loaded?;
     let facts = Facts {
         languages: indexed
             .iter()
             .map(|f| (f.path.clone(), f.language.clone()))
             .collect(),
-        symbols: store.list_symbols(None).map_err(se)?,
-        uses: store.list_uses().map_err(se)?,
-        dynamic: dynamic_member_targets(store)?.into_iter().collect(),
-        entry_points: store.list_entry_points().map_err(se)?,
+        symbols,
+        uses: match uses {
+            Some(u) => u.map_err(se)?,
+            None => store.list_uses().map_err(se)?,
+        },
+        dynamic: dynamic.into_iter().collect(),
+        entry_points,
     };
-    let edges: Vec<ImportEdge> = import_edges(&store.list_edges(Some("imports")).map_err(se)?);
     let analyzed: HashSet<&str> = facts
         .symbols
         .iter()
@@ -962,7 +991,7 @@ pub fn unused_findings(
             .filter(|f| is_ts_family(&f.language))
             .map(|f| f.path.as_str())
             .collect();
-        for s in &facts.symbols {
+        for s in facts.symbols.iter() {
             if !s.exported
                 || !EXPORT_KINDS.contains(&s.kind.as_str())
                 || s.id[s.file.len() + 1..].contains('.')

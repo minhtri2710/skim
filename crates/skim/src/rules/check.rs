@@ -28,25 +28,40 @@ pub fn run_checks(
 ) -> Result<Vec<FindingFact>, String> {
     let config = &ws.config;
     let source = SourceView::new(ws);
-    let taint = taint_findings(ws, store, &source, config)?;
-    let idempotency = idempotency_findings(graph, &source, config)?;
-    let patterns = pattern_findings(ws, store, &source, config)?;
-    // the rules that read statements through the compiler are done: free its programs before the rest run
-    source.release();
+    // unused and the package rules only read the index: with a file-backed index they run beside the other phases
+    // on their own connections, and their findings join in the same order
+    let unused_reader = store.reader().map_err(|e| e.to_string())?;
+    let packages_reader = store.reader().map_err(|e| e.to_string())?;
+    let (unused_result, packages_result, rest) = std::thread::scope(|scope| {
+        let unused = unused_reader.map(|s| scope.spawn(move || unused_findings(ws, &s, config)));
+        let packages =
+            packages_reader.map(|s| scope.spawn(move || package_findings(&s, ws, config)));
+        let rest = run_rest(ws, store, cache_root, graph, &source);
+        (
+            unused.map(|h| h.join().expect("unused phase")),
+            packages.map(|h| h.join().expect("packages phase")),
+            rest,
+        )
+    });
+    let (taint, idempotency, patterns, arch, scan, vuln, services) = rest?;
+    let unused = match unused_result {
+        Some(r) => r?,
+        None => unused_findings(ws, store, config)?,
+    };
+    let packages = match packages_result {
+        Some(r) => r?,
+        None => package_findings(store, ws, config)?,
+    };
     let mut findings: Vec<FindingFact> = Vec::new();
-    findings.extend(forbidden_findings(store, config)?);
-    findings.extend(layer_findings(store, config)?);
-    findings.extend(cycle_findings(store, config)?);
-    findings.extend(allowed_findings(store, config)?);
-    findings.extend(reachable_findings(store, config)?);
-    findings.extend(package_findings(store, ws, config)?);
-    findings.extend(unused_findings(ws, store, config)?);
+    findings.extend(arch);
+    findings.extend(packages);
+    findings.extend(unused);
     findings.extend(idempotency);
     findings.extend(taint.findings);
     findings.extend(patterns.findings);
-    findings.extend(scan_findings(ws, store)?.findings);
-    findings.extend(vuln_findings(ws, store, graph, cache_root)?);
-    findings.extend(service_findings(ws, store, config)?);
+    findings.extend(scan);
+    findings.extend(vuln);
+    findings.extend(services);
     store
         .transaction(|| -> Result<(), StoreError> {
             store.delete_all_findings()?;
@@ -57,4 +72,42 @@ pub fn run_checks(
         })
         .map_err(|e| e.to_string())?;
     store.list_findings().map_err(|e| e.to_string())
+}
+
+use crate::rules::cache::PhaseFindings;
+
+type Rest = (
+    PhaseFindings<FindingFact>,
+    Vec<FindingFact>,
+    PhaseFindings<FindingFact>,
+    Vec<FindingFact>,
+    Vec<FindingFact>,
+    Vec<FindingFact>,
+    Vec<FindingFact>,
+);
+
+/// The phases that share the main connection, the compiler and the call graph.
+fn run_rest(
+    ws: &Workspace,
+    store: &Store,
+    cache_root: &str,
+    graph: &CallGraph,
+    source: &SourceView,
+) -> Result<Rest, String> {
+    let config = &ws.config;
+    let taint = taint_findings(ws, store, source, config)?;
+    let idempotency = idempotency_findings(graph, source, config)?;
+    let patterns = pattern_findings(ws, store, source, config)?;
+    // the rules that read statements through the compiler are done: free its programs before the rest run
+    source.release();
+    let mut arch: Vec<FindingFact> = Vec::new();
+    arch.extend(forbidden_findings(store, config)?);
+    arch.extend(layer_findings(store, config)?);
+    arch.extend(cycle_findings(store, config)?);
+    arch.extend(allowed_findings(store, config)?);
+    arch.extend(reachable_findings(store, config)?);
+    let scan = scan_findings(ws, store)?.findings;
+    let vuln = vuln_findings(ws, store, graph, cache_root)?;
+    let services = service_findings(ws, store, config)?;
+    Ok((taint, idempotency, patterns, arch, scan, vuln, services))
 }

@@ -156,17 +156,13 @@ pub fn package_findings(
     let tests = JsRegex::new(config.get("testFiles").as_str().unwrap_or(""), "")?;
     let tool_config = crate::re!(r"(^|\/)[^/]+\.config\.[cm]?[jt]s$");
     let languages: HashMap<String, String> = store
-        .list_files()
+        .files()
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|f| (f.path, f.language))
+        .iter()
+        .map(|f| (f.path.clone(), f.language.clone()))
         .collect();
     let mut out = Vec::new();
-    for e in import_edges(
-        &store
-            .list_edges(Some("imports"))
-            .map_err(|e| e.to_string())?,
-    ) {
+    for e in import_edges(&store.import_facts().map_err(|e| e.to_string())?) {
         let Some(pkg) = e.to_package.as_deref() else {
             continue;
         };

@@ -1200,10 +1200,9 @@ pub fn pattern_findings(
             analyzed: vec![],
         });
     }
-    let files: Vec<_> = store
-        .list_files()
-        .map_err(se)?
-        .into_iter()
+    let indexed = store.files().map_err(se)?;
+    let files: Vec<_> = indexed
+        .iter()
         .filter(|f| {
             rules
                 .iter()

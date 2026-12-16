@@ -325,9 +325,7 @@ fn comment_of(rule: &Value) -> String {
 }
 
 fn imports_of(store: &Store) -> Result<Vec<ImportEdge>, String> {
-    Ok(import_edges(
-        &store.list_edges(Some("imports")).map_err(se)?,
-    ))
+    Ok(import_edges(&store.import_facts().map_err(se)?))
 }
 
 fn severity_of(v: &Value, key: &str) -> String {
@@ -389,10 +387,10 @@ pub fn reachable_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Fin
     let edges = imports_of(store)?;
     let next = file_graph(&edges);
     let files: Vec<String> = store
-        .list_files()
+        .files()
         .map_err(se)?
-        .into_iter()
-        .map(|f| f.path)
+        .iter()
+        .map(|f| f.path.clone())
         .collect();
     let mut out = Vec::new();
     for rule in rules {
@@ -456,14 +454,14 @@ fn orphans(store: &Store, edges: &[ImportEdge]) -> Result<Vec<String>, String> {
         }
     }
     let mut out: Vec<String> = store
-        .list_files()
+        .files()
         .map_err(se)?
-        .into_iter()
+        .iter()
         .filter(|f| {
             matches!(f.language.as_str(), "typescript" | "javascript" | "python")
                 && !linked.contains(f.path.as_str())
         })
-        .map(|f| f.path)
+        .map(|f| f.path.clone())
         .collect();
     js::sort_strings(&mut out);
     Ok(out)
@@ -686,10 +684,10 @@ pub fn cycle_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Finding
         .filter(|e| e.to_file.is_some())
         .collect();
     let files: Vec<String> = store
-        .list_files()
+        .files()
         .map_err(se)?
-        .into_iter()
-        .map(|f| f.path)
+        .iter()
+        .map(|f| f.path.clone())
         .collect();
     let mut graph: HashMap<String, Vec<String>> =
         files.iter().map(|f| (f.clone(), Vec::new())).collect();

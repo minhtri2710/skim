@@ -124,10 +124,10 @@ pub fn scan_findings(ws: &Workspace, store: &Store) -> Result<PhaseFindings<Find
         .collect::<Result<_, _>>()?;
     let files = workspace_files(ws)?;
     let indexed: std::collections::HashMap<String, String> = store
-        .list_files()
+        .files()
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|f| (f.path, f.content_hash))
+        .iter()
+        .map(|f| (f.path.clone(), f.content_hash.clone()))
         .collect();
     let mut cache = CheckCache::new(
         store,
@@ -145,22 +145,25 @@ pub fn scan_findings(ws: &Workspace, store: &Store) -> Result<PhaseFindings<Find
         severity,
         allow: &allow,
     };
+    // the files the index does not record are hashed on several threads (a changed one is read again below)
+    let unindexed: Vec<&String> = files.iter().filter(|f| !indexed.contains_key(*f)).collect();
+    let hashed: std::collections::HashMap<&String, String> = unindexed
+        .iter()
+        .copied()
+        .zip(crate::par::map(&unindexed, |f| {
+            read_text(ws, f).as_deref().map(sha256).unwrap_or_default()
+        }))
+        .collect();
     for file in &files {
-        let mut text: Option<Option<String>> = None;
         let hash = match indexed.get(file) {
             Some(h) => h.clone(),
-            None => {
-                let t = read_text(ws, file);
-                let h = t.as_deref().map(sha256).unwrap_or_default();
-                text = Some(t);
-                h
-            }
+            None => hashed[file].clone(),
         };
         if let Some(rows) = cache.get(file, &hash) {
             hits.extend(rows.iter().map(hit_from_js));
             continue;
         }
-        let text = text.unwrap_or_else(|| read_text(ws, file));
+        let text = read_text(ws, file);
         let mut found: Vec<ScanHit> = Vec::new();
         if let Some(text) = &text {
             if secrets_on {
