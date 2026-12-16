@@ -229,11 +229,11 @@ fn is_ident(t: &str) -> bool {
 /// Named children without comments.
 pub fn named<'t>(n: Option<Node<'t>>) -> Vec<Node<'t>> {
     match n {
-        Some(n) => n
-            .named_children()
-            .into_iter()
-            .filter(|c| !c.kind().contains("comment"))
-            .collect(),
+        Some(n) => {
+            let mut kids = n.named_children();
+            kids.retain(|c| !c.kind().contains("comment"));
+            kids
+        }
         None => Vec::new(),
     }
 }

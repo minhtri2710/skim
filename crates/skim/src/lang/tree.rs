@@ -10,6 +10,69 @@ use tree_sitter as ts;
 pub struct Tree {
     tree: ts::Tree,
     units: Vec<u16>,
+    parents: Parents,
+}
+
+/// ts_node_parent descends from the root on every call; after a few calls a tree builds this map once instead.
+#[derive(Default)]
+struct Parents {
+    calls: std::cell::Cell<u32>,
+    map: std::cell::OnceCell<HashMap<usize, ts::Node<'static>>>,
+}
+
+const PARENT_MAP_AFTER: u32 = 8;
+
+impl Parents {
+    fn of<'t>(&self, n: ts::Node<'t>) -> Option<ts::Node<'t>> {
+        if let Some(map) = self.map.get() {
+            return map.get(&n.id()).copied().map(Self::narrow);
+        }
+        let calls = self.calls.get() + 1;
+        self.calls.set(calls);
+        if calls <= PARENT_MAP_AFTER {
+            return n.parent();
+        }
+        let map = self.map.get_or_init(|| Self::build(n));
+        map.get(&n.id()).copied().map(Self::narrow)
+    }
+
+    fn narrow<'t>(n: ts::Node<'static>) -> ts::Node<'t> {
+        n
+    }
+
+    /// Every node's visible parent, in one cursor walk from the root of the tree.
+    fn build(from: ts::Node<'_>) -> HashMap<usize, ts::Node<'static>> {
+        let mut root = from;
+        while let Some(p) = root.parent() {
+            root = p;
+        }
+        let mut map = HashMap::new();
+        let mut cursor = root.walk();
+        let mut ancestors: Vec<ts::Node<'_>> = Vec::new();
+        loop {
+            let node = cursor.node();
+            if let Some(p) = ancestors.last() {
+                // SAFETY: the nodes point into the tree's C allocation, which the Tree that owns this map keeps alive
+                // and which does not move when the Tree does; the map is only read back narrowed to the Tree's borrow.
+                map.insert(node.id(), unsafe {
+                    std::mem::transmute::<ts::Node<'_>, ts::Node<'static>>(*p)
+                });
+            }
+            if cursor.goto_first_child() {
+                ancestors.push(node);
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    return map;
+                }
+                ancestors.pop();
+            }
+        }
+    }
 }
 
 /// A position: 0-based row and UTF-16 column.
@@ -23,6 +86,7 @@ pub struct Point {
 pub struct Node<'t> {
     n: ts::Node<'t>,
     units: &'t [u16],
+    parents: &'t Parents,
 }
 
 impl PartialEq for Node<'_> {
@@ -79,7 +143,11 @@ pub fn parse(lang: &str, text: &str) -> Result<Tree, String> {
         p.parse_utf16_le(&units, None)
     });
     let tree = tree.ok_or_else(|| format!("tree-sitter could not parse a {lang} file"))?;
-    Ok(Tree { tree, units })
+    Ok(Tree {
+        tree,
+        units,
+        parents: Parents::default(),
+    })
 }
 
 impl Tree {
@@ -87,6 +155,7 @@ impl Tree {
         Node {
             n: self.tree.root_node(),
             units: &self.units,
+            parents: &self.parents,
         }
     }
 }
@@ -96,6 +165,7 @@ impl<'t> Node<'t> {
         Node {
             n,
             units: self.units,
+            parents: self.parents,
         }
     }
 
@@ -169,7 +239,7 @@ impl<'t> Node<'t> {
             .collect()
     }
     pub fn parent(&self) -> Option<Node<'t>> {
-        self.n.parent().map(|n| self.wrap(n))
+        self.parents.of(self.n).map(|n| self.wrap(n))
     }
     pub fn next_sibling(&self) -> Option<Node<'t>> {
         self.n.next_sibling().map(|n| self.wrap(n))
