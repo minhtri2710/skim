@@ -311,3 +311,23 @@ app.get("/x", (req, res) => {
         r.stderr
     );
 }
+
+#[test]
+fn export_writes_a_deterministic_scip_file_and_needs_the_format() {
+    let fx = Fixture::new("app");
+    let bad = skim(&fx.root, &["export"]);
+    assert_eq!(bad.code, 2);
+    let first = skim(&fx.root, &["export", "--format", "scip"]);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert!(first.stdout.trim_end().ends_with(".skim/index.scip"));
+    let bytes = std::fs::read(fx.root.join(".skim/index.scip")).unwrap();
+    // metadata (field 1) comes first, then the documents (field 2)
+    assert_eq!(bytes[0], 0x0a);
+    assert!(bytes.windows(4).any(|w| w == b"skim"));
+    let again = skim(
+        &fx.root,
+        &["export", "--format", "scip", "--out", "second.scip"],
+    );
+    assert_eq!(again.code, 0);
+    assert_eq!(std::fs::read(fx.root.join("second.scip")).unwrap(), bytes);
+}

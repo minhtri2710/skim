@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "audit",
     "ci",
     "report",
+    "export",
     "watch",
     "mcp",
     "install",
@@ -613,6 +614,21 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
             };
             let data = report_data(session, args.string("base")?.as_deref())?;
             std::fs::write(&out_path, render_report(&data))
+                .map_err(|e| write_failure("open", &out_path, &e))?;
+            out(&format!("wrote {out_path}\n"));
+            Ok(0)
+        }
+        "export" => {
+            args.no_args(0)?;
+            if args.string("format")?.as_deref() != Some("scip") {
+                return usage("export needs --format scip");
+            }
+            // like report, the default lives in .skim, which discovery skips
+            let out_path = match args.string("out")? {
+                Some(o) => npath::resolve(&[&npath::cwd(), &o]),
+                None => npath::join(&[&session.root, SKIM_DIR, "index.scip"]),
+            };
+            std::fs::write(&out_path, crate::export::scip_index(session)?)
                 .map_err(|e| write_failure("open", &out_path, &e))?;
             out(&format!("wrote {out_path}\n"));
             Ok(0)

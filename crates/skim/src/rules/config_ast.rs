@@ -201,9 +201,15 @@ pub fn parse_jsonc(file: &str, text: &str) -> Option<Value> {
     }
     let region = tsrs_core::arena::Region::new_scratch(64 << 10);
     let scratch = region.enter_scratch();
+    // the parser wants an absolute name; the workspace path is relative to the root
+    let abs = if file.starts_with('/') {
+        file.to_string()
+    } else {
+        format!("/{file}")
+    };
     let opts = SourceFileParseOptions {
-        file_name: file.to_string(),
-        path: tspath::Path::new(file),
+        file_name: abs.clone(),
+        path: tspath::Path::new(&abs),
         ..Default::default()
     };
     let sf = tsrs_parser::parse_source_file(opts, text, ScriptKind::JSON);

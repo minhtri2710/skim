@@ -72,6 +72,10 @@ Commands:
                                                  graph, module graph with a focus filter, findings by risk with filters,
                                                  entry points with their effects, and the blast radius against --base;
                                                  written to --out (relative to cwd) or <root>/.skim/report.html
+  export --format scip [--out <path>]            The index as a SCIP file (scip.Index protobuf: documents, definition and
+                                                 reference occurrences with UTF-16 ranges, symbol signatures and
+                                                 implementation relationships) for other code-intelligence tools; written
+                                                 to --out (relative to cwd) or <root>/.skim/index.scip
   watch [--interval ms]                          Keep the index current: polls file sizes and mtimes every interval
                                                  (default 500, min 100) and reindexes incrementally; logs to stderr
   mcp [--watch] [--interval ms]                  Run the stdio MCP server; --watch also keeps the index current

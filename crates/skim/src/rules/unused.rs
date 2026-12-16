@@ -6,6 +6,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::config_ast::{ConfigFacts, config_facts, is_config_file, parse_jsonc};
 use super::imports::{ImportEdge, import_edges};
+use super::monorepo::{
+    convention_facts, framework_entries, is_convention_file, is_workflow, manifest_globs,
+    pnpm_globs, workspace_dirs,
+};
 use crate::config::RulesConfig;
 use crate::js::{self, Object, Value};
 use crate::jsre::JsRegex;
@@ -158,6 +162,81 @@ fn manifests(ws: &Workspace, files: &[String]) -> Vec<Manifest> {
             }
         })
         .collect()
+}
+
+/// The packages of the workspace: the directories the globs of the root package.json workspaces and the
+/// pnpm-workspace.yaml select (every manifest's directory when no glob is declared).
+struct WorkspacePackages<'a> {
+    pkgs: &'a [Manifest],
+    internal: HashSet<String>,
+}
+
+fn workspace_packages<'a>(
+    ws: &Workspace,
+    files: &[String],
+    pkgs: &'a [Manifest],
+) -> WorkspacePackages<'a> {
+    let dirs: Vec<&str> = pkgs.iter().map(|m| m.dir.as_str()).collect();
+    let mut declared = false;
+    let mut internal: HashSet<String> = HashSet::new();
+    let mut select = |dir: &str, globs: Vec<String>| {
+        if globs.is_empty() {
+            return;
+        }
+        declared = true;
+        internal.insert(dir.to_string());
+        internal.extend(workspace_dirs(dir, &globs, &dirs));
+    };
+    for m in pkgs {
+        select(&m.dir, manifest_globs(&m.json));
+    }
+    for path in files
+        .iter()
+        .filter(|f| *f == "pnpm-workspace.yaml" || f.ends_with("/pnpm-workspace.yaml"))
+    {
+        let dir = &path[..path.len() - "pnpm-workspace.yaml".len()];
+        select(dir, pnpm_globs(&read_text(ws, path).unwrap_or_default()));
+    }
+    if !declared {
+        internal = dirs.iter().map(|d| d.to_string()).collect();
+    }
+    WorkspacePackages { pkgs, internal }
+}
+
+impl WorkspacePackages<'_> {
+    fn owner(&self, file: &str) -> Option<&Manifest> {
+        self.pkgs
+            .iter()
+            .filter(|p| file.starts_with(&p.dir))
+            .max_by_key(|p| p.dir.len())
+    }
+
+    fn by_name(&self, name: &str) -> Option<&Manifest> {
+        self.pkgs.iter().find(|p| {
+            self.internal.contains(&p.dir)
+                && p.json.get("name").and_then(Value::as_str) == Some(name)
+        })
+    }
+
+    /// (importing package directory, imported workspace package name) of the imports that cross packages.
+    fn cross_imports(&self, edges: &[ImportEdge]) -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for e in edges {
+            let Some(to) = e.to_file.as_deref() else {
+                continue;
+            };
+            let (Some(from), Some(target)) = (self.owner(&e.from), self.owner(to)) else {
+                continue;
+            };
+            if from.dir == target.dir || !self.internal.contains(&target.dir) {
+                continue;
+            }
+            if let Some(name) = target.json.get("name").and_then(Value::as_str) {
+                out.insert((from.dir.clone(), name.to_string()));
+            }
+        }
+        out
+    }
 }
 
 /// A path named by a manifest, as an existing workspace file: as written, or its source under src/ for a build output.
@@ -884,9 +963,20 @@ pub fn unused_findings(
             configs.push((path.clone(), c));
         }
     }
+    for path in all.iter().filter(|f| is_convention_file(f)) {
+        if let Some(c) = convention_facts(path, &read_text(ws, path).unwrap_or_default(), &known) {
+            configs.push((path.clone(), c));
+        }
+    }
+    let workspace = workspace_packages(ws, &all, &pkgs);
     let mut entries: HashSet<String> = HashSet::new();
     for m in &pkgs {
         entries.extend(manifest_entries(m, &known));
+        let deps: HashSet<String> = DEPENDENCY_FIELDS
+            .iter()
+            .flat_map(|field| keys_of(&m.json, field))
+            .collect();
+        entries.extend(framework_entries(&m.dir, &deps, &all));
     }
     entries.extend(pyproject_entries(ws, &all, &known));
     for (_, c) in &configs {
@@ -1022,6 +1112,7 @@ pub fn unused_findings(
     }
 
     if let Some(severity) = &unused_dependency {
+        let cross_imports = workspace.cross_imports(&edges);
         for m in &pkgs {
             let owned = |file: &str| {
                 file.starts_with(&m.dir)
@@ -1037,6 +1128,13 @@ pub fn unused_findings(
                 .filter(|e| e.to_package.is_some() && owned(&e.from))
                 .filter_map(|e| e.to_package.clone())
                 .collect();
+            // a workspace package installed as a link resolves to its files: the import names the package it is in
+            imported.extend(
+                cross_imports
+                    .iter()
+                    .filter(|(dir, _)| *dir == m.dir)
+                    .map(|(_, name)| name.clone()),
+            );
             let style_import = crate::re!(
                 r#"@(?:import|plugin|use|forward)\s+(?:url\(\s*)?["']([^"'./][^"']*)["']"#
             );
@@ -1071,10 +1169,18 @@ pub fn unused_findings(
             let words: HashSet<String> = script_words(&m.json).into_iter().collect();
             let named: HashSet<&String> = configs
                 .iter()
-                .filter(|(f, _)| owned(f))
+                .filter(|(f, _)| owned(f) || is_workflow(f))
                 .flat_map(|(_, c)| c.packages.iter())
                 .collect();
             let bins = |pkg: &str| -> Vec<String> {
+                if let Some(local) = workspace.by_name(pkg) {
+                    return match local.json.get("bin") {
+                        Some(Value::String(_)) => {
+                            vec![crate::re!(r"^@[^/]+/").replace_first(pkg, "")]
+                        }
+                        _ => keys_of(&local.json, "bin"),
+                    };
+                }
                 let json = read_json(&npath::join(&[
                     &abs_dir,
                     "node_modules",

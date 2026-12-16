@@ -13,6 +13,7 @@ pub mod cli;
 pub mod config;
 pub mod decide;
 pub mod error;
+pub mod export;
 pub mod extract;
 pub mod fsx;
 pub mod git;

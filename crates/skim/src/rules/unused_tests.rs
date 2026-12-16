@@ -576,3 +576,241 @@ fn tool_configs_are_read_statically() {
         ]
     );
 }
+
+fn mono_tsconfig() -> String {
+    pretty(json!({
+        "compilerOptions": {
+            "strict": true, "module": "ESNext", "moduleResolution": "Bundler", "target": "ESNext", "noEmit": true,
+            "allowJs": true, "baseUrl": ".", "paths": { "@acme/lib": ["packages/lib/src/index.ts"] }
+        },
+        "include": ["packages", "apps", "app", "src", "scripts"]
+    }))
+}
+
+fn mono(workspaces: Files) -> Files {
+    let mut files = vec![
+        f("tsconfig.json", &mono_tsconfig()),
+        f(
+            "packages/lib/package.json",
+            &pretty(json!({ "name": "@acme/lib", "version": "1.0.0", "main": "src/index.ts" })),
+        ),
+        f("packages/lib/src/index.ts", "export const util = 1;\n"),
+        f(
+            "apps/web/package.json",
+            &pretty(json!({
+                "name": "web",
+                "private": true,
+                "dependencies": { "@acme/lib": "workspace:*", "@acme/ghost": "workspace:*" }
+            })),
+        ),
+        f(
+            "apps/web/src/index.ts",
+            "import { util } from \"@acme/lib\";\nexport const value = util;\n",
+        ),
+    ];
+    files.extend(workspaces);
+    files
+}
+
+#[test]
+fn workspace_packages_resolve_internally_and_only_unimported_ones_are_unused() {
+    let pnpm = mono(vec![
+        f(
+            "package.json",
+            &pretty(json!({ "name": "root", "private": true })),
+        ),
+        f(
+            "pnpm-workspace.yaml",
+            "packages:\n  - \"packages/*\"\n  - \"apps/*\"\n",
+        ),
+    ]);
+    let wanted = vec!["unused:dependency apps/web/package.json:6 @acme/ghost".to_string()];
+    assert_eq!(unused("ws-pnpm", &pnpm), wanted);
+    let npm = mono(vec![f(
+        "package.json",
+        &pretty(json!({ "name": "root", "private": true, "workspaces": ["packages/*", "apps/*"] })),
+    )]);
+    assert_eq!(unused("ws-npm", &npm), wanted);
+    let object_form = mono(vec![f(
+        "package.json",
+        &pretty(
+            json!({ "name": "root", "private": true, "workspaces": { "packages": ["packages/*", "apps/*"] } }),
+        ),
+    )]);
+    assert_eq!(unused("ws-object", &object_form), wanted);
+}
+
+#[test]
+fn a_workspace_glob_negation_leaves_the_package_out_of_the_workspace() {
+    use crate::rules::monorepo::workspace_dirs;
+    let dirs = ["packages/a/", "packages/b/", "apps/web/"];
+    let globs = vec!["packages/*".to_string(), "!packages/b".to_string()];
+    let got = workspace_dirs("", &globs, &dirs);
+    assert!(
+        got.contains("packages/a/") && !got.contains("packages/b/") && !got.contains("apps/web/")
+    );
+    let nested = workspace_dirs("", &["**/web".to_string()], &dirs);
+    assert!(nested.contains("apps/web/") && !nested.contains("packages/a/"));
+}
+
+#[test]
+fn turbo_json_uses_turbo_and_the_dependency_is_unused_without_it() {
+    let pkg =
+        pretty(json!({ "name": "root", "private": true, "devDependencies": { "turbo": "2" } }));
+    let with = vec![
+        f("tsconfig.json", &tsconfig()),
+        f("package.json", &pkg),
+        f(
+            "turbo.json",
+            &pretty(json!({ "tasks": { "build": { "dependsOn": ["^build"] } } })),
+        ),
+    ];
+    assert_eq!(unused("turbo-yes", &with), Vec::<String>::new());
+    let without = vec![f("tsconfig.json", &tsconfig()), f("package.json", &pkg)];
+    assert_eq!(
+        unused("turbo-no", &without),
+        vec!["unused:dependency package.json:5 turbo".to_string()]
+    );
+    // a turbo.json that is not a turbo config names nothing
+    let other = vec![
+        f("tsconfig.json", &tsconfig()),
+        f("package.json", &pkg),
+        f("turbo.json", "{ \"name\": \"x\" }"),
+    ];
+    assert_eq!(unused("turbo-other", &other).len(), 1);
+}
+
+fn framework(name: &str, dependency: &str, entries: &[&str]) -> Vec<String> {
+    let mut files = vec![
+        f("tsconfig.json", &mono_tsconfig()),
+        f(
+            "app/package.json",
+            &pretty(
+                json!({ "name": "site", "private": true, "dependencies": { dependency: "1" } }),
+            ),
+        ),
+    ];
+    files.extend(
+        entries
+            .iter()
+            .map(|e| f(&format!("app/{e}"), "export default {};\n")),
+    );
+    files.push(f("app/src/components/orphan.ts", "export default {};\n"));
+    unused(name, &files)
+        .into_iter()
+        .filter(|x| x.starts_with("unused:file"))
+        .collect()
+}
+
+#[test]
+fn astro_sveltekit_remix_and_cypress_files_are_entries_only_where_the_framework_is_installed() {
+    let orphan = vec!["unused:file app/src/components/orphan.ts:1".to_string()];
+    for (dependency, entries) in [
+        ("astro", &["src/content/config.ts"][..]),
+        (
+            "@sveltejs/kit",
+            &[
+                "src/routes/+page.ts",
+                "src/routes/api/+server.ts",
+                "src/hooks.server.ts",
+            ][..],
+        ),
+        (
+            "@remix-run/react",
+            &[
+                "app/routes/_index.tsx",
+                "app/root.tsx",
+                "app/entry.client.tsx",
+            ][..],
+        ),
+        (
+            "cypress",
+            &[
+                "cypress/e2e/login.cy.ts",
+                "cypress/support/commands.ts",
+                "src/button.cy.ts",
+            ][..],
+        ),
+    ] {
+        let tag = dependency.replace(['@', '/'], "");
+        assert_eq!(
+            framework(&format!("fw-{tag}"), dependency, entries),
+            orphan,
+            "{dependency}"
+        );
+        // the same files in a package without the framework are dead
+        let others = framework(&format!("no-{tag}"), "left-pad", entries);
+        assert_eq!(others.len(), entries.len() + 1, "{dependency}: {others:?}");
+    }
+}
+
+#[test]
+fn angular_json_names_entries_polyfills_and_builders() {
+    let manifest = pretty(json!({
+        "name": "ng", "private": true,
+        "dependencies": { "zone.js": "0.14", "left-pad": "1" },
+        "devDependencies": { "@angular-devkit/build-angular": "17" }
+    }));
+    let angular = pretty(json!({
+        "projects": { "site": { "architect": {
+            "build": { "builder": "@angular-devkit/build-angular:browser", "options": {
+                "main": "src/main.ts", "polyfills": ["zone.js"], "assets": ["src/assets/logo.ts"]
+            } },
+            "test": { "builder": "@angular-devkit/build-angular:karma", "options": { "main": "src/test.ts" } }
+        } } }
+    }));
+    let files = vec![
+        f("tsconfig.json", &mono_tsconfig()),
+        f("package.json", &manifest),
+        f("angular.json", &angular),
+        f("src/main.ts", "export const main = 1;\n"),
+        f("src/test.ts", "export const test = 1;\n"),
+        f("src/assets/logo.ts", "export const logo = 1;\n"),
+        f("src/unlisted.ts", "export const unlisted = 1;\n"),
+    ];
+    assert_eq!(
+        unused("angular", &files),
+        vec![
+            "unused:dependency package.json:6 left-pad".to_string(),
+            "unused:file src/unlisted.ts:1".to_string()
+        ]
+    );
+}
+
+#[test]
+fn github_workflow_run_commands_use_scripts_files_and_tools() {
+    let manifest = pretty(json!({
+        "name": "app", "private": true,
+        "devDependencies": { "prettier": "3", "left-pad": "1" }
+    }));
+    let workflow = "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx prettier --check .\n      - run: |\n          node ./scripts/seed.ts\n          echo done\n";
+    let files = vec![
+        f("tsconfig.json", &mono_tsconfig()),
+        f("package.json", &manifest),
+        f(".github/workflows/ci.yml", workflow),
+        f("scripts/seed.ts", "export const seed = 1;\n"),
+        f("scripts/other.ts", "export const other = 1;\n"),
+    ];
+    assert_eq!(
+        unused("workflow", &files),
+        vec![
+            "unused:dependency package.json:6 left-pad".to_string(),
+            "unused:file scripts/other.ts:1".to_string()
+        ]
+    );
+    // a "uses:" step names no tool: only run: commands count
+    let uses_only = workflow.replace(
+        "      - run: npx prettier --check .\n",
+        "      - uses: prettier/action@v1\n",
+    );
+    let files = vec![
+        f("tsconfig.json", &mono_tsconfig()),
+        f("package.json", &manifest),
+        f(".github/workflows/ci.yml", &uses_only),
+        f("scripts/seed.ts", "export const seed = 1;\n"),
+    ];
+    assert!(
+        unused("workflow-uses", &files)
+            .contains(&"unused:dependency package.json:5 prettier".to_string())
+    );
+}

@@ -5,6 +5,7 @@ pub mod check;
 pub mod config_ast;
 pub mod idempotency;
 pub mod imports;
+pub mod monorepo;
 pub mod owners;
 pub mod packages;
 pub mod pattern;

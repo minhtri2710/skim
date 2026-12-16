@@ -111,8 +111,11 @@ Which tool for which question (CLI command / MCP tool):
       unused:file (no entry file reaches it), unused:export (TS/JS: no other file uses it, types and
       re-exports count; Go: no other package; Python: no other file) and unused:dependency (nothing
       imports, runs or configures it); entry files are package.json main/exports/bin/scripts, entry
-      points, tests, framework conventions (Next.js app/ and pages/, tool configs, stories,
-      migrations) and entries: in .skim-rules.yaml;
+      points, tests, framework conventions (Next.js app/ and pages/, Astro, SvelteKit, Remix and
+      Cypress when the package depends on them, tool configs, angular.json, turbo.json, stories,
+      migrations), commands of GitHub Actions run: steps, and entries: in .skim-rules.yaml;
+      workspace packages (package.json workspaces, pnpm-workspace.yaml) count as installed, and an
+      import of one makes the importing package's dependency on it used;
       taint:<rule>: request input reaching SQL, shell, eval, file paths, redirects, outbound URLs,
       HTML or deserializers, across calls and per object field (TS/JS through the compiler,
       confidence 0.9; Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++ along scope or lsp call edges of
@@ -147,6 +150,9 @@ Setup (CLI only):
   Share a browsable overview          skim report [--out <path>] [--base <ref>]: one offline HTML page
                                       (default .skim/report.html) with services, module graph, findings,
                                       entry points and blast
+  Hand the index to other tools       skim export --format scip [--out <path>]: scip.Index protobuf
+                                      (default .skim/index.scip) with definitions, references (UTF-16
+                                      ranges), signatures and implementation relationships
   Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (polls sizes and mtimes)
 
 The index updates itself incrementally before every read, so answers always match the files on disk.
