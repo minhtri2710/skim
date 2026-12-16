@@ -1,6 +1,7 @@
 //! Tree-sitter adapter of the statement core (src/slice/stmt-syntax.ts): statements by node type, and variables keyed
 //! by the scope that binds them (the enclosing function in Python, Ruby and PHP, the enclosing block elsewhere).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use super::stmt::{
@@ -122,6 +123,8 @@ pub struct Bindings<'t> {
     declaring: HashSet<usize>,
     /// Python and PHP: names a function declares global or nonlocal, by function node id.
     outer: HashMap<usize, HashSet<String>>,
+    /// Whether the vocabulary's scope pattern matches a node kind (kinds are static strings).
+    scope_kinds: RefCell<HashMap<&'static str, bool>>,
 }
 
 impl<'t> Bindings<'t> {
@@ -134,6 +137,7 @@ impl<'t> Bindings<'t> {
             bindings: HashMap::new(),
             declaring: HashSet::new(),
             outer: HashMap::new(),
+            scope_kinds: RefCell::default(),
         };
         b.collect(root);
         b
@@ -141,9 +145,17 @@ impl<'t> Bindings<'t> {
 
     fn is_scope(&self, n: Node) -> bool {
         n.id() == self.root.id()
-            || self.v.scopes.test(n.kind())
+            || self.scope_kind(n.kind())
             || sl::is_function(self.lang, n)
             || self.v.is_lambda(n.kind())
+    }
+
+    fn scope_kind(&self, kind: &'static str) -> bool {
+        *self
+            .scope_kinds
+            .borrow_mut()
+            .entry(kind)
+            .or_insert_with(|| self.v.scopes.test(kind))
     }
 
     /// The node above n for scoping: its parent, or the signature of a Dart method body (they are siblings).

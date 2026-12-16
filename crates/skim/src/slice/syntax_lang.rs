@@ -1696,8 +1696,32 @@ pub fn syntax_chain(text: &str) -> String {
         }
     }
     let out = js::strip_ws(&out).replace("!!", "");
-    let out = re!(r"::|\?->|->|\?\.|&\.|\\").replace_all(&out, ".");
+    let out = member_separators_to_dots(&out);
     out.strip_prefix('.').map(str::to_string).unwrap_or(out)
+}
+
+/// Every ::, ?->, ->, ?., &. and \ replaced by a dot, scanning left to right.
+fn member_separators_to_dots(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let skip = ["::", "?->", "->", "?.", "&."]
+            .iter()
+            .find(|t| rest.starts_with(**t))
+            .map(|t| t.len())
+            .or((c == '\\').then_some(1));
+        match skip {
+            Some(n) => {
+                out.push('.');
+                rest = &rest[n..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
 }
 
 /// A Java chain without its package and type arguments: "java.io.File" -> "File".
