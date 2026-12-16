@@ -419,34 +419,7 @@ fn strip_quotes(s: &str) -> String {
     rest[..rest.len() - tail].to_string()
 }
 
-/// Dart has no call or member-access node: each selector is folded with the code before it into a
-/// "selector_expression".
-fn fold_selectors(kids: Vec<B>) -> Vec<B> {
-    let mut out: Vec<B> = Vec::new();
-    for mut k in kids {
-        let fold = k.g.kind == "selector" && out.last().is_some_and(|p| p.g.named);
-        if !fold {
-            out.push(k);
-            continue;
-        }
-        let mut prev = out.pop().unwrap();
-        let mut g = prev.g.clone();
-        g.kind = "selector_expression";
-        g.leaf = false;
-        g.end = k.g.end;
-        g.end_line = k.g.end_line;
-        g.lit = None;
-        prev.g.field = None;
-        k.g.field = None;
-        out.push(B {
-            g,
-            kids: vec![prev, k],
-        });
-    }
-    out
-}
-
-fn build_syntax(n: tsx::Node, field: Option<&'static str>, lang: &str) -> B {
+fn build_syntax(n: tsx::Node, field: Option<&'static str>) -> B {
     let kind = n.kind();
     let lit = STRING_TYPES.contains(&kind).then(|| {
         let text = n.text();
@@ -467,10 +440,7 @@ fn build_syntax(n: tsx::Node, field: Option<&'static str>, lang: &str) -> B {
         {
             continue;
         }
-        kids.push(build_syntax(c, n.field_name_for_child(i), lang));
-    }
-    if lang == "dart" {
-        kids = fold_selectors(kids);
+        kids.push(build_syntax(c, n.field_name_for_child(i)));
     }
     B {
         g: G {
@@ -498,7 +468,7 @@ fn parse_syntax(lang: &str, src: &str) -> Result<(Tree, bool), String> {
     let t = tsx::parse(lang, src)?;
     let root = t.root();
     let error = root.has_error();
-    let b = build_syntax(root, None, lang);
+    let b = build_syntax(root, None);
     let mut nodes = Vec::new();
     flatten(b, None, &mut nodes);
     Ok((

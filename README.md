@@ -487,8 +487,7 @@ jobs:
   use it cannot bind. Members used only through reflection, templates or serialization are flagged;
   triage them or decorate them.
 - Pattern rules match syntax, not data flow: a pattern for `exec($CMD)` does not know where `$CMD`
-  came from. Use taint for that. The Dart grammar has no call or member node; skim folds each
-  `.b` and `(c)` selector with the code before it, so `$X.b($$$)` binds and matches `a.b(c)`.
+  came from. Use taint for that.
 - Taint knows only the catalog's sources, sinks and sanitizers. Custom validation helpers need a
   `sanitizers` entry. Guards are recognized for allowlist checks (includes/has/test) and prefix checks
   (startsWith).
