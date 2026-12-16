@@ -573,60 +573,76 @@ about three times slower: `check` indexes first. Peak RSS was 2.0 to 2.2 GB for 
 
 ## Native Rust build (skim 0.1.0, Rust, after the cutover)
 
-Measured on 2026-12-16 on the same machine (Apple M2) and the same pinned clones, with the release binary built by
-`cargo build --release --locked`. The Bun implementation and its compiled binary were removed in this change; the Bun
-numbers below are the retained ones from the sections above (HEAD's [summary.json](../bench/results/summary.json)),
-not a fresh run. The competitor tools were not installed in this work dir, so their numbers also stand as measured
-earlier. Rust raw results are in [rust-final.json](../bench/results/rust-final.json) (`bench/run.ts`, `--reps 3`) and
-the MCP session run was `bench/mcp.ts --label rust-final --reps 5 --index-reps 3`.
-The load average was 6 to 18 during these runs, so every time below is noisy and the largest repos are the least
-reliable.
+Measured on 2026-12-16 on the same machine (Apple M2) and the same pinned clones, with the release binary of commit
+3beb4a0 built by `cargo build --release --locked`, after the performance work of that day (a literal-needle prefilter
+for the secret regexes, a per-tree parent map, a memoized scope test in the statement slicer, and syntax-level taint
+and `git blame` owner lookups run on worker threads). The Bun implementation and its compiled binary were removed in
+the cutover; the Bun numbers below are the retained ones from the sections above (HEAD's
+[summary.json](../bench/results/summary.json)), not a fresh run. The competitor tools were not installed in this work
+dir, so their numbers also stand as measured earlier. Rust raw results are in
+[rust-final.json](../bench/results/rust-final.json) (`bench/run.ts --reps 3`, plus the MCP run under `mcp`:
+`bench/mcp.ts --label rust-final --reps 5 --index-reps 3`).
+The load average was 6 to 18 during these runs (6.4 at the start of the check run, 7.3 during the MCP run), so every
+time below is noisy and the largest repos are the least reliable; no run was repeated on an idle machine.
 
 Correctness:
 
 - Corpus, against the expected findings: taint 16/0/0, architecture 4/0/0, unused 5/0/0, idempotency 10/0/0 and
   call graph 56/0/0 (tp/fp/fn); precision and recall 1.000 in each.
 - OWASP Benchmark (2,740 cases): TPR 1.000 and FPR 0.000 for sqli, cmdi, xss and pathtraver.
-- The Rust binary and the retained reference binary report the same finding counts on all seven corpus targets.
+- Findings did not change with the speed-ups: the output of `skim check` on ts-outline, on the OWASP Benchmark and on
+  this repository is byte-identical (md5) to the binary built before the performance work.
 - Through MCP, every answer on all six repos was valid and stable, and the facts after an edit, a rename and a delete
   equal a fresh index (`parity.equal` true on all six).
 - `skim check --root .` on this repository exits 0 with no findings.
 
 `skim check`, cold / warm median, Rust against the earlier Bun build (compiled binary):
 
-| repo | Bun cold | Rust cold | Bun warm | Rust warm |
-| --- | --- | --- | --- | --- |
-| ts-realworld | not retained here | 3.3 s | not retained here | 572 ms |
-| ts-outline | 30.9 s, 2.26 GB | 59.1 s, 0.80 GB | 1012 ms | 1175 ms |
-| py-fastapi-template | not retained here | 2.2 s | not retained here | 230 ms |
-| go-gin-realworld | not retained here | 1.1 s | not retained here | 147 ms |
-| java-petclinic | not retained here | 1.0 s | not retained here | 143 ms |
-| java-owasp-benchmark | 43.5 s, 1.36 GB | 56.9 s, 0.68 GB | 1433 ms | 1599 ms |
+| repo | Bun cold | Rust cold | Bun warm | Rust warm | Rust peak RSS (cold) |
+| --- | --- | --- | --- | --- | --- |
+| ts-realworld | not retained here | 496 ms | not retained here | 186 ms | 78 MB |
+| ts-outline | 30.9 s, 2.26 GB | 16.3 s | 1012 ms | 1293 ms | 802 MB |
+| py-fastapi-template | not retained here | 759 ms | not retained here | 178 ms | 86 MB |
+| go-gin-realworld | not retained here | 491 ms | not retained here | 133 ms | 60 MB |
+| java-petclinic | not retained here | 387 ms | not retained here | 154 ms | 48 MB |
+| java-owasp-benchmark | 43.5 s, 1.36 GB | 16.0 s | 1433 ms | 1393 ms | 723 MB |
+
+Before the performance work the same machine measured, at higher load, ts-outline cold 59.1 s and warm 1175 ms and
+java-owasp-benchmark cold 56.9 s and warm 1599 ms. In paired runs of the old and new binary, ts-outline cold went from
+24.4 s to 13.7 s, java-owasp-benchmark cold from 238.8 s (load 40 to 50, 60.5 s of CPU) to 17.8 s (32.3 s of CPU), and
+`skim check --root .` of this repository from 44.9 s to 10.7 s. Cold times vary with load by a factor of two or more.
 
 Index and MCP sessions of the Rust build (median of 3 index runs; median of 5 calls on one persistent server):
 
 | repo | cold index | warm index | repo call | file | symbol | search | context | trace | edit / rename / delete | peak RSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ts-realworld | 1.8 s | 99 ms | 491 ms | 240 ms | 219 ms | 266 ms | 243 ms | 202 ms | 1.0 s / 1.4 s / 0.3 s | 84 MB |
-| ts-outline | 7.2 s | 133 ms | 490 ms | 156 ms | 144 ms | 133 ms | 130 ms | 133 ms | 101.7 s / 10.1 s / 0.8 s | 818 MB |
-| py-fastapi-template | 407 ms | 52 ms | 93 ms | 66 ms | 59 ms | 121 ms | 49 ms | 41 ms | 188 / 181 / 239 ms | 36 MB |
-| go-gin-realworld | 324 ms | 41 ms | 84 ms | 51 ms | 59 ms | 94 ms | 43 ms | 41 ms | 257 / 338 / 360 ms | 36 MB |
-| java-petclinic | 218 ms | 49 ms | 93 ms | 46 ms | 40 ms | 38 ms | 40 ms | 41 ms | 150 / 160 / 191 ms | 27 MB |
-| java-owasp-benchmark | 8.0 s | 690 ms | 812 ms | 658 ms | 629 ms | 827 ms | 628 ms | 630 ms | 8.9 s / 8.6 s / 8.6 s | 845 MB |
+| ts-realworld | 105 ms | 37 ms | 82 ms | 48 ms | 39 ms | 38 ms | 38 ms | 38 ms | 90 / 82 / 83 ms | 84 MB |
+| ts-outline | 8.7 s | 153 ms | 511 ms | 161 ms | 136 ms | 138 ms | 134 ms | 136 ms | 8.1 s / 9.6 s / 0.8 s | 1.14 GB |
+| py-fastapi-template | 368 ms | 46 ms | 94 ms | 52 ms | 41 ms | 95 ms | 40 ms | 41 ms | 132 / 124 / 142 ms | 36 MB |
+| go-gin-realworld | 176 ms | 31 ms | 84 ms | 51 ms | 34 ms | 75 ms | 34 ms | 35 ms | 167 / 181 / 221 ms | 37 MB |
+| java-petclinic | 173 ms | 43 ms | 103 ms | 55 ms | 48 ms | 46 ms | 47 ms | 45 ms | 175 / 168 / 223 ms | 27 MB |
+| java-owasp-benchmark | 8.4 s | 715 ms | 837 ms | 689 ms | 664 ms | 865 ms | 680 ms | 663 ms | 7.5 s / 7.6 s / 7.7 s | 858 MB |
 
-Against the Bun build's index and session numbers in the previous section (this tree): cold index is faster on the
-two largest repos (ts-outline 19.8 s to 7.2 s, java-owasp-benchmark 12.5 s to 8.0 s), peak memory is several times
-lower (ts-outline cold 2.07 GB to 0.35 GB), and the small repos are about equal. Where the Rust build is not better:
+The cold index runs of the two large repos were 8.0, 8.7 and 20.2 s (ts-outline) and 7.7, 8.4 and 18.6 s
+(java-owasp-benchmark); the slowest of each is a loaded run, and the median hides it. Peak RSS here is the server
+process over the whole session (index, edit, rename, delete); the cold CLI index alone peaked at 345 MB (ts-outline)
+and 508 MB (java-owasp-benchmark).
 
-- `skim check` cold and warm on the two largest repos are slower than the Bun build (ts-outline 59 s against 31 s;
-  java-owasp-benchmark 57 s against 43 s). The profile of a slow check is in the taint pass of the syntax-level
-  languages (`SyntaxTaintAnalyzer::walk`, tree-sitter child iteration and regex matching). It also made
-  `skim check --root .` of this repository take over ten minutes until the vendored grammars and embedded TypeScript
-  libraries were excluded in `.skim-rules.yaml`; with the excludes it takes about 2 minutes. This is a performance
-  bug to fix, not a measured design limit.
-- The MCP edit of ts-outline took 101.7 s (rename 10.1 s), against 26.6 s / 22.6 s for the Bun build, and the
-  explore-repo question takes about 490 ms against 468 ms. Small repos are unaffected.
-- ts-realworld cold index is slower than the Bun tree (1.8 s against 0.6 s) at this load.
+Against the Bun build (this tree): cold index is faster on the two largest repos (ts-outline 19.8 s to 8.7 s,
+java-owasp-benchmark 12.5 s to 8.4 s), the cold `skim check` of those two is now about half the Bun time, peak memory
+is several times lower on a cold check, and the small repos are about equal. Where the Rust build is not better:
+
+- Warm `skim check` of ts-outline is 1293 ms against 1012 ms for Bun, and of java-owasp-benchmark 1393 ms against 1433
+  ms: the target of under a second warm is not met on either, and the cause of the remaining warm time was not
+  profiled.
+- The MCP edit of ts-outline took 8.1 s here (rename 9.6 s), against 26.6 s / 22.6 s for the Bun build, but this is a
+  single measurement per operation and earlier runs of the same binary at a load of 18 gave 30.8 s / 8.6 s. The file
+  edited, `app/utils/history.ts`, is imported by about 1,750 of the 2,484 files, so an edit re-extracts all of them;
+  the cost follows the size of that re-extraction, not the edit. On java-owasp-benchmark an edit also costs 7.5 s; the
+  number of files it re-extracts was not measured. Small repos are unaffected.
+- The explore-repo question on ts-outline takes about 510 ms against 468 ms for Bun.
+- Peak memory of the persistent server on ts-outline is 1.14 GB, more than the cold `check` (802 MB); the
+  reason was not investigated.
 - Run-to-run noise at a load of 6 to 18 is large; none of these comparisons was repeated on an idle machine.
 
 Competitors: unchanged from the sections above. Those runs compared the Bun build with semgrep, dependency-cruiser,

@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-15T22:16:38.407Z",
-  "durationS": 168,
-  "workDir": "skim-bench-s2",
+  "generatedAt": "2026-12-16T01:05:08.323Z",
+  "durationS": 60,
+  "workDir": "skim-bench-s3",
   "reps": 3,
   "versions": null,
   "semgrepRules": {
@@ -1371,19 +1371,19 @@
       "target": "corpus-taint-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 1639,
-        "maxRssBytes": 66011136,
+        "wallMs": 1019,
+        "maxRssBytes": 66043904,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 160,
+        "medianMs": 79,
         "runsMs": [
-          208,
-          160,
-          152
+          79,
+          75,
+          81
         ],
-        "maxRssBytes": 21348352,
+        "maxRssBytes": 21495808,
         "exits": [
           1,
           1,
@@ -1397,19 +1397,19 @@
       "target": "corpus-taint-py",
       "phase": "check",
       "cold": {
-        "wallMs": 272,
-        "maxRssBytes": 25788416,
+        "wallMs": 114,
+        "maxRssBytes": 26247168,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 226,
+        "medianMs": 82,
         "runsMs": [
-          222,
-          226,
-          268
+          84,
+          82,
+          82
         ],
-        "maxRssBytes": 21184512,
+        "maxRssBytes": 21250048,
         "exits": [
           1,
           1,
@@ -1423,19 +1423,19 @@
       "target": "corpus-taint-go",
       "phase": "check",
       "cold": {
-        "wallMs": 400,
-        "maxRssBytes": 24920064,
+        "wallMs": 143,
+        "maxRssBytes": 25264128,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 189,
+        "medianMs": 94,
         "runsMs": [
-          187,
-          189,
-          195
+          118,
+          78,
+          94
         ],
-        "maxRssBytes": 21037056,
+        "maxRssBytes": 21184512,
         "exits": [
           1,
           1,
@@ -1449,19 +1449,19 @@
       "target": "corpus-taint-java",
       "phase": "check",
       "cold": {
-        "wallMs": 306,
-        "maxRssBytes": 25624576,
+        "wallMs": 120,
+        "maxRssBytes": 25821184,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 184,
+        "medianMs": 105,
         "runsMs": [
-          168,
-          184,
-          196
+          93,
+          128,
+          105
         ],
-        "maxRssBytes": 21151744,
+        "maxRssBytes": 21282816,
         "exits": [
           1,
           1,
@@ -1475,19 +1475,19 @@
       "target": "corpus-architecture-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 487,
-        "maxRssBytes": 47300608,
+        "wallMs": 164,
+        "maxRssBytes": 47333376,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 248,
+        "medianMs": 85,
         "runsMs": [
-          271,
-          248,
-          222
+          102,
+          82,
+          85
         ],
-        "maxRssBytes": 21594112,
+        "maxRssBytes": 21823488,
         "exits": [
           1,
           1,
@@ -1501,19 +1501,19 @@
       "target": "corpus-unused-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 391,
-        "maxRssBytes": 46972928,
+        "wallMs": 174,
+        "maxRssBytes": 46907392,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 244,
+        "medianMs": 118,
         "runsMs": [
-          244,
-          245,
-          185
+          118,
+          100,
+          130
         ],
-        "maxRssBytes": 21217280,
+        "maxRssBytes": 21479424,
         "exits": [
           0,
           0,
@@ -1527,19 +1527,19 @@
       "target": "corpus-idempotency-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 1060,
-        "maxRssBytes": 70909952,
+        "wallMs": 188,
+        "maxRssBytes": 71024640,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 395,
+        "medianMs": 131,
         "runsMs": [
-          456,
-          373,
-          395
+          124,
+          131,
+          132
         ],
-        "maxRssBytes": 46432256,
+        "maxRssBytes": 46628864,
         "exits": [
           1,
           1,
@@ -1553,19 +1553,19 @@
       "target": "corpus-callgraph-ts",
       "phase": "index",
       "cold": {
-        "wallMs": 328,
-        "maxRssBytes": 37961728,
+        "wallMs": 55,
+        "maxRssBytes": 38010880,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 44,
+        "medianMs": 23,
         "runsMs": [
-          44,
-          51,
-          34
+          25,
+          23,
+          22
         ],
-        "maxRssBytes": 11681792,
+        "maxRssBytes": 11567104,
         "exits": [
           0,
           0,
@@ -1579,19 +1579,19 @@
       "target": "corpus-callgraph-py",
       "phase": "index",
       "cold": {
-        "wallMs": 56,
-        "maxRssBytes": 14270464,
+        "wallMs": 30,
+        "maxRssBytes": 14368768,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 54,
+        "medianMs": 22,
         "runsMs": [
-          49,
-          64,
-          54
+          21,
+          22,
+          25
         ],
-        "maxRssBytes": 10780672,
+        "maxRssBytes": 10633216,
         "exits": [
           0,
           0,
@@ -1605,19 +1605,19 @@
       "target": "corpus-callgraph-go",
       "phase": "index",
       "cold": {
-        "wallMs": 85,
-        "maxRssBytes": 13123584,
+        "wallMs": 38,
+        "maxRssBytes": 13254656,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 47,
+        "medianMs": 22,
         "runsMs": [
-          56,
-          47,
-          46
+          22,
+          22,
+          20
         ],
-        "maxRssBytes": 10780672,
+        "maxRssBytes": 10649600,
         "exits": [
           0,
           0,
@@ -1631,19 +1631,19 @@
       "target": "corpus-callgraph-java",
       "phase": "index",
       "cold": {
-        "wallMs": 70,
-        "maxRssBytes": 13582336,
+        "wallMs": 28,
+        "maxRssBytes": 13631488,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 43,
+        "medianMs": 23,
         "runsMs": [
-          43,
-          40,
-          60
+          23,
+          19,
+          23
         ],
-        "maxRssBytes": 10944512,
+        "maxRssBytes": 10846208,
         "exits": [
           0,
           0,
@@ -1657,19 +1657,19 @@
       "target": "ts-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 3301,
-        "maxRssBytes": 78888960,
+        "wallMs": 496,
+        "maxRssBytes": 78364672,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 572,
+        "medianMs": 186,
         "runsMs": [
-          733,
-          572,
-          444
+          186,
+          270,
+          159
         ],
-        "maxRssBytes": 26755072,
+        "maxRssBytes": 27066368,
         "exits": [
           0,
           0,
@@ -1683,19 +1683,19 @@
       "target": "ts-outline",
       "phase": "check",
       "cold": {
-        "wallMs": 59142,
-        "maxRssBytes": 795377664,
+        "wallMs": 16333,
+        "maxRssBytes": 802488320,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 1175,
+        "medianMs": 1293,
         "runsMs": [
-          1132,
-          1185,
-          1175
+          1352,
+          1293,
+          1125
         ],
-        "maxRssBytes": 188563456,
+        "maxRssBytes": 190693376,
         "exits": [
           1,
           1,
@@ -1709,19 +1709,19 @@
       "target": "py-fastapi-template",
       "phase": "check",
       "cold": {
-        "wallMs": 2194,
-        "maxRssBytes": 80461824,
+        "wallMs": 759,
+        "maxRssBytes": 86081536,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 230,
+        "medianMs": 178,
         "runsMs": [
-          232,
-          230,
-          228
+          191,
+          178,
+          174
         ],
-        "maxRssBytes": 30916608,
+        "maxRssBytes": 31195136,
         "exits": [
           1,
           1,
@@ -1735,19 +1735,19 @@
       "target": "go-gin-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 1094,
-        "maxRssBytes": 50905088,
+        "wallMs": 491,
+        "maxRssBytes": 60129280,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 147,
+        "medianMs": 133,
         "runsMs": [
-          147,
-          150,
-          140
+          169,
+          133,
+          122
         ],
-        "maxRssBytes": 24985600,
+        "maxRssBytes": 25411584,
         "exits": [
           0,
           0,
@@ -1761,19 +1761,19 @@
       "target": "java-petclinic",
       "phase": "check",
       "cold": {
-        "wallMs": 1034,
-        "maxRssBytes": 42975232,
+        "wallMs": 387,
+        "maxRssBytes": 48005120,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 143,
+        "medianMs": 154,
         "runsMs": [
-          143,
-          143,
-          142
+          154,
+          154,
+          150
         ],
-        "maxRssBytes": 26017792,
+        "maxRssBytes": 26312704,
         "exits": [
           0,
           0,
@@ -1787,19 +1787,19 @@
       "target": "java-owasp-benchmark",
       "phase": "check",
       "cold": {
-        "wallMs": 56920,
-        "maxRssBytes": 676757504,
+        "wallMs": 15966,
+        "maxRssBytes": 723894272,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 1599,
+        "medianMs": 1393,
         "runsMs": [
-          2105,
-          1599,
-          1448
+          1345,
+          1393,
+          1398
         ],
-        "maxRssBytes": 316948480,
+        "maxRssBytes": 312901632,
         "exits": [
           1,
           1,
@@ -1815,64 +1815,64 @@
       "target": "corpus-callgraph-ts",
       "count": 11,
       "failed": 0,
-      "medianMs": 87,
-      "maxRssBytes": 12042240
+      "medianMs": 33,
+      "maxRssBytes": 11993088
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-py",
       "count": 11,
       "failed": 0,
-      "medianMs": 95,
-      "maxRssBytes": 11173888
+      "medianMs": 34,
+      "maxRssBytes": 11124736
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-go",
       "count": 11,
       "failed": 0,
-      "medianMs": 72,
-      "maxRssBytes": 11173888
+      "medianMs": 32,
+      "maxRssBytes": 11108352
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-java",
       "count": 11,
       "failed": 0,
-      "medianMs": 95,
-      "maxRssBytes": 11337728
+      "medianMs": 33,
+      "maxRssBytes": 11288576
     },
     {
       "tool": "skim",
       "target": "ts-outline",
       "count": 20,
       "failed": 0,
-      "medianMs": 223,
-      "maxRssBytes": 27312128
+      "medianMs": 197,
+      "maxRssBytes": 27557888
     },
     {
       "tool": "skim",
       "target": "py-fastapi-template",
       "count": 20,
       "failed": 0,
-      "medianMs": 122,
-      "maxRssBytes": 14893056
+      "medianMs": 92,
+      "maxRssBytes": 14860288
     },
     {
       "tool": "skim",
       "target": "go-gin-realworld",
       "count": 20,
       "failed": 0,
-      "medianMs": 76,
-      "maxRssBytes": 12206080
+      "medianMs": 74,
+      "maxRssBytes": 12124160
     },
     {
       "tool": "skim",
       "target": "java-petclinic",
       "count": 20,
       "failed": 0,
-      "medianMs": 90,
-      "maxRssBytes": 13795328
+      "medianMs": 92,
+      "maxRssBytes": 13844480
     }
   ],
   "repos": {
@@ -3098,80 +3098,1430 @@
     ],
     "cases": 2740
   },
-  "skimParity": [
-    {
-      "target": "corpus-taint-ts",
-      "equal": true,
-      "binary": 6,
-      "source": 6
-    },
-    {
-      "target": "corpus-taint-py",
-      "equal": true,
-      "binary": 7,
-      "source": 7
-    },
-    {
-      "target": "corpus-taint-go",
-      "equal": true,
-      "binary": 4,
-      "source": 4
-    },
-    {
-      "target": "corpus-taint-java",
-      "equal": true,
-      "binary": 5,
-      "source": 5
-    },
-    {
-      "target": "corpus-architecture-ts",
-      "equal": true,
-      "binary": 9,
-      "source": 9
-    },
-    {
-      "target": "corpus-unused-ts",
-      "equal": true,
-      "binary": 6,
-      "source": 6
-    },
-    {
-      "target": "corpus-idempotency-ts",
-      "equal": true,
-      "binary": 11,
-      "source": 11
-    }
-  ],
+  "skimParity": [],
   "errors": [
     {
       "tool": "semgrep",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s2/tools/semgrep/bin/semgrep"
+      "message": "not installed at /tmp/skim-bench-s3/tools/semgrep/bin/semgrep"
     },
     {
       "tool": "dependency-cruiser",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s2/tools/dependency-cruiser/node_modules/.bin/depcruise"
+      "message": "not installed at /tmp/skim-bench-s3/tools/dependency-cruiser/node_modules/.bin/depcruise"
     },
     {
       "tool": "knip",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s2/tools/knip/node_modules/.bin/knip"
+      "message": "not installed at /tmp/skim-bench-s3/tools/knip/node_modules/.bin/knip"
     },
     {
       "tool": "codegraph",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s2/tools/codegraph/node_modules/.bin/codegraph"
+      "message": "not installed at /tmp/skim-bench-s3/tools/codegraph/node_modules/.bin/codegraph"
     },
     {
       "tool": "srcwalk",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s2/tools/srcwalk/bin/srcwalk"
+      "message": "not installed at /tmp/skim-bench-s3/tools/srcwalk/bin/srcwalk"
     }
-  ]
+  ],
+  "commit": "3beb4a0",
+  "loadAvg": "{ 6.44 13.91 17.48 } at the start of the check run; MCP run { 7.26 10.96 15.28 }",
+  "mcp": {
+    "label": "rust-final",
+    "bin": "/tmp/skim-bench-s3/skim",
+    "reps": 5,
+    "indexReps": 3,
+    "budget": 2048,
+    "generatedAt": "2026-12-16T01:09:34.872Z",
+    "loadAvg": "{ 7.26 10.96 15.28 }",
+    "repos": {
+      "ts-realworld": {
+        "targets": {
+          "file": "src/prisma/seed.ts",
+          "symbol": "src/prisma/seed.ts:generateArticle",
+          "search": "generatea"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 105,
+            "msRuns": [
+              105,
+              105,
+              105
+            ],
+            "maxPeakRssBytes": 44875776,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 37,
+            "msRuns": [
+              37,
+              37,
+              37
+            ],
+            "maxPeakRssBytes": 13008896,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 11,
+          "firstCallMs": 159,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 47169536
+        },
+        "warm": {
+          "initMs": 7,
+          "peakRssBytes": 41828352,
+          "calls": {
+            "explore-repo": {
+              "ms": 84,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "ca48498dedf4"
+            },
+            "explore-file": {
+              "ms": 50,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "1fe130b5ff3c"
+            },
+            "explore-symbol": {
+              "ms": 126,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "a706303db37a"
+            },
+            "explore-search": {
+              "ms": 40,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "61d5e8ec5f8d"
+            },
+            "context": {
+              "ms": 38,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "c7704a2938e9"
+            },
+            "trace-callers": {
+              "ms": 37,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "5a754d889cda"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 7,
+          "peakRssBytes": 83542016,
+          "maxSampledRssBytes": 43827200,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 82,
+              "p90Ms": 84,
+              "minMs": 81,
+              "maxMs": 84,
+              "textBytes": 7251,
+              "structuredBytes": 6505,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "ca48498dedf4"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 48,
+              "p90Ms": 49,
+              "minMs": 48,
+              "maxMs": 49,
+              "textBytes": 1785,
+              "structuredBytes": 2647,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "1fe130b5ff3c"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 39,
+              "p90Ms": 122,
+              "minMs": 37,
+              "maxMs": 122,
+              "textBytes": 1875,
+              "structuredBytes": 2693,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "a706303db37a"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 38,
+              "p90Ms": 41,
+              "minMs": 37,
+              "maxMs": 41,
+              "textBytes": 1875,
+              "structuredBytes": 2668,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "61d5e8ec5f8d"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 38,
+              "p90Ms": 42,
+              "minMs": 36,
+              "maxMs": 42,
+              "textBytes": 1833,
+              "structuredBytes": 2602,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "c7704a2938e9"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 38,
+              "p90Ms": 39,
+              "minMs": 36,
+              "maxMs": 39,
+              "textBytes": 584,
+              "structuredBytes": 961,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "5a754d889cda"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 90,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 82,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 83,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 39,
+              "symbols": 233,
+              "edges": 645,
+              "refs": 355,
+              "effects": 38,
+              "entry_points": 20,
+              "services": 1,
+              "components": 0,
+              "routes": 20
+            },
+            "hash": "b9227ea203523046"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 39,
+              "symbols": 233,
+              "edges": 645,
+              "refs": 355,
+              "effects": 38,
+              "entry_points": 20,
+              "services": 1,
+              "components": 0,
+              "routes": 20
+            },
+            "hash": "b9227ea203523046"
+          }
+        }
+      },
+      "ts-outline": {
+        "targets": {
+          "file": "app/utils/history.ts",
+          "symbol": "app/utils/history.ts:toLocationDescriptor",
+          "search": "tolocationde"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 8656,
+            "msRuns": [
+              7975,
+              20242,
+              8656
+            ],
+            "maxPeakRssBytes": 344932352,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 153,
+            "msRuns": [
+              222,
+              142,
+              153
+            ],
+            "maxPeakRssBytes": 27492352,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 10,
+          "firstCallMs": 8391,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 469172224
+        },
+        "warm": {
+          "initMs": 7,
+          "peakRssBytes": 272678912,
+          "calls": {
+            "explore-repo": {
+              "ms": 515,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "8c150d80e81b"
+            },
+            "explore-file": {
+              "ms": 164,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "e6aa6242c8d8"
+            },
+            "explore-symbol": {
+              "ms": 510,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "19294f140775"
+            },
+            "explore-search": {
+              "ms": 138,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "9d1cc0651ac0"
+            },
+            "context": {
+              "ms": 135,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "2d6c5a296898"
+            },
+            "trace-callers": {
+              "ms": 136,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "aac59f5b9360"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 7,
+          "peakRssBytes": 1141260288,
+          "maxSampledRssBytes": 572588032,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 511,
+              "p90Ms": 525,
+              "minMs": 510,
+              "maxMs": 525,
+              "textBytes": 7597,
+              "structuredBytes": 5434,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "8c150d80e81b"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 161,
+              "p90Ms": 166,
+              "minMs": 158,
+              "maxMs": 166,
+              "textBytes": 3674,
+              "structuredBytes": 5917,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "e6aa6242c8d8"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 136,
+              "p90Ms": 509,
+              "minMs": 135,
+              "maxMs": 509,
+              "textBytes": 1796,
+              "structuredBytes": 3050,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "19294f140775"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 138,
+              "p90Ms": 139,
+              "minMs": 134,
+              "maxMs": 139,
+              "textBytes": 1796,
+              "structuredBytes": 3021,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "9d1cc0651ac0"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 134,
+              "p90Ms": 138,
+              "minMs": 130,
+              "maxMs": 138,
+              "textBytes": 1754,
+              "structuredBytes": 2952,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "2d6c5a296898"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 136,
+              "p90Ms": 137,
+              "minMs": 128,
+              "maxMs": 137,
+              "textBytes": 893,
+              "structuredBytes": 1861,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "aac59f5b9360"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 8072,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 9629,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 775,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 2483,
+              "symbols": 34669,
+              "edges": 179745,
+              "refs": 144628,
+              "effects": 403,
+              "entry_points": 255,
+              "services": 1,
+              "components": 0,
+              "routes": 21
+            },
+            "hash": "f180e769b9934ec8"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 2483,
+              "symbols": 34669,
+              "edges": 179745,
+              "refs": 144628,
+              "effects": 403,
+              "entry_points": 255,
+              "services": 1,
+              "components": 0,
+              "routes": 21
+            },
+            "hash": "f180e769b9934ec8"
+          }
+        }
+      },
+      "py-fastapi-template": {
+        "targets": {
+          "file": "backend/app/crud.py",
+          "symbol": "backend/app/crud.py:create_item",
+          "search": "create_"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 368,
+            "msRuns": [
+              375,
+              353,
+              368
+            ],
+            "maxPeakRssBytes": 62210048,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 46,
+            "msRuns": [
+              47,
+              45,
+              46
+            ],
+            "maxPeakRssBytes": 14581760,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 22,
+          "firstCallMs": 521,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 67387392
+        },
+        "warm": {
+          "initMs": 7,
+          "peakRssBytes": 24297472,
+          "calls": {
+            "explore-repo": {
+              "ms": 97,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "e0ffbd52a7dd"
+            },
+            "explore-file": {
+              "ms": 54,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "24dbe7a2badc"
+            },
+            "explore-symbol": {
+              "ms": 96,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "e8975ce878ce"
+            },
+            "explore-search": {
+              "ms": 165,
+              "ok": true,
+              "problem": null,
+              "kind": "search",
+              "dataHash": "16d8df856762"
+            },
+            "context": {
+              "ms": 66,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "d287831f19fe"
+            },
+            "trace-callers": {
+              "ms": 40,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "e52ae1ffdf36"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 7,
+          "peakRssBytes": 35553280,
+          "maxSampledRssBytes": 25952256,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 94,
+              "p90Ms": 99,
+              "minMs": 91,
+              "maxMs": 99,
+              "textBytes": 7295,
+              "structuredBytes": 6776,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "e0ffbd52a7dd"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 52,
+              "p90Ms": 56,
+              "minMs": 52,
+              "maxMs": 56,
+              "textBytes": 2288,
+              "structuredBytes": 3467,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "24dbe7a2badc"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 41,
+              "p90Ms": 74,
+              "minMs": 38,
+              "maxMs": 74,
+              "textBytes": 1825,
+              "structuredBytes": 2691,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "e8975ce878ce"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 95,
+              "p90Ms": 100,
+              "minMs": 91,
+              "maxMs": 100,
+              "textBytes": 6728,
+              "structuredBytes": 6501,
+              "kind": "search",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "16d8df856762"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 40,
+              "p90Ms": 48,
+              "minMs": 38,
+              "maxMs": 48,
+              "textBytes": 1783,
+              "structuredBytes": 2603,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "d287831f19fe"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 41,
+              "p90Ms": 57,
+              "minMs": 38,
+              "maxMs": 57,
+              "textBytes": 1270,
+              "structuredBytes": 3114,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "e52ae1ffdf36"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 132,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 124,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 142,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 158,
+              "symbols": 1150,
+              "edges": 4137,
+              "refs": 3413,
+              "effects": 1,
+              "entry_points": 23,
+              "services": 4,
+              "components": 0,
+              "routes": 23
+            },
+            "hash": "66998de0b90da0f2"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 158,
+              "symbols": 1150,
+              "edges": 4137,
+              "refs": 3413,
+              "effects": 1,
+              "entry_points": 23,
+              "services": 4,
+              "components": 0,
+              "routes": 23
+            },
+            "hash": "66998de0b90da0f2"
+          }
+        }
+      },
+      "go-gin-realworld": {
+        "targets": {
+          "file": "articles/routers.go",
+          "symbol": "articles/routers.go:ArticleCommentList",
+          "search": "articlecomm"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 176,
+            "msRuns": [
+              178,
+              173,
+              176
+            ],
+            "maxPeakRssBytes": 32571392,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 31,
+            "msRuns": [
+              30,
+              31,
+              31
+            ],
+            "maxPeakRssBytes": 11829248,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 8,
+          "firstCallMs": 220,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 35274752
+        },
+        "warm": {
+          "initMs": 7,
+          "peakRssBytes": 21839872,
+          "calls": {
+            "explore-repo": {
+              "ms": 82,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "6e180f45b1a4"
+            },
+            "explore-file": {
+              "ms": 46,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "958ad4778013"
+            },
+            "explore-symbol": {
+              "ms": 68,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "00063319d4e3"
+            },
+            "explore-search": {
+              "ms": 72,
+              "ok": true,
+              "problem": null,
+              "kind": "search",
+              "dataHash": "3fb8fed1d331"
+            },
+            "context": {
+              "ms": 35,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "096509a0c001"
+            },
+            "trace-callers": {
+              "ms": 33,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "06c7b8a0d956"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 7,
+          "peakRssBytes": 37322752,
+          "maxSampledRssBytes": 22380544,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 84,
+              "p90Ms": 107,
+              "minMs": 74,
+              "maxMs": 107,
+              "textBytes": 6851,
+              "structuredBytes": 6250,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "6e180f45b1a4"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 51,
+              "p90Ms": 56,
+              "minMs": 44,
+              "maxMs": 56,
+              "textBytes": 3910,
+              "structuredBytes": 5933,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "958ad4778013"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 34,
+              "p90Ms": 76,
+              "minMs": 33,
+              "maxMs": 76,
+              "textBytes": 3110,
+              "structuredBytes": 5058,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "00063319d4e3"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 75,
+              "p90Ms": 78,
+              "minMs": 71,
+              "maxMs": 78,
+              "textBytes": 4542,
+              "structuredBytes": 7031,
+              "kind": "search",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "3fb8fed1d331"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 34,
+              "p90Ms": 46,
+              "minMs": 32,
+              "maxMs": 46,
+              "textBytes": 3068,
+              "structuredBytes": 4963,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "096509a0c001"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 35,
+              "p90Ms": 42,
+              "minMs": 31,
+              "maxMs": 42,
+              "textBytes": 796,
+              "structuredBytes": 1633,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "06c7b8a0d956"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 167,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 181,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 221,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 23,
+              "symbols": 380,
+              "edges": 1415,
+              "refs": 1138,
+              "effects": 76,
+              "entry_points": 16,
+              "services": 1,
+              "components": 0,
+              "routes": 12
+            },
+            "hash": "fb8cc5eca733e106"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 23,
+              "symbols": 380,
+              "edges": 1415,
+              "refs": 1138,
+              "effects": 76,
+              "entry_points": 16,
+              "services": 1,
+              "components": 0,
+              "routes": 12
+            },
+            "hash": "fb8cc5eca733e106"
+          }
+        }
+      },
+      "java-petclinic": {
+        "targets": {
+          "file": "src/main/java/org/springframework/samples/petclinic/owner/PetTypeRepository.java",
+          "symbol": "src/main/java/org/springframework/samples/petclinic/owner/PetTypeRepository.java:PetTypeRepository.findPetTypes",
+          "search": "findpett"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 173,
+            "msRuns": [
+              183,
+              173,
+              163
+            ],
+            "maxPeakRssBytes": 31375360,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 43,
+            "msRuns": [
+              43,
+              43,
+              42
+            ],
+            "maxPeakRssBytes": 13467648,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 9,
+          "firstCallMs": 219,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 33751040
+        },
+        "warm": {
+          "initMs": 7,
+          "peakRssBytes": 20561920,
+          "calls": {
+            "explore-repo": {
+              "ms": 90,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "3733daf0c96e"
+            },
+            "explore-file": {
+              "ms": 51,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "8de19db5a597"
+            },
+            "explore-symbol": {
+              "ms": 72,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "b75e1f36cbce"
+            },
+            "explore-search": {
+              "ms": 41,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "8022ccd2df4c"
+            },
+            "context": {
+              "ms": 46,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "7223c4d79fe4"
+            },
+            "trace-callers": {
+              "ms": 46,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "1ee559d805db"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 7,
+          "peakRssBytes": 26804224,
+          "maxSampledRssBytes": 20824064,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 103,
+              "p90Ms": 110,
+              "minMs": 85,
+              "maxMs": 110,
+              "textBytes": 7423,
+              "structuredBytes": 7172,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "3733daf0c96e"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 55,
+              "p90Ms": 62,
+              "minMs": 49,
+              "maxMs": 62,
+              "textBytes": 1772,
+              "structuredBytes": 2427,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "8de19db5a597"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 48,
+              "p90Ms": 78,
+              "minMs": 43,
+              "maxMs": 78,
+              "textBytes": 2652,
+              "structuredBytes": 6259,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "b75e1f36cbce"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 46,
+              "p90Ms": 60,
+              "minMs": 42,
+              "maxMs": 60,
+              "textBytes": 2652,
+              "structuredBytes": 6156,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "8022ccd2df4c"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 47,
+              "p90Ms": 54,
+              "minMs": 44,
+              "maxMs": 54,
+              "textBytes": 2619,
+              "structuredBytes": 6091,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "7223c4d79fe4"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 45,
+              "p90Ms": 51,
+              "minMs": 39,
+              "maxMs": 51,
+              "textBytes": 2203,
+              "structuredBytes": 5186,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "1ee559d805db"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 175,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 168,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 223,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 61,
+              "symbols": 395,
+              "edges": 1961,
+              "refs": 849,
+              "effects": 237,
+              "entry_points": 17,
+              "services": 1,
+              "components": 0,
+              "routes": 17
+            },
+            "hash": "be61824f3eb17c4c"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 61,
+              "symbols": 395,
+              "edges": 1961,
+              "refs": 849,
+              "effects": 237,
+              "entry_points": 17,
+              "services": 1,
+              "components": 0,
+              "routes": 17
+            },
+            "hash": "be61824f3eb17c4c"
+          }
+        }
+      },
+      "java-owasp-benchmark": {
+        "targets": {
+          "file": "src/main/java/org/owasp/benchmark/testcode/BenchmarkTest01673.java",
+          "symbol": "src/main/java/org/owasp/benchmark/testcode/BenchmarkTest01673.java:BenchmarkTest01673.doPost",
+          "search": "dopo"
+        },
+        "index": {
+          "cold": {
+            "n": 3,
+            "medianMs": 8422,
+            "msRuns": [
+              7695,
+              8422,
+              18615
+            ],
+            "maxPeakRssBytes": 507740160,
+            "ok": true
+          },
+          "warm": {
+            "n": 3,
+            "medianMs": 715,
+            "msRuns": [
+              715,
+              2561,
+              694
+            ],
+            "maxPeakRssBytes": 207732736,
+            "ok": true
+          }
+        },
+        "cold": {
+          "initMs": 22,
+          "firstCallMs": 10833,
+          "ok": true,
+          "problem": null,
+          "peakRssBytes": 557039616
+        },
+        "warm": {
+          "initMs": 14,
+          "peakRssBytes": 304021504,
+          "calls": {
+            "explore-repo": {
+              "ms": 1130,
+              "ok": true,
+              "problem": null,
+              "kind": "repo",
+              "dataHash": "f39aff7f3db7"
+            },
+            "explore-file": {
+              "ms": 719,
+              "ok": true,
+              "problem": null,
+              "kind": "file",
+              "dataHash": "e3277e96477e"
+            },
+            "explore-symbol": {
+              "ms": 731,
+              "ok": true,
+              "problem": null,
+              "kind": "symbol",
+              "dataHash": "4295d24f936b"
+            },
+            "explore-search": {
+              "ms": 918,
+              "ok": true,
+              "problem": null,
+              "kind": "search",
+              "dataHash": "6a9a23f951eb"
+            },
+            "context": {
+              "ms": 662,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "287ffff0be1a"
+            },
+            "trace-callers": {
+              "ms": 676,
+              "ok": true,
+              "problem": null,
+              "kind": null,
+              "dataHash": "3659e99a8854"
+            }
+          }
+        },
+        "persistent": {
+          "initMs": 8,
+          "peakRssBytes": 857866240,
+          "maxSampledRssBytes": 672645120,
+          "questions": {
+            "explore-repo": {
+              "n": 5,
+              "medianMs": 837,
+              "p90Ms": 920,
+              "minMs": 828,
+              "maxMs": 920,
+              "textBytes": 6204,
+              "structuredBytes": 8059,
+              "kind": "repo",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "f39aff7f3db7"
+            },
+            "explore-file": {
+              "n": 5,
+              "medianMs": 689,
+              "p90Ms": 934,
+              "minMs": 671,
+              "maxMs": 934,
+              "textBytes": 2761,
+              "structuredBytes": 3748,
+              "kind": "file",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "e3277e96477e"
+            },
+            "explore-symbol": {
+              "n": 5,
+              "medianMs": 664,
+              "p90Ms": 695,
+              "minMs": 639,
+              "maxMs": 695,
+              "textBytes": 7788,
+              "structuredBytes": 6402,
+              "kind": "symbol",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "4295d24f936b"
+            },
+            "explore-search": {
+              "n": 5,
+              "medianMs": 865,
+              "p90Ms": 914,
+              "minMs": 836,
+              "maxMs": 914,
+              "textBytes": 7844,
+              "structuredBytes": 7899,
+              "kind": "search",
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "6a9a23f951eb"
+            },
+            "context": {
+              "n": 5,
+              "medianMs": 680,
+              "p90Ms": 692,
+              "minMs": 646,
+              "maxMs": 692,
+              "textBytes": 7746,
+              "structuredBytes": 6253,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "287ffff0be1a"
+            },
+            "trace-callers": {
+              "n": 5,
+              "medianMs": 663,
+              "p90Ms": 694,
+              "minMs": 632,
+              "maxMs": 694,
+              "textBytes": 837,
+              "structuredBytes": 1169,
+              "kind": null,
+              "ok": true,
+              "stable": true,
+              "problems": [],
+              "dataHash": "3659e99a8854"
+            }
+          }
+        },
+        "incremental": {
+          "edit": {
+            "ms": 7473,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "rename": {
+            "ms": 7590,
+            "ok": true,
+            "problem": null,
+            "kind": "file"
+          },
+          "delete": {
+            "ms": 7749,
+            "ok": true,
+            "problem": null,
+            "kind": "repo"
+          }
+        },
+        "parity": {
+          "equal": true,
+          "incremental": {
+            "rows": {
+              "projects": 1,
+              "files": 2815,
+              "symbols": 17327,
+              "edges": 84561,
+              "refs": 17345,
+              "effects": 172,
+              "entry_points": 6,
+              "services": 1,
+              "components": 0,
+              "routes": 2743
+            },
+            "hash": "7db5c6249e152a8a"
+          },
+          "fresh": {
+            "rows": {
+              "projects": 1,
+              "files": 2815,
+              "symbols": 17327,
+              "edges": 84561,
+              "refs": 17345,
+              "effects": 172,
+              "entry_points": 6,
+              "services": 1,
+              "components": 0,
+              "routes": 2743
+            },
+            "hash": "7db5c6249e152a8a"
+          }
+        }
+      }
+    }
+  }
 }
