@@ -1548,7 +1548,7 @@ impl<'a> TsTaintAnalyzer<'a> {
         });
         self.hits.push(TaintHit {
             rule: rule.to_string(),
-            trace: trace.clone(),
+            trace: (**trace).clone(),
             sink: Sink {
                 text: flat(&text(node)),
                 file: ctx.file.clone(),

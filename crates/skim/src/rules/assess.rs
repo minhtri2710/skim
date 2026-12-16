@@ -73,6 +73,12 @@ pub fn assess(
     ctx: &AssessContext,
 ) -> Result<Vec<AssessedFinding>, String> {
     let owners = Owners::new(ctx.ws)?;
+    owners.prefetch(
+        &findings
+            .iter()
+            .map(|f| f.location.file.as_str())
+            .collect::<Vec<_>>(),
+    );
     let triage = triage_map(load_triage(&ctx.ws.root)?);
     let mut symbols: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     let mut reachable_from: HashMap<String, bool> = HashMap::new();

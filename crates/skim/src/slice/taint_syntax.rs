@@ -3895,7 +3895,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         });
         self.hits.push(TaintHit {
             rule: rule.to_string(),
-            trace,
+            trace: (*trace).clone(),
             sink: Sink {
                 text: flat(&call.text()),
                 file: ctx.file.clone(),

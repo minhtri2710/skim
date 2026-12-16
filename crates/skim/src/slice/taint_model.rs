@@ -9,7 +9,7 @@ use crate::jsre::JsRegex;
 use crate::re;
 
 /// How tainted data reached a point: the source expression and the assignments it went through.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Trace {
     pub text: String,
     pub at: String,
@@ -123,7 +123,7 @@ pub struct Sink {
 #[derive(Clone, Debug)]
 pub struct TaintHit {
     pub rule: String,
-    pub trace: Rc<Trace>,
+    pub trace: Trace,
     pub sink: Sink,
     pub frames: Vec<Frame>,
     /// "type" (the TypeScript compiler) or "scope" (tree-sitter scopes).

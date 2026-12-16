@@ -138,7 +138,7 @@ pub struct Owners<'w> {
     repo: Option<Repo>,
     rules: Vec<CodeownersRule>,
     file: Option<&'static str>,
-    memo: std::cell::RefCell<HashMap<String, Option<Owner>>>,
+    memo: std::sync::Mutex<HashMap<String, Option<Owner>>>,
 }
 
 impl<'w> Owners<'w> {
@@ -177,14 +177,36 @@ impl<'w> Owners<'w> {
     }
 
     pub fn of(&self, file: &str) -> Result<Option<Owner>, String> {
-        if let Some(hit) = self.memo.borrow().get(file) {
+        if let Some(hit) = self.memo.lock().unwrap().get(file) {
             return Ok(hit.clone());
         }
         let owner = self.compute(file)?;
         self.memo
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(file.to_string(), owner.clone());
         Ok(owner)
+    }
+
+    /// Computes the owners of many files at once (each blame is a git process); `of` then answers from the memo. A
+    /// file whose owner fails is left for `of` to report.
+    pub fn prefetch(&self, files: &[&str]) {
+        let mut todo: Vec<&str> = files.to_vec();
+        todo.sort_unstable();
+        todo.dedup();
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(file) = todo.get(i) else { break };
+                        let _ = self.of(file);
+                    }
+                });
+            }
+        });
     }
 
     fn compute(&self, file: &str) -> Result<Option<Owner>, String> {

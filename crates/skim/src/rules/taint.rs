@@ -315,6 +315,40 @@ fn to_cache(found: &[FindingFact]) -> Vec<Value> {
     found.iter().map(FindingFact::to_js).collect()
 }
 
+/// The taint hits of each file (or the first error of its analysis), in the order of `files`.
+fn analyze_syntax_files(
+    ws: &Workspace,
+    cfg: &CompiledTaint,
+    sites: &CallSites,
+    files: &[&FileFact],
+) -> Vec<Result<Vec<TaintHit>, String>> {
+    let slots: Vec<std::sync::Mutex<Option<Result<Vec<TaintHit>, String>>>> =
+        files.iter().map(|_| Default::default()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut analyzer = SyntaxTaintAnalyzer::new(cfg, sites, |file| read_text(ws, file));
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(f) = files.get(i) else { break };
+                    let out = analyzer.analyze_file(&f.path, &f.language);
+                    *slots[i].lock().unwrap() = Some(out);
+                }
+                analyzer.dispose();
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|s| s.into_inner().unwrap().expect("every file analyzed"))
+        .collect()
+}
+
 /// Taint findings of the workspace, and the files analyzed because their results were not cached.
 pub fn taint_findings(
     ws: &Workspace,
@@ -417,38 +451,32 @@ pub fn taint_findings(
                 project.release_program(&group[0].path);
             }
         }
-        let mut analyzer: Option<SyntaxTaintAnalyzer> = None;
+        let mut uncached: Vec<&FileFact> = Vec::new();
         for f in &own {
             if !is_statement_language(Some(&f.language)) {
                 continue;
             }
-            if let Some(rows) = cache.get(&f.path, &f.merkle_hash) {
-                per_file[slots[&f.path]].extend(from_cache(rows));
-                continue;
+            match cache.get(&f.path, &f.merkle_hash) {
+                Some(rows) => per_file[slots[&f.path]].extend(from_cache(rows)),
+                None => uncached.push(f),
             }
-            if analyzer.is_none() {
-                if sites.get().is_none() {
-                    let _ = sites.set(CallSites::new(
-                        call_edges(store)?,
-                        store.list_symbols(None).map_err(se)?,
-                    ));
-                }
-                analyzer = Some(SyntaxTaintAnalyzer::new(
-                    &cfg,
-                    sites.get().expect("call sites"),
-                    move |file| read_text(ws, file),
-                ));
-            }
-            let hits = analyzer
-                .as_mut()
-                .expect("analyzer")
-                .analyze_file(&f.path, &f.language)?;
-            let found = to_findings(&hits, &cfg, &mut symbols)?;
+        }
+        if uncached.is_empty() {
+            continue;
+        }
+        if sites.get().is_none() {
+            let _ = sites.set(CallSites::new(
+                call_edges(store)?,
+                store.list_symbols(None).map_err(se)?,
+            ));
+        }
+        // a file's hits do not depend on another's (each run starts from an empty memo), so files are analyzed on
+        // several threads, one analyzer each; results are merged in file order, so the findings are deterministic
+        let results = analyze_syntax_files(ws, &cfg, sites.get().expect("call sites"), &uncached);
+        for (f, hits) in uncached.iter().zip(results) {
+            let found = to_findings(&hits?, &cfg, &mut symbols)?;
             cache.set(&f.path, &f.merkle_hash, to_cache(&found));
             per_file[slots[&f.path]].extend(found);
-        }
-        if let Some(a) = analyzer.as_mut() {
-            a.dispose();
         }
     }
     cache.save()?;
