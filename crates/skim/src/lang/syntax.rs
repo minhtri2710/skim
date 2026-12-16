@@ -1496,7 +1496,12 @@ impl SyntaxProject {
                 Some(r) if r.start() < callee.start() => r,
                 _ => callee,
             };
-            if first.start() < call.start() {
+            // A Dart call on another call starts where that call's arguments do: Random.secure().nextInt follows .secure
+            let first = match first.field("arguments") {
+                Some(a) if lang == "dart" && first.kind() == "call_expression" => a,
+                _ => first,
+            };
+            if first.start() != call.start() {
                 range.start_line = first.start_pos().row as i64 + 1;
                 range.start_col = first.start_pos().column as i64 + 1;
             }
@@ -1675,7 +1680,7 @@ impl SyntaxProject {
                     let kids = n.named_children();
                     let Some(path) = kids
                         .iter()
-                        .find(|c| c.kind() == "identifier")
+                        .find(|c| c.kind() == "qualified_identifier")
                         .map(|c| js::strip_ws(&c.text()))
                     else {
                         continue;
@@ -1685,9 +1690,10 @@ impl SyntaxProject {
                     }
                     let alias = kids
                         .iter()
-                        .find(|c| c.kind() == "import_alias")
-                        .and_then(|a| a.named_children().last().map(|x| x.text()));
-                    let star = kids.iter().any(|c| c.kind() == "wildcard_import");
+                        .skip(1)
+                        .find(|c| c.kind() == "identifier")
+                        .map(|c| c.text());
+                    let star = n.children().iter().any(|c| c.kind() == "*");
                     out.push(self.packaged_import(&path, alias, star, ".kt", line));
                 }
                 "scala" => {
@@ -4518,6 +4524,58 @@ mod tests {
         v.and_then(|x| x.as_array())
             .map(<[js::Value]>::to_vec)
             .unwrap_or_default()
+    }
+
+    /// (kind, target, operation) of every effect SyntaxProject extracts from one Kotlin file.
+    fn kotlin_effects(src: &str) -> Vec<(String, String, String)> {
+        let tmp = TmpDir::new("kt-effects");
+        std::fs::write(tmp.join("A.kt"), src).unwrap();
+        let root = tmp.to_path_buf();
+        let sp = SyntaxProject::new(
+            "",
+            &["A.kt".to_string()],
+            Box::new(move |f| root.join(f)),
+            Rc::new(compile_catalog(&load_rules_config(&tmp).unwrap())),
+        );
+        sp.facts("A.kt")
+            .effects
+            .iter()
+            .map(|e| (e.kind.clone(), e.target.clone(), e.operation.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn kotlin_sql_effects_follow_the_text_reaching_the_call() {
+        let src = r#"import java.sql.Connection
+class R(private val conn: Connection) {
+    fun a(id: Int) { conn.createStatement().executeQuery("SELECT 1 FROM orders WHERE u = " + id) }
+    fun b(n: String) { conn.createStatement().executeQuery("SELECT 1 FROM users WHERE n = '$n'") }
+    fun c(n: String) { conn.createStatement().executeQuery("DELETE FROM t WHERE n = '$n'") }
+    fun d(n: String) { conn.createStatement().executeQuery(n) }
+    fun e(n: String) { conn.createStatement().executeQuery("SELECT * FROM u WHERE n = $n") }
+    fun f() { conn.createStatement().executeQuery("SELECT * FROM v LIMIT " + this.limit) }
+    fun g() { conn.createStatement().executeQuery("UPDATE w SET x = 1") }
+}
+"#;
+        let eff = |k: &str, t: &str, o: &str| (k.to_string(), t.to_string(), o.to_string());
+        assert_eq!(
+            kotlin_effects(src),
+            vec![
+                // "..." + id: the static prefix classifies, the operand is a hole
+                eff("db-read", "orders", "select"),
+                // $n in an ordinary string is an interpolation hole
+                eff("db-read", "users", "select"),
+                // \$n is literal text, so the statement is static
+                eff("db-write", "t", "delete"),
+                // a bare variable has no static text
+                eff("db-write", "?", "dynamic"),
+                // an unquoted hole and a member operand classify like Java's "..." + name
+                eff("db-read", "u", "select"),
+                eff("db-read", "v", "select"),
+                // a static statement is classified too: the old grammar's argument list hid every Kotlin argument
+                eff("db-write", "w", "update"),
+            ]
+        );
     }
 
     #[test]

@@ -10179,7 +10179,7 @@
       "id": "a9a42af3dfc5ad9eb34ca1657ec631b18e0e08524f794e242fde683ef8477124",
       "ruleId": "taint:command-injection",
       "severity": "error",
-      "message": "Command injection: untrusted input reaches a shell command: stdin.readLineSync() (dart/bin/run.dart:4) reaches ('sh', ['-c', cmd])",
+      "message": "Command injection: untrusted input reaches a shell command: stdin.readLineSync() (dart/bin/run.dart:4) reaches Process.run('sh', ['-c', cmd])",
       "location": {
        "file": "dart/bin/run.dart",
        "startLine": 5,
@@ -10195,7 +10195,7 @@
         "cmd = ... (dart/bin/run.dart:4)"
        ],
        "sink": {
-        "text": "('sh', ['-c', cmd])",
+        "text": "Process.run('sh', ['-c', cmd])",
         "at": "dart/bin/run.dart:5"
        },
        "path": [
@@ -10216,7 +10216,7 @@
       "id": "6967ea033fa1b1e7fbc2199b64ec4e35bc6243874fc29ddf4ae20ac3d4dba413",
       "ruleId": "taint:sql-injection",
       "severity": "error",
-      "message": "SQL injection: untrusted input is built into a SQL string: request.url.queryParameters['name'] (dart/lib/user_controller.dart:11) reaches (sql)",
+      "message": "SQL injection: untrusted input is built into a SQL string: request.url.queryParameters['name'] (dart/lib/user_controller.dart:11) reaches db.execute(sql)",
       "location": {
        "file": "dart/lib/user_repo.dart",
        "startLine": 10,
@@ -10233,7 +10233,7 @@
         "sql = ... (dart/lib/user_repo.dart:9)"
        ],
        "sink": {
-        "text": "(sql)",
+        "text": "db.execute(sql)",
         "at": "dart/lib/user_repo.dart:10"
        },
        "path": [
@@ -11111,7 +11111,7 @@
       "id": "a9a42af3dfc5ad9eb34ca1657ec631b18e0e08524f794e242fde683ef8477124",
       "ruleId": "taint:command-injection",
       "severity": "error",
-      "message": "Command injection: untrusted input reaches a shell command: stdin.readLineSync() (dart/bin/run.dart:4) reaches ('sh', ['-c', cmd])",
+      "message": "Command injection: untrusted input reaches a shell command: stdin.readLineSync() (dart/bin/run.dart:4) reaches Process.run('sh', ['-c', cmd])",
       "location": {
        "file": "dart/bin/run.dart",
        "startLine": 5,
@@ -11127,7 +11127,7 @@
         "cmd = ... (dart/bin/run.dart:4)"
        ],
        "sink": {
-        "text": "('sh', ['-c', cmd])",
+        "text": "Process.run('sh', ['-c', cmd])",
         "at": "dart/bin/run.dart:5"
        },
        "path": [
@@ -11148,7 +11148,7 @@
       "id": "6967ea033fa1b1e7fbc2199b64ec4e35bc6243874fc29ddf4ae20ac3d4dba413",
       "ruleId": "taint:sql-injection",
       "severity": "error",
-      "message": "SQL injection: untrusted input is built into a SQL string: request.url.queryParameters['name'] (dart/lib/user_controller.dart:11) reaches (sql)",
+      "message": "SQL injection: untrusted input is built into a SQL string: request.url.queryParameters['name'] (dart/lib/user_controller.dart:11) reaches db.execute(sql)",
       "location": {
        "file": "dart/lib/user_repo.dart",
        "startLine": 10,
@@ -11165,7 +11165,7 @@
         "sql = ... (dart/lib/user_repo.dart:9)"
        ],
        "sink": {
-        "text": "(sql)",
+        "text": "db.execute(sql)",
         "at": "dart/lib/user_repo.dart:10"
        },
        "path": [

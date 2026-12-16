@@ -400,10 +400,6 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             );
             return;
         }
-        // a Dart method body runs with its signature
-        if sl::is_detached_body(lang, n) {
-            return;
-        }
         for c in nm(n) {
             self.visit_roots(c, file, lang);
         }
@@ -566,7 +562,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         let entry = self.self_now(ctx);
         let mut live = true;
         if let Some(body) = sl::body_of(lang, f) {
-            live = self.walk(body, ctx);
+            live = self.walk_body(f, body, ctx);
             // an expression body, a Rust tail expression, a Ruby method's last statement: the return value
             if let Some(tail) = sl::tail_value(lang, f, body)
                 && live
@@ -958,7 +954,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             if let Some(element) = self.element(n, ctx) {
                 return val(element);
             }
-            let chain = sl::expr_chain(lang, &sl::chain_text(lang, n));
+            let chain = sl::expr_chain(lang, &n.text());
             // a conversion read as a property cleans a source chain too: Scala id.toInt
             let member = member_of(lang, n).map(|m| m.text);
             let cfg: &'c CompiledTaint = self.cfg;
@@ -978,7 +974,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             if sanitizer.is_none()
                 && let Some(src) = self.match_source(&chain, lang)
             {
-                return val(self.source(&src.rules, n, &ctx.file, Some(sl::chain_text(lang, n))));
+                return val(self.source(&src.rules, n, &ctx.file, Some(n.text())));
             }
             let out = match self.access(Some(n), ctx) {
                 Some(a) => self.read_access(&a, ctx),
@@ -1105,27 +1101,49 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             let ts: Vec<Taint> = values.into_iter().map(|c| self.eval(c, ctx)).collect();
             return union(ts.iter());
         }
-        let ts: Vec<Taint> = sl::expressions(lang, &nm(n))
-            .into_iter()
-            .map(|c| self.eval(c, ctx))
-            .collect();
+        let mut ts: Vec<Taint> = nm(n).into_iter().map(|c| self.eval(c, ctx)).collect();
+        if lang == "kotlin" {
+            ts.push(self.implicit_reads(n, ctx));
+        }
         union(ts.iter())
     }
 
-    /// Rust format!("{name}") reads the variable name.
+    /// The variables a string reads by name without a node: Rust format!("{name}"), Kotlin "$name".
+    fn implicit_reads<'t>(&self, n: Node<'t>, ctx: &Ctx<'t>) -> Taint {
+        let out: Vec<Taint> = sl::implicit_reads(ctx.lang, n)
+            .into_iter()
+            .map(|(name, pos)| match ctx.scopes.key_at(&name, pos, n) {
+                // a name bound nowhere in the function reads a field of the receiver, as an identifier does
+                None if IMPLICIT_THIS.contains(&ctx.lang) => whole(&self.read_access(
+                    &Access {
+                        root: THIS.into(),
+                        path: vec![name],
+                    },
+                    ctx,
+                )),
+                key => whole(
+                    &ctx.st
+                        .env
+                        .borrow()
+                        .get(&key.unwrap_or_else(|| format!("^{name}")))
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            })
+            .collect();
+        union(out.iter())
+    }
+
+    /// The names the positional arguments of a call read through their strings.
     fn format_names<'t>(&self, parts: &CallParts<'t>, ctx: &Ctx<'t>) -> Taint {
-        let mut out: Vec<Taint> = Vec::new();
-        for a in &parts.positional {
-            for name in sl::format_names(ctx.lang, *a) {
-                let key = ctx
-                    .scopes
-                    .key_at(&name, a.start(), *a)
-                    .unwrap_or_else(|| format!("^{name}"));
-                out.push(whole(
-                    &ctx.st.env.borrow().get(&key).cloned().unwrap_or_default(),
-                ));
-            }
+        if ctx.lang != "rust" {
+            return empty();
         }
+        let out: Vec<Taint> = parts
+            .positional
+            .iter()
+            .map(|a| self.implicit_reads(*a, ctx))
+            .collect();
         union(out.iter())
     }
 
@@ -1153,12 +1171,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 })
                 .or_else(|| self.match_source(&info.chain, lang));
             if let Some(src) = src {
-                return val(self.source(
-                    &src.rules,
-                    call,
-                    &ctx.file,
-                    Some(sl::chain_text(lang, call)),
-                ));
+                return val(self.source(&src.rules, call, &ctx.file, Some(call.text())));
             }
         }
         let parts = sl::call_parts(lang, call);
@@ -1354,25 +1367,28 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         let mut slf = clean();
         let mut delegates = false;
         if lang == "kotlin" {
-            let ps: Vec<Node> = named(
-                nm(node)
-                    .into_iter()
-                    .find(|c| c.kind() == "primary_constructor"),
-            )
-            .into_iter()
-            .filter(|c| c.kind() == "class_parameter")
-            .collect();
+            let ps: Vec<Node> = node
+                .descendants_of_type(&["class_parameter"])
+                .into_iter()
+                .filter(|p| {
+                    p.parent()
+                        .and_then(|l| l.parent())
+                        .is_some_and(|c| c.kind() == "primary_constructor")
+                })
+                .collect();
             if ps.is_empty() && (!args.is_empty() || !keywords.is_empty()) {
                 return None;
             }
             for (i, p) in ps.iter().enumerate() {
                 let name = nm(*p)
                     .into_iter()
-                    .find(|c| c.kind() == "simple_identifier")
+                    .find(|c| c.kind() == "identifier")
                     .map(|c| c.text());
-                if let Some(name) =
-                    name.filter(|_| nm(*p).iter().any(|c| c.kind() == "binding_pattern_kind"))
-                {
+                if let Some(name) = name.filter(|_| {
+                    p.children()
+                        .iter()
+                        .any(|c| matches!(c.kind(), "val" | "var"))
+                }) {
                     let v = keywords
                         .get(&name)
                         .or(args.get(i))
@@ -1476,9 +1492,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
     fn element_item<'t>(&mut self, n: Node<'t>, ctx: &mut Ctx<'t>) -> Option<Item> {
         let (obj, index) = element_parts(n)?;
         let obj = obj?;
-        if !sl::is_id(ctx.lang, Some(obj))
-            || (ctx.lang == "dart" && obj.parent().map(|p| p.id()) != n.parent().map(|p| p.id()))
-        {
+        if !sl::is_id(ctx.lang, Some(obj)) {
             return None;
         }
         let shape = ctx.st.shapes.borrow().get(&self.key(obj, ctx)).cloned();
@@ -2185,7 +2199,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             && !sl::is_element(ctx.lang, n)
             && element_parts(n).is_none()
         {
-            Some(sl::expr_chain(ctx.lang, &sl::chain_text(ctx.lang, n)))
+            Some(sl::expr_chain(ctx.lang, &n.text()))
         } else {
             None
         };
@@ -2194,12 +2208,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
 
     fn assignment<'t>(&mut self, n: Node<'t>, a: Assign<'t>, ctx: &mut Ctx<'t>) {
         let right = a.right;
-        // a Dart value is a run of siblings (a, .b, (x)): each may call something
-        if ctx.lang == "dart" {
-            for c in nm(n) {
-                self.walk(c, ctx);
-            }
-        } else if let Some(r) = right {
+        if let Some(r) = right {
             self.walk(r, ctx);
         }
         let line = line_of(n);
@@ -2247,7 +2256,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     let k = self.key(name, ctx);
                     ctx.st.env.borrow_mut().insert(k, val(t));
                 }
-                self.walk(body, ctx);
+                self.walk_body(n, body, ctx);
                 let joined = join(&[saved, snapshot(ctx)]);
                 restore(ctx, &joined);
             }
@@ -2286,7 +2295,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             for c in nm(n) {
                 self.walk(c, ctx);
             }
-            for c in sl::expressions(lang, &nm(n)) {
+            for c in nm(n) {
                 let cv = self.value(c, ctx);
                 ctx.ret = join_vals(&[&ctx.ret, &cv]);
             }
@@ -2420,11 +2429,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         let statement = n.parent().is_some_and(|p| sl::is_block(ctx.lang, p));
         let inner = nm(n);
         let call = if n.kind() == "expression_statement" {
-            if ctx.lang == "dart" {
-                inner.last().copied()
-            } else {
-                inner.first().copied()
-            }
+            inner.first().copied()
         } else if statement {
             Some(n)
         } else {
@@ -2434,6 +2439,18 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             return v.exits.test(&sl::call_parts(ctx.lang, call).chain);
         }
         ctx.lang == "ruby" && statement && n.kind() == "identifier" && v.exits.test(&n.text())
+    }
+
+    /// Walks the body of a function or lambda; a Kotlin lambda is its own body, its statements its children.
+    fn walk_body<'t>(&mut self, f: Node<'t>, body: Node<'t>, ctx: &mut Ctx<'t>) -> bool {
+        if body.id() != f.id() {
+            return self.walk(body, ctx);
+        }
+        let stmts: Vec<Node<'t>> = nm(body)
+            .into_iter()
+            .filter(|c| c.kind() != "lambda_parameters")
+            .collect();
+        self.walk_all(&stmts, ctx)
     }
 
     fn walk_all<'t>(&mut self, stmts: &[Node<'t>], ctx: &mut Ctx<'t>) -> bool {
@@ -2537,11 +2554,11 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     return Some(self.choose(&[(cond, parts.consequence)], parts.alternative, ctx));
                 }
                 if lang == "dart" {
-                    let consequence = f("consequence");
-                    let cond = nm(n)
-                        .into_iter()
-                        .find(|c| consequence.is_some_and(|q| c.end() <= q.start()));
-                    return Some(self.choose(&[(cond, consequence)], f("alternative"), ctx));
+                    return Some(self.choose(
+                        &[(f("condition"), f("consequence"))],
+                        f("alternative"),
+                        ctx,
+                    ));
                 }
                 if lang == "c" || lang == "cpp" {
                     let clause = f("condition");
@@ -2614,13 +2631,11 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     return Some(self.choose(&clauses, els, ctx));
                 }
                 if lang == "kotlin" {
+                    let cond = f("condition");
                     let bodies: Vec<Node> = nm(n)
                         .into_iter()
-                        .filter(|c| c.kind() == "control_structure_body")
+                        .filter(|c| !same(Some(*c), cond))
                         .collect();
-                    let cond = nm(n)
-                        .into_iter()
-                        .find(|c| c.kind() != "control_structure_body");
                     return Some(self.choose(
                         &[(cond, bodies.first().copied())],
                         bodies.get(1).copied(),
@@ -3035,22 +3050,13 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 let value = subject.and_then(|s| nm(s).last().copied());
                 let mut cases = Vec::new();
                 for e in nm(n).into_iter().filter(|c| c.kind() == "when_entry") {
-                    let labels = nm(e)
-                        .into_iter()
-                        .filter(|c| c.kind() == "when_condition")
-                        .map(|c| {
-                            let inner = nm(c);
-                            if inner.len() == 1 {
-                                self.fold(Some(inner[0]), ctx)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
+                    let conds = e.fields("condition");
+                    let labels = conds.iter().map(|c| self.fold(Some(*c), ctx)).collect();
                     cases.push(Case {
                         stmts: nm(e)
                             .into_iter()
-                            .filter(|c| c.kind() == "control_structure_body")
+                            .rfind(|c| !conds.contains(c))
+                            .into_iter()
                             .collect(),
                         is_default: e.children().iter().any(|c| c.kind() == "else"),
                         labels,
@@ -3116,9 +3122,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     ));
                 }
                 if lang == "dart" {
-                    let parts = nm(n).into_iter().find(|c| c.kind() == "for_loop_parts");
-                    if let Some(name) = parts.and_then(|p| p.field("name")) {
-                        let iterated = kids(parts.unwrap(), "value").last().copied();
+                    if let Some(name) = f("name") {
+                        let iterated = kids(n, "value").last().copied();
                         return Some(self.run_loop(
                             ctx,
                             Loop {
@@ -3132,9 +3137,9 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     return Some(self.run_loop(
                         ctx,
                         Loop {
-                            init: parts.map(|p| kids(p, "init")).unwrap_or_default(),
-                            cond: parts.and_then(|p| p.field("condition")),
-                            update: parts.map(|p| kids(p, "update")).unwrap_or_default(),
+                            init: kids(n, "init"),
+                            cond: f("condition"),
+                            update: kids(n, "update"),
                             body,
                             ..Default::default()
                         },
@@ -3198,10 +3203,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 }
                 if lang == "kotlin" {
                     let all = nm(n);
-                    let kbody = all
-                        .iter()
-                        .copied()
-                        .find(|c| c.kind() == "control_structure_body");
+                    let kbody = f("body").or_else(|| all.last().copied());
                     let target = all.iter().copied().find(|c| {
                         c.kind() == "variable_declaration"
                             || c.kind() == "multi_variable_declaration"
@@ -3358,10 +3360,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     ));
                 }
                 if lang == "kotlin" {
-                    let kbody = nm(n)
-                        .into_iter()
-                        .find(|c| c.kind() == "control_structure_body");
-                    let cond = nm(n).into_iter().find(|c| !same(Some(*c), kbody));
+                    let cond = f("condition");
+                    let kbody = nm(n).into_iter().rfind(|c| !same(Some(*c), cond));
                     return Some(self.run_loop(
                         ctx,
                         Loop {
@@ -3448,10 +3448,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 },
             )),
             "do_while_statement" => {
-                let kbody = nm(n)
-                    .into_iter()
-                    .find(|c| c.kind() == "control_structure_body");
-                let cond = nm(n).into_iter().find(|c| !same(Some(*c), kbody));
+                let cond = f("condition");
+                let kbody = nm(n).into_iter().find(|c| !same(Some(*c), cond));
                 Some(self.run_loop(
                     ctx,
                     Loop {
@@ -3519,25 +3517,12 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 let mut fin: Option<Vec<Node>> = None;
                 for c in nm(n) {
                     if c.kind() == "catch_block" {
-                        handlers.push(
-                            nm(c)
-                                .into_iter()
-                                .filter(|x| x.kind() == "statements")
-                                .collect(),
-                        );
+                        handlers.push(nm(c).into_iter().filter(|x| x.kind() == "block").collect());
                     } else if c.kind() == "finally_block" {
-                        fin = Some(
-                            nm(c)
-                                .into_iter()
-                                .filter(|x| x.kind() == "statements")
-                                .collect(),
-                        );
+                        fin = Some(nm(c).into_iter().filter(|x| x.kind() == "block").collect());
                     }
                 }
-                let body: Vec<Node> = nm(n)
-                    .into_iter()
-                    .filter(|c| c.kind() == "statements")
-                    .collect();
+                let body: Vec<Node> = nm(n).into_iter().filter(|c| c.kind() == "block").collect();
                 Some(self.attempt(ctx, &body, handlers, None, fin))
             }
             "begin" | "body_statement" => {
@@ -3990,18 +3975,11 @@ fn element_parts(n: Node) -> Option<(Option<Node>, Option<Node>)> {
             };
         }
     }
-    if n.kind() == "selector" || n.kind() == "unconditional_assignable_selector" {
-        let sel = if n.kind() == "selector" {
-            nm(n).first().copied()
-        } else {
-            Some(n)
-        };
-        if let Some(index) = named(sel)
-            .into_iter()
-            .find(|c| c.kind() == "index_selector")
-        {
-            return Some((n.prev_named_sibling(), nm(index).first().copied()));
-        }
+    if matches!(n.kind(), "index_expression" | "assignable_expression")
+        && n.field("index").is_some()
+        && n.field("object").is_some()
+    {
+        return Some((n.field("object"), n.field("index")));
     }
     match n.kind() {
         "array_access" => Some((n.field("array"), n.field("index"))),
@@ -4085,9 +4063,10 @@ fn branch_values<'t>(lang: &str, n: Node<'t>) -> Option<Vec<Node<'t>>> {
     }
     match n.kind() {
         "if_expression" => Some(if lang == "kotlin" {
+            let cond = n.field("condition");
             nm(n)
                 .into_iter()
-                .filter(|c| c.kind() == "control_structure_body")
+                .filter(|c| !same(Some(*c), cond))
                 .flat_map(|c| tail(lang, Some(c)))
                 .collect()
         } else {
@@ -4108,9 +4087,11 @@ fn branch_values<'t>(lang: &str, n: Node<'t>) -> Option<Vec<Node<'t>>> {
                 .into_iter()
                 .filter(|e| e.kind() == "when_entry")
                 .flat_map(|e| {
+                    let conds = e.fields("condition");
                     nm(e)
                         .into_iter()
-                        .filter(|c| c.kind() == "control_structure_body")
+                        .rfind(|c| !conds.contains(c))
+                        .into_iter()
                         .flat_map(|c| tail(lang, Some(c)))
                         .collect::<Vec<_>>()
                 })

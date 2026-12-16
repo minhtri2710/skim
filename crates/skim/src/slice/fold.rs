@@ -90,7 +90,13 @@ fn utf16_len(s: &str) -> usize {
 fn string_text(lang: &str, n: Node) -> Option<String> {
     // Scala and Dart keep a string's text in the node itself: "a", 'a', """a""", r'a'; escapes and $x are not folded
     if lang == "scala" || lang == "dart" {
-        if !named(Some(n)).is_empty() {
+        // Scala's literal is a leaf; a Dart literal has child nodes, folded unless one is a ${x} or $x substitution
+        let interpolated = if lang == "dart" {
+            !n.descendants_of_type(&["template_substitution"]).is_empty()
+        } else {
+            !named(Some(n)).is_empty()
+        };
+        if interpolated {
             return None;
         }
         let m = re!(r#"^(r?)("""|'''|"|')([\s\S]*)\2$"#).exec(&n.text())?;

@@ -158,18 +158,9 @@ impl<'t> Bindings<'t> {
             .or_insert_with(|| self.v.scopes.test(kind))
     }
 
-    /// The node above n for scoping: its parent, or the signature of a Dart method body (they are siblings).
-    fn up(&self, n: Node<'t>) -> Option<Node<'t>> {
-        if sl::is_detached_body(self.lang, n) {
-            n.prev_named_sibling()
-        } else {
-            n.parent()
-        }
-    }
-
     /// The scope a binding at n belongs to: the nearest scope above it, within the unit (a Ruby assignment skips blocks).
     fn scope_above(&self, n: Node<'t>, assignment: bool) -> Node<'t> {
-        let mut p = self.up(n);
+        let mut p = n.parent();
         while let Some(x) = p {
             if self.is_scope(x)
                 && !(assignment
@@ -179,7 +170,7 @@ impl<'t> Bindings<'t> {
             {
                 return x;
             }
-            p = self.up(x);
+            p = x.parent();
         }
         self.root
     }
@@ -245,11 +236,7 @@ impl<'t> Bindings<'t> {
         let mut order = Vec::new();
         while let Some(n) = stack.pop() {
             order.push(n);
-            let mut kids = nm(n);
-            if let Some(body) = sl::detached_body(self.lang, n) {
-                kids.push(body);
-            }
-            for c in kids.into_iter().rev() {
+            for c in nm(n).into_iter().rev() {
                 stack.push(c);
             }
         }
@@ -350,7 +337,7 @@ impl<'t> Bindings<'t> {
                     return None;
                 }
             }
-            a = self.up(x);
+            a = x.parent();
         }
         None
     }
@@ -426,9 +413,6 @@ impl<'t> Builder<'t> {
         if self.scopes.declares(id) {
             return false;
         }
-        if self.lang == "dart" && sl::dart_callee(id) {
-            return false;
-        }
         let Some(p) = id.parent() else { return true };
         !sl::not_read(self.lang, p).iter().any(|c| c.id() == id.id())
     }
@@ -437,8 +421,13 @@ impl<'t> Builder<'t> {
     /// string literal is a member too: evt["id"].
     fn access(&self, id: Node<'t>, keyed: bool) -> String {
         let mut n = id;
+        // Kotlin and Dart subscripts by a string stay plain element reads
         let by_key = |p: Node| {
-            keyed && !is_access(p.kind()) && nm(p).len() == 2 && is_string_key(nm(p)[1].kind())
+            keyed
+                && !matches!(self.lang, "kotlin" | "dart")
+                && !is_access(p.kind())
+                && nm(p).len() == 2
+                && is_string_key(nm(p)[1].kind())
         };
         let mut p = n.parent();
         while let Some(x) = p {
@@ -495,9 +484,9 @@ impl<'t> Builder<'t> {
             }
             return;
         }
-        for name in sl::format_names(self.lang, n) {
+        for (name, pos) in sl::implicit_reads(self.lang, n) {
             out.push(Ref {
-                key: Self::key(self.scopes.key_at(&name, n.start(), n)),
+                key: Self::key(self.scopes.key_at(&name, pos, n)),
                 access: name.clone(),
                 name,
                 keyed: None,
@@ -600,6 +589,10 @@ impl<'t> Builder<'t> {
 
     fn collect(&self, node: Node<'t>, span: Span, out: &mut Out) {
         self.visit_collect(node, node, span, out, &[]);
+        // Dart calls sit at their argument lists, so a chain's calls read in source order
+        if self.lang == "dart" {
+            out.calls.sort_by_key(|c| c.start);
+        }
     }
 
     fn visit_collect(
@@ -613,7 +606,10 @@ impl<'t> Builder<'t> {
         let v = self.v;
         if n.id() != top.id() && (sl::is_function(self.lang, n) || v.is_lambda(n.kind())) {
             out.closures.push(self.closure(n, controls));
-            return;
+            // a Dart class statement also holds its methods' calls, reads and writes
+            if !(self.lang == "dart" && sl::is_class(self.lang, top) && !v.is_lambda(n.kind())) {
+                return;
+            }
         }
         if v.skips(n.kind()) && n.id() != top.id() {
             return;
@@ -656,14 +652,19 @@ impl<'t> Builder<'t> {
                     controls,
                 ));
             }
+            // A Dart call sits at its argument list: the callee chain is no read of the call and gives it no start
+            let at = match n.field("arguments") {
+                Some(a) if self.lang == "dart" && n.kind() == "call_expression" => a,
+                _ => n,
+            };
             out.calls.push(Call {
-                start: n.start(),
+                start: at.start(),
                 end: n.end(),
-                col: n.start_pos().column + 1,
-                text: sl::chain_text(self.lang, n),
+                col: at.start_pos().column + 1,
+                text: n.text(),
                 callee: flat(&parts.display, 60),
                 reads: {
-                    let mut reads = self.reads(Some(n));
+                    let mut reads = self.reads(Some(at));
                     if self.lang == "elixir" {
                         reads.extend(self.reads(sl::elixir_piped(n)));
                     }
@@ -822,13 +823,11 @@ impl<'t> Builder<'t> {
         } else {
             vec![n]
         };
-        // a Dart call is the last selector of its statement
-        let call = if self.lang == "dart" {
-            inner.last().copied()
-        } else {
-            inner.first().copied()
-        };
-        if let Some(c) = call.filter(|c| sl::is_call(self.lang, *c)) {
+        if let Some(c) = inner
+            .first()
+            .copied()
+            .filter(|c| sl::is_call(self.lang, *c))
+        {
             return self.v.exits.test(&sl::call_parts(self.lang, c).chain);
         }
         // Ruby: raise and exit without arguments are bare identifiers
@@ -1713,8 +1712,8 @@ impl<'t> Builder<'t> {
     }
 
     fn kotlin(&self, n: Node<'t>) -> Vec<Stmt> {
-        let csb = |c: &Node| c.kind() == "control_structure_body";
         match n.kind() {
+            "lambda_parameters" => vec![],
             "if_expression" => vec![self.kotlin_if(n)],
             "when_expression" => {
                 let subject = nm(n).into_iter().find(|c| c.kind() == "when_subject");
@@ -1725,11 +1724,8 @@ impl<'t> Builder<'t> {
                 let branches = entries
                     .iter()
                     .map(|e| {
-                        let body = nm(*e).into_iter().find(csb);
-                        let conds: Vec<Node> = nm(*e)
-                            .into_iter()
-                            .filter(|c| c.kind() == "when_condition")
-                            .collect();
+                        let conds = e.fields("condition");
+                        let body = nm(*e).into_iter().rfind(|c| !conds.contains(c));
                         let end = conds.last().map(|l| at(self.index_of("->", l.end()) + 2));
                         self.labeled(e.start(), end, &conds, self.block(body))
                     })
@@ -1745,10 +1741,10 @@ impl<'t> Builder<'t> {
             }
             "for_statement" => {
                 let kids = nm(n);
-                let body = kids.iter().copied().find(csb);
                 let target = kids.iter().copied().find(|c| {
                     c.kind() == "variable_declaration" || c.kind() == "multi_variable_declaration"
                 });
+                let body = n.field("body").or_else(|| kids.last().copied());
                 let iterated = kids.iter().copied().find(|c| {
                     !same(Some(*c), target) && !same(Some(*c), body) && c.kind() != "annotation"
                 });
@@ -1764,8 +1760,8 @@ impl<'t> Builder<'t> {
                 )]
             }
             "while_statement" => {
-                let body = nm(n).into_iter().find(csb);
-                let cond = nm(n).into_iter().find(|c| !same(Some(*c), body));
+                let cond = n.field("condition");
+                let body = nm(n).into_iter().rfind(|c| !same(Some(*c), cond));
                 vec![self.stmt(
                     StmtKind::Loop,
                     n,
@@ -1776,8 +1772,8 @@ impl<'t> Builder<'t> {
                 )]
             }
             "do_while_statement" => {
-                let body = nm(n).into_iter().find(csb);
-                let cond = nm(n).into_iter().find(|c| !same(Some(*c), body));
+                let cond = n.field("condition");
+                let body = nm(n).into_iter().find(|c| !same(Some(*c), cond));
                 vec![self.stmt(
                     StmtKind::Loop,
                     n,
@@ -1788,22 +1784,24 @@ impl<'t> Builder<'t> {
                 )]
             }
             "try_expression" => {
-                let body = nm(n).into_iter().find(|c| c.kind() == "statements");
+                let body = nm(n).into_iter().find(|c| c.kind() == "block");
                 let mut branches = vec![self.branch(body, Role::Controlled)];
                 for c in nm(n) {
                     if c.kind() == "catch_block" {
-                        let name = nm(c).into_iter().find(|x| x.kind() == "simple_identifier");
+                        let name = nm(c).into_iter().find(|x| x.kind() == "identifier");
                         branches.push(self.handler(
                             c,
                             name,
-                            nm(c).into_iter().find(|x| x.kind() == "statements"),
+                            nm(c).into_iter().find(|x| x.kind() == "block"),
                             name,
                         ));
                     } else if c.kind() == "finally_block" {
-                        branches.push(self.branch(
-                            nm(c).into_iter().find(|x| x.kind() == "statements"),
-                            Role::Free,
-                        ));
+                        branches.push(
+                            self.branch(
+                                nm(c).into_iter().find(|x| x.kind() == "block"),
+                                Role::Free,
+                            ),
+                        );
                     }
                 }
                 let brace = self.index_of("{", n.start());
@@ -1814,28 +1812,25 @@ impl<'t> Builder<'t> {
                 };
                 vec![self.stmt(StmtKind::Try, n, end, &[], branches, vec![])]
             }
-            "function_declaration" => vec![self.hidden(
-                n,
-                nm(n).into_iter().find(|c| c.kind() == "simple_identifier"),
-                Some(n),
-            )],
+            "function_declaration" => vec![self.hidden(n, n.field("name"), Some(n))],
             "class_declaration" | "object_declaration" | "type_alias" => self.hidden_stmt(n),
             _ => self.default(n),
         }
     }
 
     fn kotlin_if(&self, n: Node<'t>) -> Stmt {
+        let cond = n.field("condition");
         let bodies: Vec<Node> = nm(n)
             .into_iter()
-            .filter(|c| c.kind() == "control_structure_body")
+            .filter(|c| !same(Some(*c), cond))
             .collect();
-        let cond = nm(n)
-            .into_iter()
-            .find(|c| c.kind() != "control_structure_body");
         let consequence = bodies.first().copied();
         let mut branches = vec![self.branch(consequence, Role::Controlled)];
         if let Some(alt) = bodies.get(1) {
-            branches.push(self.branch(Some(*alt), Role::Controlled));
+            branches.push(match alt.kind() {
+                "if_expression" => Self::nested(self.kotlin_if(*alt)),
+                _ => self.branch(Some(*alt), Role::Controlled),
+            });
         }
         if_stmt(self.stmt(
             StmtKind::Decision,
@@ -2771,16 +2766,10 @@ impl<'t> Builder<'t> {
         match n.kind() {
             "if_statement" => vec![self.dart_if(n)],
             "for_statement" => {
-                let parts = nm(n).into_iter().find(|c| c.kind() == "for_loop_parts");
                 let body = f("body");
                 let end = self.before(body, n.end());
-                if let Some(name) = parts.and_then(|p| p.field("name")) {
-                    let values: Vec<Opt> = parts
-                        .unwrap()
-                        .fields("value")
-                        .into_iter()
-                        .map(Some)
-                        .collect();
+                if let Some(name) = f("name") {
+                    let values: Vec<Opt> = n.fields("value").into_iter().map(Some).collect();
                     let w = self.write(
                         name,
                         WriteKind::Loop,
@@ -2799,7 +2788,7 @@ impl<'t> Builder<'t> {
                 }
                 let header: Vec<Opt> = ["init", "condition", "update"]
                     .iter()
-                    .flat_map(|x| parts.map(|p| p.fields(x)).unwrap_or_default())
+                    .flat_map(|x| n.fields(x))
                     .map(Some)
                     .collect();
                 vec![self.stmt(
@@ -2878,23 +2867,17 @@ impl<'t> Builder<'t> {
             "try_statement" => {
                 let body = f("body");
                 let mut branches = vec![self.branch(body, Role::Controlled)];
-                let mut params: Opt = None;
+                let mut clause: Opt = None;
                 for c in nm(n) {
                     if same(Some(c), body) {
                         continue;
                     }
                     match c.kind() {
-                        "catch_clause" => {
-                            params = nm(c).into_iter().find(|x| x.kind() == "catch_parameters")
-                        }
+                        "catch_clause" => clause = Some(c),
                         "block" => {
-                            branches.push(self.handler(
-                                c,
-                                named(params).into_iter().next(),
-                                Some(c),
-                                params,
-                            ));
-                            params = None;
+                            let params = clause.and_then(|p| p.field("exception"));
+                            branches.push(self.handler(c, params, Some(c), params));
+                            clause = None;
                         }
                         "finally_clause" => {
                             branches.push(self.branch(nm(c).into_iter().next(), Role::Free))
@@ -2905,35 +2888,36 @@ impl<'t> Builder<'t> {
                 vec![self.stmt(StmtKind::Try, n, n.start() + 3, &[], branches, vec![])]
             }
             "expression_statement" => match nm(n).into_iter().next() {
-                Some(inner)
-                    if inner.kind() == "throw_expression"
-                        || inner.kind() == "rethrow_expression" =>
-                {
+                Some(inner) if inner.kind() == "throw_expression" => {
                     vec![self.simple(StmtKind::Throw, n, Some(n))]
                 }
                 _ => vec![self.action(n)],
             },
+            "rethrow_statement" => vec![self.simple(StmtKind::Throw, n, Some(n))],
+            "function_declaration"
+            | "method_declaration"
+            | "getter_declaration"
+            | "setter_declaration" => {
+                let name = n
+                    .field("signature")
+                    .map(|sig| {
+                        if sig.kind() == "method_signature" {
+                            nm(sig).into_iter().next().unwrap_or(sig)
+                        } else {
+                            sig
+                        }
+                    })
+                    .and_then(|sig| sig.field("name"));
+                vec![self.hidden(n, name, Some(n))]
+            }
             "local_function_declaration" => {
-                let func = nm(n).into_iter().next();
-                vec![
-                    self.hidden(
-                        n,
-                        func.and_then(|x| x.field("parameters"))
-                            .and_then(|p| p.field("name")),
-                        func,
-                    ),
-                ]
+                let name = nm(n)
+                    .into_iter()
+                    .find(|c| c.kind() == "function_signature")
+                    .and_then(|sig| sig.field("name"));
+                vec![self.hidden(n, name, Some(n))]
             }
-            "function_signature" | "method_signature" => {
-                let holder = if n.kind() == "method_signature" {
-                    nm(n).into_iter().next()
-                } else {
-                    Some(n)
-                };
-                vec![self.hidden(n, holder.and_then(|h| h.field("name")), Some(n))]
-            }
-            "function_body"
-            | "class_definition"
+            "class_declaration"
             | "mixin_declaration"
             | "extension_declaration"
             | "enum_declaration"

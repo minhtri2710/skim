@@ -282,7 +282,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
         "user_type" => {
             let ids: Vec<Node> = named(Some(n))
                 .into_iter()
-                .filter(|c| c.kind() == "type_identifier")
+                .filter(|c| c.kind() == "type_identifier" || c.kind() == "identifier")
                 .collect();
             let (last, rest) = ids.split_last()?;
             Some(TypeRef {
@@ -406,9 +406,15 @@ fn call_parts<'t>(lang: &str, n: Node<'t>) -> Option<CallParts<'t>> {
     let args = n.field("arguments");
     if n.kind() == "call_expression" && (lang == "kotlin" || lang == "swift") {
         let kids = named(Some(n));
-        let list = named(kids.get(1).copied())
-            .into_iter()
-            .find(|c| c.kind() == "value_arguments");
+        let list = if lang == "kotlin" {
+            kids.get(1)
+                .copied()
+                .filter(|c| matches!(c.kind(), "value_arguments" | "annotated_lambda"))
+        } else {
+            named(kids.get(1).copied())
+                .into_iter()
+                .find(|c| c.kind() == "value_arguments")
+        };
         let f = *kids.first()?;
         if let Some((of, name)) = member_parts(lang, f) {
             return Some(CallParts {
@@ -417,7 +423,8 @@ fn call_parts<'t>(lang: &str, n: Node<'t>) -> Option<CallParts<'t>> {
                 args: list,
             });
         }
-        return if f.kind() == "simple_identifier" {
+        return if f.kind() == "simple_identifier" || (lang == "kotlin" && f.kind() == "identifier")
+        {
             Some(CallParts {
                 recv: None,
                 name: f.text(),
@@ -534,6 +541,13 @@ fn member_parts<'t>(lang: &str, n: Node<'t>) -> Option<(Node<'t>, String)> {
             }),
             n.field("field"),
         ),
+        "navigation_expression" if lang == "kotlin" => {
+            let kids = named(Some(n));
+            let name = kids
+                .last()
+                .filter(|c| kids.len() > 1 && c.kind() == "identifier");
+            (kids.first().copied(), name.copied())
+        }
         "navigation_expression" => {
             let kids = named(Some(n));
             let of = n.field("target").or_else(|| kids.first().copied());
@@ -566,56 +580,6 @@ fn arg_count(args: Option<Node>) -> usize {
     named(args).len()
 }
 
-/// A Dart postfix chain (a primary followed by selectors, siblings in the tree) as an expression: a member
-/// selector is a field, an argument selector calls what precedes it.
-pub fn dart_chain(lang: &str, chain: &[Node], self_names: &[&str]) -> Option<Expr> {
-    let first = chain.first()?;
-    let mut e = expr_of(lang, Some(*first), self_names);
-    for s in &chain[1..] {
-        let cur = e?;
-        let member = if s.kind() == "selector" {
-            named(Some(*s)).first().copied()
-        } else {
-            Some(*s)
-        };
-        let id = member
-            .filter(|m| m.kind().ends_with("assignable_selector"))
-            .and_then(|m| {
-                named(Some(m))
-                    .into_iter()
-                    .find(|c| c.kind() == "identifier")
-            });
-        if let Some(id) = id {
-            e = Some(Expr::Field {
-                of: Box::new(cur),
-                name: id.text(),
-                pos: s.start(),
-            });
-            continue;
-        }
-        let args = member
-            .filter(|m| m.kind() == "argument_part")
-            .and_then(|m| named(Some(m)).into_iter().find(|c| c.kind() == "arguments"));
-        let args = args?;
-        e = match cur {
-            Expr::Field { of, name, pos } => Some(Expr::Call {
-                recv: Some(of),
-                name,
-                pos,
-                args: arg_count(Some(args)),
-            }),
-            Expr::Name { name, pos } => Some(Expr::Call {
-                recv: None,
-                name,
-                pos,
-                args: arg_count(Some(args)),
-            }),
-            _ => return None,
-        };
-    }
-    e
-}
-
 pub fn expr_of(lang: &str, n: Option<Node>, self_names: &[&str]) -> Option<Expr> {
     let n = n?;
     let pos = n.start();
@@ -625,19 +589,6 @@ pub fn expr_of(lang: &str, n: Option<Node>, self_names: &[&str]) -> Option<Expr>
             n.field("value").or_else(|| named(Some(n)).last().copied()),
             self_names,
         );
-    }
-    if lang == "dart"
-        && matches!(
-            n.kind(),
-            "selector" | "unconditional_assignable_selector" | "conditional_assignable_selector"
-        )
-    {
-        let chain = named(n.parent());
-        let at = chain
-            .iter()
-            .position(|c| c.start() == n.start() && c.kind() == n.kind())
-            .map_or(0, |i| i + 1);
-        return dart_chain(lang, &chain[..at], self_names);
     }
     match n.kind() {
         "this" | "self" | "this_expression" | "self_expression" => return Some(Expr::This { pos }),
@@ -771,7 +722,19 @@ fn return_field(lang: &str) -> Option<&'static str> {
 }
 
 fn returns_of(lang: &str, node: Node) -> Option<TypeRef> {
-    if lang == "kotlin" || lang == "swift" {
+    if lang == "kotlin" {
+        let kids = named(Some(node));
+        let a = kids
+            .iter()
+            .rposition(|c| c.kind() == "function_value_parameters")?;
+        return type_ref(
+            kids[a + 1..]
+                .iter()
+                .find(|c| is_type_node(c.kind()))
+                .copied(),
+        );
+    }
+    if lang == "swift" {
         let kids = named(Some(node));
         let a = kids
             .iter()
@@ -793,19 +756,17 @@ fn returns_of(lang: &str, node: Node) -> Option<TypeRef> {
         );
     }
     if lang == "dart" {
-        let sig = if node.kind() == "function_signature" {
-            Some(node)
-        } else {
-            named(Some(node))
+        let sig = node.field("signature").unwrap_or(node);
+        let sig = if sig.kind() == "method_signature" {
+            named(Some(sig)).first().copied()
+        } else if sig.kind() == "declaration" {
+            named(Some(sig))
                 .into_iter()
-                .find(|c| c.kind() == "function_signature" || c.kind() == "getter_signature")
-        };
-        let t = named(sig).first().copied()?;
-        return if t.kind() != "identifier" {
-            type_ref(Some(t))
+                .find(|c| c.kind() == "function_signature")
         } else {
-            None
+            Some(sig)
         };
+        return type_ref(sig.and_then(|s| s.field("return_type")));
     }
     let f = return_field(lang)?;
     let r = node.field(f);
@@ -963,9 +924,13 @@ fn class_info(lang: &str, node: Node) -> ClassInfo {
         }
         "kotlin" => {
             iface = node.children().iter().any(|c| c.kind() == "interface");
-            for d in kids()
-                .into_iter()
-                .filter(|c| c.kind() == "delegation_specifier")
+            for d in named(
+                kids()
+                    .into_iter()
+                    .find(|c| c.kind() == "delegation_specifiers"),
+            )
+            .into_iter()
+            .filter(|c| c.kind() == "delegation_specifier")
             {
                 let inv = named(Some(d)).first().copied();
                 add(
@@ -997,11 +962,12 @@ fn class_info(lang: &str, node: Node) -> ClassInfo {
         "dart" => {
             iface = node.children().iter().any(|c| c.kind() == "abstract");
             let sup = node.field("superclass");
-            add(named(sup)
-                .into_iter()
-                .find(|c| c.kind() == "type_identifier"));
+            add(sup.and_then(|s| s.field("type")));
             for m in named(named(sup).into_iter().find(|c| c.kind() == "mixins")) {
                 add(Some(m));
+            }
+            for t in named(Some(node)).into_iter().filter(|c| c.kind() == "type") {
+                add(Some(t));
             }
             for i in named(node.field("interfaces")) {
                 add(Some(i));
@@ -1151,7 +1117,20 @@ impl<D: DefView> Analyzer<'_, D> {
         let self_names = self.self_names;
         let mut count = 0;
         let start = fn_node.start();
-        for p in named(list) {
+        let mut items = named(list);
+        if lang == "dart" {
+            items = items
+                .into_iter()
+                .flat_map(|p| {
+                    if p.kind() == "optional_formal_parameters" {
+                        named(Some(p))
+                    } else {
+                        vec![p]
+                    }
+                })
+                .collect();
+        }
+        for p in items {
             if parameter_nodes(lang) && p.kind() != "parameter" {
                 continue;
             }
@@ -1194,7 +1173,12 @@ impl<D: DefView> Analyzer<'_, D> {
                 | "parameter"
                 | "simple_parameter"
                 | "catch_formal_parameter" => {
-                    if lang == "kotlin" || lang == "swift" || lang == "dart" {
+                    if lang == "dart" {
+                        name = p
+                            .field("name")
+                            .or_else(|| p.descendants_of_type(&["identifier"]).first().copied());
+                        ty = type_ref(named(Some(p)).into_iter().find(|c| c.kind() == "type"));
+                    } else if lang == "kotlin" || lang == "swift" {
                         name = p.field("name").or_else(|| {
                             named(Some(p)).into_iter().find(|c| {
                                 c.kind() == "simple_identifier" || c.kind() == "identifier"
@@ -1316,11 +1300,7 @@ impl<D: DefView> Analyzer<'_, D> {
         if v.is_some_and(|v| v.kind() == "expression_list") {
             v = named(v).first().copied();
         }
-        let e = if self.lang == "dart" {
-            dart_chain(self.lang, &named(Some(n)), self.self_names)
-        } else {
-            expr_of(self.lang, v, self.self_names)
-        };
+        let e = expr_of(self.lang, v, self.self_names);
         if let (Some(f), Some(e)) = (f, e) {
             self.defs[f].scope_mut().return_exprs.push(e);
         }
@@ -1494,9 +1474,7 @@ impl<D: DefView> Analyzer<'_, D> {
                     let v = named_of(n)
                         .into_iter()
                         .find(|c| c.kind() == "variable_declaration");
-                    let nm = named(v)
-                        .into_iter()
-                        .find(|c| c.kind() == "simple_identifier");
+                    let nm = named(v).into_iter().find(|c| c.kind() == "identifier");
                     let t = type_ref(named(v).into_iter().find(|c| is_type_node(c.kind())));
                     let init = named_of(n).into_iter().find(|c| {
                         !matches!(
@@ -1504,6 +1482,7 @@ impl<D: DefView> Analyzer<'_, D> {
                             "modifiers"
                                 | "binding_pattern_kind"
                                 | "variable_declaration"
+                                | "multi_variable_declaration"
                                 | "property_delegate"
                                 | "getter"
                                 | "setter"
@@ -1554,12 +1533,12 @@ impl<D: DefView> Analyzer<'_, D> {
                 let nm = n.field("name").or_else(|| {
                     named_of(n)
                         .into_iter()
-                        .find(|c| c.kind() == "simple_identifier")
+                        .find(|c| c.kind() == "identifier" || c.kind() == "simple_identifier")
                 });
                 let declared = lang == "scala"
-                    || named_of(n)
+                    || n.children()
                         .iter()
-                        .any(|c| c.kind() == "binding_pattern_kind");
+                        .any(|c| c.kind() == "val" || c.kind() == "var");
                 if let (Some(nm), true) = (nm, declared) {
                     let owner = self.owner_class(n.start());
                     let t = type_ref(
@@ -1583,14 +1562,10 @@ impl<D: DefView> Analyzer<'_, D> {
                     self.shadow(pat, n, n.end(), None);
                 }
             }
-            "initialized_variable_definition" => {
-                let t = type_ref(
-                    named_of(n)
-                        .into_iter()
-                        .find(|c| c.kind() == "type_identifier"),
-                );
+            "initialized_variable_declaration" => {
+                let t = type_ref(named_of(n).into_iter().find(|c| c.kind() == "type"));
                 let init = if t.is_none() {
-                    dart_chain(lang, &n.fields("value"), self.self_names)
+                    self.expr(n.field("value"))
                 } else {
                     None
                 };
@@ -1814,21 +1789,16 @@ impl<D: DefView> Analyzer<'_, D> {
             }
             "declaration" => {
                 if lang == "dart" && self.in_class_body(n.start()) {
-                    let t = type_ref(
-                        named_of(n)
-                            .into_iter()
-                            .find(|c| c.kind() == "type_identifier"),
-                    );
+                    let t = type_ref(named_of(n).into_iter().find(|c| c.kind() == "type"));
                     for list in named_of(n).into_iter().filter(|c| {
                         re!("^initialized_identifier_list|static_final_declaration_list$")
                             .test(c.kind())
                     }) {
                         for item in named_of(list) {
-                            let parts = named_of(item);
-                            if let Some(nm) = parts.first().filter(|x| x.kind() == "identifier") {
+                            if let Some(nm) = item.field("name") {
                                 let owner = self.owner_class(n.start());
                                 let init = if t.is_none() {
-                                    dart_chain(lang, &parts[1..], self.self_names)
+                                    self.expr(item.field("value"))
                                 } else {
                                     None
                                 };

@@ -36,7 +36,7 @@ pub const RACY_MS: f64 = 2000.0;
 /// The TypeScript version whose semantics the type frontend implements (its libs are embedded).
 pub const TS_VERSION: &str = "5.9.3";
 /// Grammar package versions of the reference build, folded into index hashes.
-pub const GRAMMAR_VERSION: &str = "0.3.1+0.1.13+lua0.4.1+scala0.24.0";
+pub const GRAMMAR_VERSION: &str = "0.3.1+0.1.13+lua0.4.1+scala0.24.0+crates2";
 
 static PACKAGE_JSON: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new(r"(^|\/)package\.json$", "").unwrap());

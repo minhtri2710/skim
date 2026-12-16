@@ -458,15 +458,15 @@ static VOCABS: LazyLock<HashMap<&'static str, Vocab>> = LazyLock::new(|| {
     m.insert(
         "kotlin",
         Vocab {
-            ids: &["simple_identifier", "interpolated_identifier"],
+            ids: &["identifier"],
             functions: &["function_declaration"],
             lambdas: &["lambda_literal", "anonymous_function"],
             classes: &["class_declaration", "object_declaration"],
             fields: &["property_declaration", "class_parameter"],
             calls: &["call_expression"],
-            scopes: re!(r"^(statements|function_body|control_structure_body|lambda_literal|anonymous_function|function_declaration|for_statement|catch_block|when_entry|class_body|source_file)$"),
+            scopes: re!(r"^(block|function_body|lambda_literal|anonymous_function|function_declaration|for_statement|catch_block|when_entry|class_body|source_file)$"),
             function_scoped: false,
-            blocks: &["statements", "control_structure_body", "function_body"],
+            blocks: &["block", "lambda_literal"],
             exits: re!(r"^(error|TODO|exitProcess|System\.exit)$"),
             skip: &[
                 "user_type",
@@ -478,9 +478,8 @@ static VOCABS: LazyLock<HashMap<&'static str, Vocab>> = LazyLock::new(|| {
                 "parameter_modifiers",
                 "function_value_parameters",
                 "lambda_parameters",
-                "navigation_suffix",
                 "type_constraints",
-                "import_list",
+                "import",
                 "package_header",
                 "label",
             ],
@@ -627,12 +626,12 @@ static VOCABS: LazyLock<HashMap<&'static str, Vocab>> = LazyLock::new(|| {
         "dart",
         Vocab {
             ids: &["identifier", "identifier_dollar_escaped"],
-            functions: &["method_signature", "function_signature"],
-            lambdas: &["function_expression", "lambda_expression"],
-            classes: &["class_definition", "mixin_declaration", "extension_declaration", "enum_declaration"],
+            functions: &["method_declaration", "function_declaration", "local_function_declaration", "getter_declaration", "setter_declaration"],
+            lambdas: &["function_expression"],
+            classes: &["class_declaration", "mixin_declaration", "extension_declaration", "enum_declaration"],
             fields: &["declaration"],
-            calls: &["selector", "cascade_section", "new_expression", "const_object_expression"],
-            scopes: re!(r"^(block|function_body|function_expression|lambda_expression|method_signature|function_signature|for_statement|switch_statement_case|class_body|program)$"),
+            calls: &["call_expression", "cascade_call_expression", "new_expression", "const_object_expression"],
+            scopes: re!(r"^(block|function_body|function_expression_body|function_expression|method_declaration|function_declaration|local_function_declaration|getter_declaration|setter_declaration|for_statement|switch_statement_case|class_body|source_file)$"),
             function_scoped: false,
             blocks: &["block"],
             exits: re!(r"^exit$"),
@@ -810,6 +809,18 @@ fn ternary<'t>(n: Node<'t>, yes: &str) -> Cond<'t> {
     )
 }
 
+/// The name or member an assignable Dart expression writes: a plain name is its identifier.
+fn dart_target(n: Node) -> Node {
+    if n.kind() == "assignable_expression"
+        && n.field("property").is_none()
+        && n.field("index").is_none()
+    {
+        nm(n).into_iter().next().unwrap_or(n)
+    } else {
+        n
+    }
+}
+
 fn some_pair<'t>(a: Option<Node<'t>>, b: Option<Node<'t>>) -> Vec<Node<'t>> {
     [a, b].into_iter().flatten().collect()
 }
@@ -817,17 +828,6 @@ fn some_pair<'t>(a: Option<Node<'t>>, b: Option<Node<'t>>) -> Vec<Node<'t>> {
 /// Dart statements in a switch case (the rest are its labels).
 pub fn dart_statement(t: &str) -> bool {
     re!(r"(_statement|^block|^local_variable_declaration|^local_function_declaration)$").test(t)
-}
-
-fn dart_chain_type(t: &str) -> bool {
-    matches!(
-        t,
-        "selector"
-            | "unconditional_assignable_selector"
-            | "conditional_assignable_selector"
-            | "cascade_section"
-            | "type_arguments"
-    )
 }
 
 /// Swift subscripts parse as calls with brackets: a[i] reads an element.
@@ -888,26 +888,6 @@ pub fn is_generator(n: Node) -> bool {
     n.children()
         .iter()
         .any(|c| c.kind() == "<-" || c.kind() == "=")
-}
-
-/// A Dart name called by the argument selector after it: f in f(x).
-pub fn dart_callee(n: Node) -> bool {
-    let mut next = n.next_named_sibling();
-    while let Some(x) = next.filter(|x| x.kind().contains("comment")) {
-        next = x.next_named_sibling();
-    }
-    next.is_some_and(|x| {
-        x.kind() == "selector" && nm(x).iter().any(|c| c.kind() == "argument_part")
-    })
-}
-
-/// The expression a Dart selector applies to: the primary or the selector before it.
-fn dart_prev<'t>(n: Node<'t>) -> Option<Node<'t>> {
-    let mut p = n.prev_named_sibling();
-    while let Some(x) = p.filter(|x| x.kind().contains("comment")) {
-        p = x.prev_named_sibling();
-    }
-    p
 }
 
 /// The identifier a C declarator declares: x for x, *x, &x, x[8], x = 1, x(args).
@@ -973,14 +953,7 @@ fn members<'t>(lang: &str, n: Node<'t>) -> Option<Option<Node<'t>>> {
             n.field("expression")
         }
         ("csharp", "conditional_access_expression") => n.field("condition"),
-        ("kotlin", "navigation_expression" | "indexing_expression") => first_named(n),
-        ("kotlin", "directly_assignable_expression") => {
-            if nm(n).len() > 1 {
-                first_named(n)
-            } else {
-                None
-            }
-        }
+        ("kotlin", "navigation_expression" | "index_expression") => first_named(n),
         ("ruby", "element_reference") => n.field("object"),
         (
             "lua",
@@ -996,10 +969,14 @@ fn members<'t>(lang: &str, n: Node<'t>) -> Option<Option<Node<'t>>> {
         ("swift", "navigation_expression") => n.field("target"),
         ("swift", "call_expression") => first_named(n),
         ("scala", "field_expression") => n.field("value"),
-        (
-            "dart",
-            "selector" | "unconditional_assignable_selector" | "conditional_assignable_selector",
-        ) => dart_prev(n),
+        ("dart", "member_expression" | "null_aware_member_expression" | "index_expression") => {
+            n.field("object")
+        }
+        ("dart", "assignable_expression")
+            if n.field("property").is_some() || n.field("index").is_some() =>
+        {
+            n.field("object")
+        }
         _ => return None,
     })
 }
@@ -1051,7 +1028,7 @@ pub fn assigns<'t>(lang: &str, n: Node<'t>) -> Option<Assign<'t>> {
                     if d.kind() == "variable_declaration" {
                         nm(d)
                             .into_iter()
-                            .find(|c| c.kind() == "simple_identifier")
+                            .find(|c| c.kind() == "identifier")
                             .unwrap_or(d)
                     } else {
                         d
@@ -1062,14 +1039,9 @@ pub fn assigns<'t>(lang: &str, n: Node<'t>) -> Option<Assign<'t>> {
             augmented: false,
         }),
         ("kotlin", "assignment") => {
-            let target = nm(n).into_iter().next();
-            let inner = match target {
-                Some(t) if nm(t).len() == 1 => Some(nm(t)[0]),
-                other => other,
-            };
             let op = operator_of(n);
             Some(Assign {
-                left: inner.into_iter().collect(),
+                left: n.field("left").into_iter().collect(),
                 right: value_after_eq(n),
                 augmented: op.is_some_and(|o| o != "="),
             })
@@ -1143,18 +1115,26 @@ pub fn assigns<'t>(lang: &str, n: Node<'t>) -> Option<Assign<'t>> {
                     augmented: true,
                 })
         }
-        ("dart", "initialized_variable_definition") => Some(Assign {
+        // a local declaration and its further names (var a = 1, b = 2); a field's names are not assignments
+        ("dart", "initialized_variable_declaration") => Some(Assign {
             left: fnodes(n, "name"),
             right: fnodes(n, "value").last().copied(),
             augmented: false,
         }),
+        ("dart", "initialized_identifier")
+            if n.parent()
+                .is_some_and(|p| p.kind() == "initialized_variable_declaration") =>
+        {
+            Some(Assign {
+                left: fnodes(n, "name"),
+                right: fnodes(n, "value").last().copied(),
+                augmented: false,
+            })
+        }
         ("dart", "assignment_expression") => {
             let left = n.field("left");
             let right = fnodes(n, "right");
-            let target = match left {
-                Some(l) if l.kind() == "assignable_expression" => nm(l).last().copied(),
-                other => other,
-            };
+            let target = left.map(dart_target);
             let op = match (left, right.first()) {
                 (Some(l), Some(r)) => js::trim(&n.source_slice(l.end(), r.start())).to_string(),
                 _ => "=".to_string(),
@@ -1176,18 +1156,16 @@ pub fn updates<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
         ("go", "inc_statement" | "dec_statement") => first_named(n),
         ("java", "update_expression") => first_named(n),
         ("csharp", "postfix_unary_expression" | "prefix_unary_expression") => increment(n),
-        ("kotlin", "postfix_expression" | "prefix_expression") => increment(n),
+        ("kotlin", "unary_expression") => increment(n).and(n.field("argument")),
         ("php", "update_expression") => n.field("argument").or_else(|| first_named(n)),
-        ("dart", "postfix_expression") => {
-            if nm(n).iter().any(|c| c.kind() == "postfix_operator") {
-                named(nm(n).first().copied()).last().copied()
-            } else {
-                None
-            }
-        }
-        ("dart", "unary_expression") => {
-            if nm(n).iter().any(|c| c.kind() == "increment_operator") {
-                named(nm(n).last().copied()).last().copied()
+        ("dart", "postfix_expression" | "unary_expression") => {
+            if n.field("operator")
+                .is_some_and(|o| o.kind() == "increment_operator")
+            {
+                nm(n)
+                    .into_iter()
+                    .rfind(|c| c.kind() != "increment_operator")
+                    .map(dart_target)
             } else {
                 None
             }
@@ -1280,11 +1258,14 @@ pub fn not_read<'t>(lang: &str, p: Node<'t>) -> Vec<Node<'t>> {
                 vec![]
             }
         }
-        ("kotlin", "function_declaration" | "catch_block") => nm(p)
+        ("kotlin", "function_declaration") => f(&["name"]),
+        ("kotlin", "catch_block") => nm(p)
             .into_iter()
-            .filter(|c| c.kind() == "simple_identifier")
+            .filter(|c| c.kind() == "identifier")
             .take(1)
             .collect(),
+        ("kotlin", "class_declaration" | "object_declaration") => f(&["name"]),
+        ("kotlin", "navigation_expression") => nm(p).into_iter().skip(1).collect(),
         ("ruby", "call") => f(&["method"]),
         ("ruby", "method" | "singleton_method") => f(&["name"]),
         ("lua", "function_call") => f(&["name"])
@@ -1337,14 +1318,28 @@ pub fn not_read<'t>(lang: &str, p: Node<'t>) -> Vec<Node<'t>> {
             .take(1)
             .filter(|c| c.kind() == "identifier")
             .collect(),
+        ("dart", "cascade_selector" | "label") => nm(p),
         (
             "dart",
-            "unconditional_assignable_selector"
-            | "conditional_assignable_selector"
-            | "cascade_selector"
-            | "label",
-        ) => nm(p),
-        ("dart", "function_signature" | "constructor_signature") => f(&["name"]),
+            "member_expression"
+            | "null_aware_member_expression"
+            | "assignable_expression"
+            | "cascade_call_expression",
+        ) => f(&["property"]),
+        ("dart", "call_expression") => f(&["function"])
+            .into_iter()
+            .filter(|c| c.kind() == "identifier")
+            .collect(),
+        (
+            "dart",
+            "function_signature"
+            | "constructor_signature"
+            | "factory_constructor_signature"
+            | "getter_signature"
+            | "setter_signature"
+            | "field_initializer"
+            | "initialized_variable_declaration",
+        ) => f(&["name"]),
         _ => vec![],
     }
 }
@@ -1385,7 +1380,7 @@ pub fn binds<'t>(lang: &str, n: Node<'t>) -> Option<Vec<Node<'t>>> {
         ("kotlin", "variable_declaration") => nm(n),
         ("kotlin", "catch_block") => nm(n)
             .into_iter()
-            .filter(|c| c.kind() == "simple_identifier")
+            .filter(|c| c.kind() == "identifier")
             .take(1)
             .collect(),
         ("ruby", "assignment") => f(&["left"]),
@@ -1462,8 +1457,15 @@ pub fn binds<'t>(lang: &str, n: Node<'t>) -> Option<Vec<Node<'t>>> {
                 vec![]
             }
         }
-        ("dart", "initialized_variable_definition" | "for_loop_parts") => f(&["name"]),
-        ("dart", "catch_parameters") => nm(n),
+        ("dart", "initialized_variable_declaration" | "for_statement") => f(&["name"]),
+        // the further names of a local declaration; a class field's names bind nothing in a method
+        ("dart", "initialized_identifier")
+            if n.parent()
+                .is_some_and(|p| p.kind() == "initialized_variable_declaration") =>
+        {
+            f(&["name"])
+        }
+        ("dart", "catch_clause") => f(&["exception", "stack_trace"]),
         _ => return None,
     })
 }
@@ -1480,7 +1482,6 @@ pub fn is_call(lang: &str, n: Node) -> bool {
                 || n.field("field")
                     .is_some_and(|f| re!(r"^!!?$").test(&f.text()))
         }
-        "dart" => n.kind() != "selector" || nm(n).iter().any(|c| c.kind() == "argument_part"),
         "elixir" => {
             elixir_arguments(n).is_some()
                 && !elixir_target(n).is_some_and(|t| ELIXIR_SPECIAL.contains(&t.as_str()))
@@ -1534,72 +1535,7 @@ pub fn is_element(lang: &str, n: Node) -> bool {
     if lang == "swift" {
         return swift_subscript(n);
     }
-    if lang != "dart" || object_of(lang, n).is_none() {
-        return false;
-    }
-    let sel = if n.kind() == "selector" {
-        nm(n).into_iter().next()
-    } else {
-        Some(n)
-    };
-    sel.is_some_and(|s| nm(s).iter().any(|c| c.kind() == "index_selector"))
-}
-
-/// Dart writes a.b.c(x) as sibling nodes; the expressions of a list of siblings are each a primary and the selectors
-/// after it, represented by the last. Other languages: the nodes.
-pub fn expressions<'t>(lang: &str, nodes: &[Node<'t>]) -> Vec<Node<'t>> {
-    if lang != "dart" {
-        return nodes.to_vec();
-    }
-    let mut out: Vec<Node<'t>> = Vec::new();
-    for &n in nodes {
-        if dart_chain_type(n.kind()) && !out.is_empty() {
-            *out.last_mut().unwrap() = n;
-        } else {
-            out.push(n);
-        }
-    }
-    out
-}
-
-/// Source text of an expression; a Dart selector's runs from the start of its chain (request.url for .url).
-pub fn chain_text(lang: &str, n: Node) -> String {
-    if lang != "dart" || !dart_chain_type(n.kind()) {
-        return n.text();
-    }
-    let Some(parent) = n.parent() else {
-        return n.text();
-    };
-    let mut first = n;
-    let mut p = dart_prev(n);
-    while let Some(x) = p {
-        first = x;
-        if !dart_chain_type(x.kind()) {
-            break;
-        }
-        p = dart_prev(x);
-    }
-    let _ = parent;
-    n.source_slice(first.start(), n.end())
-}
-
-/// The function_body after a Dart method or function signature: the body lies outside the function node.
-pub fn detached_body<'t>(lang: &str, f: Node<'t>) -> Option<Node<'t>> {
-    if lang != "dart" || (f.kind() != "method_signature" && f.kind() != "function_signature") {
-        return None;
-    }
-    f.next_named_sibling()
-        .filter(|x| x.kind() == "function_body")
-}
-
-/// A Dart function_body analyzed with the signature before it.
-pub fn is_detached_body(lang: &str, n: Node) -> bool {
-    let prev = if n.kind() == "function_body" {
-        n.prev_named_sibling()
-    } else {
-        None
-    };
-    prev.is_some_and(|p| same(detached_body(lang, p), Some(n)))
+    lang == "dart" && n.kind() == "assignable_expression" && n.field("index").is_some()
 }
 
 /// The statements of a Dart function body: its block, or the body itself for an expression body (=> x).
@@ -1634,8 +1570,15 @@ pub fn swift_if_parts(n: Node) -> SwiftIf {
     }
 }
 
-/// The variables a Rust format string literal inside a macro reads by name (format!("{name}")).
-pub fn format_names(lang: &str, n: Node) -> Vec<String> {
+/// The variables a string literal reads that its tree has no node for, with the position of each read: a Rust format
+/// string inside a macro (format!("{name}")) and the $name templates of a Kotlin string.
+pub fn implicit_reads(lang: &str, n: Node) -> Vec<(String, usize)> {
+    if lang == "kotlin" {
+        return crate::lang::template::kotlin_template_refs(n)
+            .into_iter()
+            .map(|t| (t.name, t.start))
+            .collect();
+    }
     if lang != "rust"
         || (n.kind() != "string_literal" && n.kind() != "raw_string_literal")
         || !n.parent().is_some_and(|p| p.kind() == "token_tree")
@@ -1647,7 +1590,7 @@ pub fn format_names(lang: &str, n: Node) -> Vec<String> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(m) = r.exec_at(&text, at) {
-        out.push(m.get(1).unwrap());
+        out.push((m.get(1).unwrap(), n.start()));
         at = if m.end() == m.start() {
             m.end() + 1
         } else {
@@ -1825,49 +1768,14 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
             name = Some(call.field("field").map(|n| n.text()).unwrap_or_default());
             args = receiver.into_iter().collect();
         }
-        "selector" | "cascade_section" => {
-            // Dart: the argument selector after a name (f(x)), a member (a.f(x)) or a cascade selector (a..f(x))
-            args = named(
-                named(nm(call).into_iter().find(|c| c.kind() == "argument_part"))
-                    .into_iter()
-                    .find(|c| c.kind() == "arguments"),
-            );
-            if call.kind() == "cascade_section" {
-                name = Some(
-                    named(
-                        nm(call)
-                            .into_iter()
-                            .find(|c| c.kind() == "cascade_selector"),
-                    )
-                    .into_iter()
-                    .find(|c| c.kind() == "identifier")
-                    .map(|n| n.text())
-                    .unwrap_or_default(),
-                );
-                let mut target = dart_prev(call);
-                while let Some(t) = target.filter(|t| t.kind() == "cascade_section") {
-                    target = dart_prev(t);
-                }
-                receiver = target;
-            } else {
-                let prev = dart_prev(call);
-                let member = match prev {
-                    Some(p) if p.kind() == "selector" => nm(p).into_iter().next(),
-                    other => other,
-                };
-                let id = member
-                    .filter(|m| m.kind().ends_with("assignable_selector"))
-                    .and_then(|m| nm(m).into_iter().find(|c| c.kind() == "identifier"));
-                match (prev, id) {
-                    (Some(p), Some(id)) => {
-                        name = Some(id.text());
-                        receiver = dart_prev(p);
-                        callee = Some(p);
-                        display = Some(chain_text(lang, p));
-                    }
-                    _ => callee = prev,
-                }
-            }
+        "cascade_call_expression" => {
+            // Dart a..f(x): the receiver is the cascade's target
+            args = named(call.field("arguments"));
+            name = Some(call.field("property").map(|n| n.text()).unwrap_or_default());
+            receiver = call
+                .parent()
+                .and_then(|section| section.parent())
+                .and_then(|cascade| nm(cascade).into_iter().next());
         }
         "function_call" => {
             callee = call.field("name");
@@ -1909,7 +1817,7 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
             callee = call.field("function");
             args = named(call.field("arguments"));
         }
-        "call_expression" if lang == "kotlin" || lang == "swift" => {
+        "call_expression" if lang == "swift" => {
             let k = nm(call);
             callee = k.first().copied();
             for s in named(k.get(1).copied()) {
@@ -1920,6 +1828,19 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
                     }
                     // a Swift trailing closure
                     "lambda_literal" => args.push(s),
+                    _ => {}
+                }
+            }
+        }
+        "call_expression" if lang == "kotlin" => {
+            let k = nm(call);
+            callee = k.first().copied();
+            for s in k.iter().skip(1) {
+                match s.kind() {
+                    "value_arguments" => args.extend(nm(*s)),
+                    "annotated_lambda" => {
+                        args.extend(nm(*s).into_iter().filter(|c| c.kind() == "lambda_literal"))
+                    }
                     _ => {}
                 }
             }
@@ -1955,7 +1876,7 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
             &format!(
                 "{}{}",
                 receiver
-                    .map(|r| format!("{}.", chain_text(lang, r)))
+                    .map(|r| format!("{}.", r.text()))
                     .unwrap_or_default(),
                 name
             ),
@@ -1969,15 +1890,12 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
         if display.is_none() {
             display = Some(match (receiver, name_node) {
                 (Some(_), Some(nn)) => call.source_slice(call.start(), nn.end()),
-                (Some(r), None) => format!("{}.{name}", chain_text(lang, r)),
+                (Some(r), None) => format!("{}.{name}", r.text()),
                 _ => name.clone(),
             });
         }
     } else {
-        chain = expr_chain(
-            lang,
-            &callee.map(|c| chain_text(lang, c)).unwrap_or_default(),
-        );
+        chain = expr_chain(lang, &callee.map(|c| c.text()).unwrap_or_default());
         let obj = callee.and_then(|c| object_of(lang, c));
         if let Some(Some(o)) = obj
             && !is_element(lang, callee.unwrap())
@@ -1985,7 +1903,7 @@ pub fn call_parts<'t>(lang: &str, call: Node<'t>) -> CallParts<'t> {
             receiver = Some(o);
         }
         if display.is_none() {
-            display = Some(callee.map(|c| chain_text(lang, c)).unwrap_or_default());
+            display = Some(callee.map(|c| c.text()).unwrap_or_default());
         }
     }
     if lang == "java" {
@@ -2149,18 +2067,18 @@ pub fn parameter_nodes<'t>(lang: &str, f: Node<'t>) -> Vec<Param<'t>> {
             }
         }
         "dart" => {
-            // a method's signature, a local function's (lambda_expression parameters: function_signature), a closure's list
-            let mut sig = if f.kind() == "method_signature" {
-                nm(f).into_iter().next().unwrap_or(f)
-            } else {
-                f
-            };
-            if let Some(p) = sig
-                .field("parameters")
-                .filter(|p| p.kind() == "function_signature")
-            {
-                sig = p;
-            }
+            // a declaration's signature (a method's is wrapped once more), a closure's own list
+            let sig = f
+                .field("signature")
+                .map(|s| {
+                    if s.kind() == "method_signature" {
+                        nm(s).into_iter().next().unwrap_or(s)
+                    } else {
+                        s
+                    }
+                })
+                .or_else(|| nm(f).into_iter().find(|c| c.kind() == "function_signature"))
+                .unwrap_or(f);
             if let Some(list) = sig.field("parameters").or_else(|| {
                 nm(sig)
                     .into_iter()
@@ -2269,7 +2187,10 @@ pub fn parameter_nodes<'t>(lang: &str, f: Node<'t>) -> Vec<Param<'t>> {
                 && param
                     .next_named_sibling()
                     .is_some_and(|s| s.kind() != "formal_parameter");
-            if swift_default || dart_default {
+            if swift_default {
+                value = param.next_named_sibling();
+            }
+            if dart_default {
                 value = param.next_named_sibling();
             }
             for name in names {
@@ -2299,9 +2220,6 @@ pub fn body_of<'t>(lang: &str, f: Node<'t>) -> Option<Node<'t>> {
             .into_iter()
             .find(|c| c.kind() == "do_block")
             .or_else(|| elixir_keyword(f, "do"));
-    }
-    if let Some(d) = detached_body(lang, f) {
-        return dart_body(Some(d));
     }
     if lang == "swift" && f.kind() == "lambda_literal" {
         return nm(f).into_iter().find(|c| c.kind() == "statements");
@@ -2338,16 +2256,14 @@ pub fn body_of<'t>(lang: &str, f: Node<'t>) -> Option<Node<'t>> {
         return None;
     }
     if f.kind() == "lambda_literal" {
-        return nm(f).into_iter().find(|c| c.kind() == "statements");
+        return Some(f);
     }
     let fb = nm(f).into_iter().find(|c| c.kind() == "function_body")?;
-    if has_token(fb, "=") {
-        return nm(fb).into_iter().next();
-    }
     Some(
         nm(fb)
             .into_iter()
-            .find(|c| c.kind() == "statements")
+            .find(|c| c.kind() == "block")
+            .or_else(|| nm(fb).into_iter().next())
             .unwrap_or(fb),
     )
 }
@@ -2392,6 +2308,7 @@ pub fn tail_value<'t>(lang: &str, f: Node<'t>, body: Node<'t>) -> Option<Node<'t
                     | "rescue_block"
                     | "catch_block"
                     | "after_block"
+                    | "lambda_parameters"
             )
         });
     }

@@ -1,10 +1,9 @@
-# skim's own rules. Fixtures and the benchmark corpus are sample code with intentional findings, and the vendored
-# tree-sitter grammars and embedded TypeScript libraries are generated or third-party, so none of them is analyzed.
+# skim's own rules. Fixtures and the benchmark corpus are sample code with intentional findings, and the embedded
+# TypeScript libraries are generated or third-party, so none of them is analyzed.
 # The recorded scanner reference holds placeholder key blocks (<FAKE:...>), not secrets.
 exclude:
   - "^test/fixtures/"
   - "^bench/corpus/"
-  - "^crates/skim-grammars/vendor/"
   - "^crates/skim/tslibs/"
   - "^crates/skim/tests/fixtures/"
 

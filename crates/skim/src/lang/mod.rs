@@ -9,6 +9,7 @@ pub mod scope;
 pub mod specs;
 pub mod sql;
 pub mod syntax;
+pub mod template;
 pub mod tree;
 
 /// Languages skim records for indexed files.

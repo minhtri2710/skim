@@ -94,11 +94,9 @@ declared in several schemas links each, at a share of the confidence). The idemp
 INSERT that binds a declared primary or unique key from the delivery as guarded.
 
 Grammars compiled into the binary: the tree-sitter runtime 0.25.10 and the crates tree-sitter-python,
--go, -java, -rust, -ruby, -php, -bash, -lua 0.4.1 and -scala 0.24.0 (all MIT). C and C++ (tree-sitter-cpp at
-12bd6f7), C# (tree-sitter-c-sharp at 485f0ba), Dart (UserNobody14/tree-sitter-dart at d4d8f3e), Kotlin
-(tree-sitter-kotlin 0.3.8, MIT, fwcd), Swift (tree-sitter-swift 0.4.3, MIT, alex-pinkus) and Elixir
-(tree-sitter-elixir 0.1.1, Apache-2.0) are vendored in `crates/skim-grammars/vendor/<name>/` with their
-licenses and built by `crates/skim-grammars/build.rs`.
+-go, -java, -rust, -ruby, -php, -bash, -lua 0.4.1 and -scala 0.24.0 (all MIT), plus tree-sitter-cpp 0.23.4
+(C and C++), -c-sharp 0.24.0, -dart 0.3.0, -kotlin-ng 1.1.0 and -swift 0.7.4 (all MIT) and -elixir 0.3.5
+(Apache-2.0), all from crates.io.
 
 SQL parser compiled into the binary: the `sqlparser` crate 0.64.0 (Apache-2.0), Apache DataFusion
 sqlparser-rs. Its notice: "Apache DataFusion sqlparser-rs. Copyright 2024-2026 The Apache Software

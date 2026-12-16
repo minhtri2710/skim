@@ -84,45 +84,13 @@ fn is_comment(n: &Node) -> bool {
 /// Nodes of a bare name per language (PHP names are types and calls; its variables are the names).
 fn ids(lang: &str) -> &'static [&'static str] {
     match lang {
-        "kotlin" => &["simple_identifier", "interpolated_identifier"],
+        "kotlin" => &["identifier"],
         "ruby" => &["identifier", "constant"],
         "php" => &["variable_name"],
         "swift" => &["simple_identifier"],
         "dart" => &["identifier", "identifier_dollar_escaped"],
         _ => &["identifier"],
     }
-}
-
-/// The node before a Dart selector: the primary or selector it applies to.
-fn prev_named<'t>(n: &Node<'t>) -> Option<Node<'t>> {
-    let mut p = n.prev_named_sibling();
-    while let Some(x) = p.filter(is_comment) {
-        p = x.prev_named_sibling();
-    }
-    p
-}
-
-/// A Dart argument selector: (x) after a called name or member.
-fn is_args(n: Option<Node>) -> bool {
-    n.is_some_and(|n| {
-        n.kind() == "selector" && named(Some(n)).iter().any(|c| c.kind() == "argument_part")
-    })
-}
-
-fn is_dart_selector(t: &str) -> bool {
-    matches!(
-        t,
-        "selector" | "unconditional_assignable_selector" | "conditional_assignable_selector"
-    )
-}
-
-/// A Dart name or member selector called by the argument selector after it: its identifier is a call site.
-fn dart_called(n: &Node) -> bool {
-    let mut next = n.next_named_sibling();
-    while let Some(x) = next.filter(is_comment) {
-        next = x.next_named_sibling();
-    }
-    is_args(next) && (n.kind() == "identifier" || is_dart_selector(n.kind()))
 }
 
 pub struct Member<'t> {
@@ -149,17 +117,11 @@ pub fn member_of<'t>(lang: &str, n: Node<'t>) -> Option<Member<'t>> {
             }),
             f("name"),
         ),
-        ("kotlin", "navigation_expression" | "directly_assignable_expression") => {
+        ("kotlin", "navigation_expression") => {
             let kids = named(Some(n));
-            let suffix = kids
-                .iter()
-                .find(|c| c.kind() == "navigation_suffix")
-                .copied();
             (
                 kids.first().copied(),
-                named(suffix)
-                    .into_iter()
-                    .find(|c| c.kind() == "simple_identifier"),
+                kids.get(1).copied().filter(|c| c.kind() == "identifier"),
             )
         }
         ("php", "member_access_expression" | "nullsafe_member_access_expression") => {
@@ -193,20 +155,17 @@ pub fn member_of<'t>(lang: &str, n: Node<'t>) -> Option<Member<'t>> {
         }
         ("c" | "cpp", "field_expression") => (f("argument"), f("field")),
         ("cpp", "qualified_identifier") => (f("scope"), f("name")),
-        ("dart", t) if is_dart_selector(t) => {
-            let sel = if t == "selector" {
-                named(Some(n)).first().copied()
-            } else {
-                Some(n)
-            };
-            let sel = sel.filter(|s| s.kind().ends_with("assignable_selector"))?;
-            (
-                prev_named(&n),
-                named(Some(sel))
+        (
+            "dart",
+            "member_expression" | "null_aware_member_expression" | "assignable_expression",
+        ) => (
+            f("object").or_else(|| {
+                n.children()
                     .into_iter()
-                    .find(|c| c.kind() == "identifier"),
-            )
-        }
+                    .find(|c| c.kind() == "this" || c.kind() == "super")
+            }),
+            f("property"),
+        ),
         _ => return None,
     };
     let (of, name) = (of?, name?);
@@ -242,9 +201,11 @@ fn callee_name<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
         ("ruby", "call") => return n.field("method"),
         ("rust", "macro_invocation") => return n.field("macro"),
         ("kotlin" | "swift", "call_expression") => named(Some(n)).first().copied(),
+        ("dart", "cascade_call_expression") => return n.field("property"),
         ("scala", "instance_expression") => return named(Some(n)).first().copied(),
         ("cpp", "new_expression") => return n.field("type"),
         ("scala" | "c" | "cpp" | "go" | "rust", "call_expression")
+        | ("dart", "call_expression")
         | ("python", "call")
         | ("csharp", "invocation_expression")
         | ("php", "function_call_expression") => n.field("function"),
@@ -335,20 +296,21 @@ fn declares(lang: &str, n: &Node) -> bool {
         return true;
     }
     if lang == "kotlin" {
-        return matches!(
-            p.kind(),
-            "class_declaration"
-                | "object_declaration"
-                | "type_alias"
-                | "function_declaration"
-                | "parameter"
-                | "class_parameter"
-                | "variable_declaration"
-                | "lambda_parameters"
-                | "import_alias"
-                | "enum_entry"
-                | "type_parameter"
-        );
+        return n.kind() == "identifier"
+            && matches!(
+                p.kind(),
+                "class_declaration"
+                    | "object_declaration"
+                    | "type_alias"
+                    | "function_declaration"
+                    | "parameter"
+                    | "class_parameter"
+                    | "variable_declaration"
+                    | "lambda_parameters"
+                    | "catch_block"
+                    | "enum_entry"
+                    | "type_parameter"
+            );
     }
     match lang {
         "swift" => return p.kind() == "pattern" || is(p.field("bound_identifier"), n),
@@ -365,16 +327,11 @@ fn declares(lang: &str, n: &Node) -> bool {
             return is(p.field("pattern"), n) || is(p.field("parameters"), n);
         }
         "dart" => {
-            if matches!(
-                p.kind(),
-                "initialized_identifier" | "static_final_declaration"
-            ) {
-                return is(named(Some(p)).first().copied(), n);
-            }
-            return matches!(
-                p.kind(),
-                "formal_parameter" | "constructor_param" | "catch_parameters" | "for_loop_parts"
-            );
+            return p.fields("name").iter().any(|x| is(Some(*x), n))
+                || matches!(
+                    p.kind(),
+                    "formal_parameter" | "catch_clause" | "label" | "labeled_statement"
+                );
         }
         "c" | "cpp" => {
             return is(p.field("declarator"), n)
@@ -530,25 +487,21 @@ fn imports(lang: &str, n: Node) -> Option<Vec<Occurrence>> {
             }
         }
         ("rust", "use_declaration") => rust_uses(n.field("argument"), &mut out),
-        ("kotlin", "import_list") => {
-            for h in named(Some(n)) {
-                if h.kind() != "import_header" || re!(r"\.\*\s*$").test(&h.text()) {
-                    continue;
-                }
+        ("kotlin", "import") => {
+            if !n.children().iter().any(|c| c.kind() == "*") {
+                let kids = named(Some(n));
                 let last = named(
-                    named(Some(h))
-                        .into_iter()
-                        .find(|c| c.kind() == "identifier"),
+                    kids.iter()
+                        .find(|c| c.kind() == "qualified_identifier")
+                        .copied(),
                 )
                 .last()
                 .copied();
-                let alias = named(
-                    named(Some(h))
-                        .into_iter()
-                        .find(|c| c.kind() == "import_alias"),
-                )
-                .first()
-                .map(|a| a.text());
+                let alias = kids
+                    .iter()
+                    .skip(1)
+                    .find(|c| c.kind() == "identifier")
+                    .map(|a| a.text());
                 import(&mut out, last, alias.or_else(|| last.map(|l| l.text())));
             }
         }
@@ -686,6 +639,21 @@ impl Collector<'_> {
             }
             return;
         }
+        if lang == "kotlin" && !in_type {
+            for t in super::template::kotlin_template_refs(n) {
+                self.out.push(Occurrence::Name {
+                    name: t.name,
+                    pos: t.start,
+                    range: Range {
+                        start_line: t.start_pos.row as i64 + 1,
+                        start_col: t.start_pos.column as i64 + 1,
+                        end_line: t.end_pos.row as i64 + 1,
+                        end_col: t.end_pos.column as i64 + 1,
+                    },
+                    write: false,
+                });
+            }
+        }
         let callee = callee_name(lang, n);
         if let Some(m) = member_of(lang, n) {
             if let Some(recv) = receiver(lang, &n, m.of, self.self_names) {
@@ -707,7 +675,7 @@ impl Collector<'_> {
                     });
                 }
             }
-            if let Some(of) = m.of.filter(|_| lang != "dart") {
+            if let Some(of) = m.of {
                 let t = in_type || self.php_scope(&of);
                 self.visit(of, t);
             }
@@ -740,9 +708,6 @@ impl Collector<'_> {
             if let Some(cl) = callee
                 && is(Some(cl), &c)
             {
-                continue;
-            }
-            if lang == "dart" && dart_called(&c) {
                 continue;
             }
             if let Some(cl) = callee
@@ -834,19 +799,19 @@ pub fn field_decls<'t>(lang: &str, root: Node<'t>) -> Vec<FieldDecl<'t>> {
                                 .find(|c| c.kind() == "variable_declaration"),
                         )
                         .into_iter()
-                        .find(|c| c.kind() == "simple_identifier"),
+                        .find(|c| c.kind() == "identifier"),
                     );
                 }
             }
             ("kotlin", "class_parameter") => {
-                if named(Some(n))
+                if n.children()
                     .iter()
-                    .any(|c| c.kind() == "binding_pattern_kind")
+                    .any(|c| c.kind() == "val" || c.kind() == "var")
                 {
                     push(
                         named(Some(n))
                             .into_iter()
-                            .find(|c| c.kind() == "simple_identifier"),
+                            .find(|c| c.kind() == "identifier"),
                     );
                 }
             }
@@ -896,16 +861,13 @@ pub fn field_decls<'t>(lang: &str, root: Node<'t>) -> Vec<FieldDecl<'t>> {
                 }
             }
             ("dart", "declaration") => {
-                if pk == "class_body" {
+                if pk == "member_declaration" {
                     for list in named(Some(n)).into_iter().filter(|c| {
                         c.kind() == "initialized_identifier_list"
                             || c.kind() == "static_final_declaration_list"
                     }) {
                         for d in named(Some(list)) {
-                            let name = named(Some(d)).first().copied();
-                            if name.is_some_and(|x| x.kind() == "identifier") {
-                                push(name);
-                            }
+                            push(d.field("name"));
                         }
                     }
                 }

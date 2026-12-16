@@ -155,10 +155,12 @@ fn pieces(n: Option<Node>) -> Option<Vec<String>> {
     }
     let interpolation =
         re!("interpolat|substitution|^variable_name$|^simple_expansion$|^expansion$");
-    if !n
-        .named_children()
-        .iter()
-        .any(|c| interpolation.test(c.kind()))
+    let templates = super::template::kotlin_template_refs(n);
+    if templates.is_empty()
+        && !n
+            .named_children()
+            .iter()
+            .any(|c| interpolation.test(c.kind()))
     {
         return static_string(Some(n)).map(|s| vec![unescape(&s)]);
     }
@@ -166,8 +168,21 @@ fn pieces(n: Option<Node>) -> Option<Vec<String>> {
         r"^(string_content|string_fragment|escape_sequence|\w*literal_content|text_fragment|multiline_string_fragment)$"
     );
     let mut out = vec![String::new()];
+    let mut skip_to = 0;
     for c in n.children() {
-        if interpolation.test(c.kind()) {
+        if c.start() < skip_to {
+            continue;
+        }
+        if let Some(t) = templates.iter().find(|t| t.dollar == c.start()) {
+            out.push(String::new());
+            skip_to = t.end;
+            // the rest of the text node after the name stays literal
+            let rest = c
+                .next_sibling()
+                .map(|x| x.source_slice(t.end, x.end()))
+                .unwrap_or_default();
+            out.last_mut().unwrap().push_str(&unescape(&rest));
+        } else if interpolation.test(c.kind()) {
             out.push(String::new());
         } else if content.test(c.kind()) {
             let last = out.last_mut().unwrap();

@@ -237,13 +237,13 @@ const BASH: LanguageSpec = LanguageSpec {
 
 const KOTLIN: LanguageSpec = LanguageSpec {
     definitions: r##"
-      (class_declaration (type_identifier) @name) @class
-      (object_declaration (type_identifier) @name) @class
-      (function_declaration (simple_identifier) @name) @function"##,
-    imports: r##"(import_header) @import"##,
+      (class_declaration name: (identifier) @name) @class
+      (object_declaration name: (identifier) @name) @class
+      (function_declaration name: (identifier) @name) @function"##,
+    imports: r##"(import) @import"##,
     calls: r##"
-      (call_expression . (simple_identifier) @callee (call_suffix) @args) @call
-      (call_expression . (navigation_expression . (_) @receiver . (navigation_suffix (simple_identifier) @callee)) (call_suffix) @args) @call"##,
+      (call_expression . (identifier) @callee [(value_arguments) (annotated_lambda)] @args) @call
+      (call_expression . (navigation_expression . (_) @receiver . (identifier) @callee .) [(value_arguments) (annotated_lambda)] @args) @call"##,
     self_names: &["this"],
     exported: |def, _| !has_child_text(def, &["modifiers"], re!(r"\bprivate\b")),
     body_field: "body",
@@ -287,28 +287,19 @@ const SCALA: LanguageSpec = LanguageSpec {
 
 const DART: LanguageSpec = LanguageSpec {
     definitions: r##"
-      (class_definition name: (identifier) @name) @class
-      (mixin_declaration (identifier) @name) @class
+      (class_declaration name: (identifier) @name) @class
+      (mixin_declaration name: (identifier) @name) @class
       (extension_declaration name: (identifier) @name) @class
       (enum_declaration name: (identifier) @name) @class
-      (class_body
-        (method_signature [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)]) @function
-        .
-        (function_body) @body)
-      (extension_body
-        (method_signature [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)]) @function
-        .
-        (function_body) @body)
-      (class_body (declaration (function_signature name: (identifier) @name)) @function)
-      (program
-        [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)] @function
-        .
-        (function_body) @body)"##,
+      (method_declaration signature: (method_signature [(function_signature name: (identifier) @name) (getter_signature name: (identifier) @name) (setter_signature name: (identifier) @name)])) @function
+      (member_declaration (declaration (function_signature name: (identifier) @name)) @function)
+      (function_declaration signature: (function_signature name: (identifier) @name)) @function
+      (getter_declaration signature: (getter_signature name: (identifier) @name)) @function
+      (setter_declaration signature: (setter_signature name: (identifier) @name)) @function"##,
     imports: r##"(import_specification) @import"##,
     calls: r##"
-      (_ (identifier) @callee . (selector (argument_part (arguments) @args)) @call)
-      (_ (_) @receiver . (selector [(unconditional_assignable_selector (identifier) @callee) (conditional_assignable_selector (identifier) @callee)]) . (selector (argument_part (arguments) @args)) @call)
-      (_ (_) @receiver . (unconditional_assignable_selector (identifier) @callee) . (selector (argument_part (arguments) @args)) @call)"##,
+      (call_expression function: (identifier) @callee) @call
+      (call_expression function: [(member_expression object: (_) @receiver property: (identifier) @callee) (null_aware_member_expression object: (_) @receiver property: (identifier) @callee)]) @call"##,
     self_names: &["this"],
     exported: |_, name| !name.starts_with('_'),
     body_field: "body",
