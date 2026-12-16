@@ -15,7 +15,7 @@ One tool and one index cover work that is usually spread over several tools:
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
 - Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
 - Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
-- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references.
+- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references. Monorepos are read statically: workspace packages from `package.json` `workspaces` and `pnpm-workspace.yaml` (an import of one counts as using the dependency), `turbo.json`, `angular.json`, the `run:` steps of GitHub Actions workflows, and the route and config conventions of Astro, SvelteKit, Remix and Cypress. Nothing is executed.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
 - Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
 - Structural pattern rules (code snippets with metavariables, like Semgrep or ast-grep) and a built-in pack: hard-coded JWT secrets, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell subprocesses.
@@ -42,7 +42,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
 | Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
-| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, middleware, config and rc files, Storybook and migrations; entries and plugin packages read statically from tool configs (Jest, Vitest, Vite, webpack, Rollup, Playwright, Babel, PostCSS, ESLint, Prettier, tsconfig, Nx) with shorthands like `plugin:react/...` or `@nx` expanded | knip's other framework plugins; configs that compute paths at runtime (skim never runs a config) | |
+| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, Astro, SvelteKit, Remix and Cypress (when installed), middleware, config and rc files, Storybook and migrations; workspace packages (`workspaces`, `pnpm-workspace.yaml`), `turbo.json`, `angular.json` and GitHub Actions `run:` steps; entries and plugin packages read statically from tool configs (Jest, Vitest, Vite, webpack, Rollup, Playwright, Babel, PostCSS, ESLint, Prettier, tsconfig, Nx) with shorthands like `plugin:react/...` or `@nx` expanded | knip's other framework plugins; configs that compute paths at runtime (skim never runs a config) | |
 | ast-grep | structural `patterns` (as for semgrep) | | rewrites |
 | aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
 
@@ -142,6 +142,7 @@ skim triage <id-prefix> <status> [--note text] [--by name]
 skim audit [--refresh]                             OSV advisories for locked packages (network)
 skim ci [--base ref] [--sarif path]                blast + check --new-since base, for pull requests
 skim report [--out path] [--base ref]              one offline HTML page (default .skim/report.html)
+skim export --format scip [--out path]              the index as a SCIP file (default .skim/index.scip)
 skim watch [--interval ms]                         keep the index current by polling
 skim mcp [--watch] [--interval ms]                 stdio MCP server
 skim install|uninstall [--target t,...] [--global] [--dry-run]
@@ -211,7 +212,9 @@ noCircular: { severity: warning }       # every import cycle, type-only imports 
 entries: ["^scripts/"]                  # extra entry files for the unused rules, on top of package.json
                                         # main/exports/bin/scripts, pyproject scripts, entry points, tests,
                                         # index/main/cli/server/app, *.config.* and *.setup.*, rc files,
-                                        # Next.js app/ and pages/, middleware, instrumentation, stories,
+                                        # Next.js app/ and pages/, Astro, SvelteKit, Remix and Cypress files (when
+                                        # the package depends on them), angular.json and GitHub Actions run: steps,
+                                        # middleware, instrumentation, stories,
                                         # .storybook/, Prisma seeds, migrations/seeders/seeds directories,
                                         # Python __main__ guards, alembic and Django migrations
 unusedFile: { severity: warning }       # TS/JS and Python files no entry file reaches through imports

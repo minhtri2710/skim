@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-16T01:05:08.323Z",
-  "durationS": 60,
-  "workDir": "skim-bench-s3",
+  "generatedAt": "2026-12-16T09:47:42.509Z",
+  "durationS": 65,
+  "workDir": "bw",
   "reps": 3,
   "versions": null,
   "semgrepRules": {
@@ -1371,19 +1371,19 @@
       "target": "corpus-taint-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 1019,
-        "maxRssBytes": 66043904,
+        "wallMs": 358,
+        "maxRssBytes": 66912256,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 79,
+        "medianMs": 53,
         "runsMs": [
-          79,
-          75,
-          81
+          77,
+          53,
+          50
         ],
-        "maxRssBytes": 21495808,
+        "maxRssBytes": 23068672,
         "exits": [
           1,
           1,
@@ -1397,19 +1397,19 @@
       "target": "corpus-taint-py",
       "phase": "check",
       "cold": {
-        "wallMs": 114,
-        "maxRssBytes": 26247168,
+        "wallMs": 71,
+        "maxRssBytes": 27115520,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 82,
+        "medianMs": 49,
         "runsMs": [
-          84,
-          82,
-          82
+          50,
+          48,
+          49
         ],
-        "maxRssBytes": 21250048,
+        "maxRssBytes": 22642688,
         "exits": [
           1,
           1,
@@ -1423,19 +1423,19 @@
       "target": "corpus-taint-go",
       "phase": "check",
       "cold": {
-        "wallMs": 143,
-        "maxRssBytes": 25264128,
+        "wallMs": 72,
+        "maxRssBytes": 25903104,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 94,
+        "medianMs": 48,
         "runsMs": [
-          118,
-          78,
-          94
+          47,
+          48,
+          48
         ],
-        "maxRssBytes": 21184512,
+        "maxRssBytes": 22593536,
         "exits": [
           1,
           1,
@@ -1449,19 +1449,19 @@
       "target": "corpus-taint-java",
       "phase": "check",
       "cold": {
-        "wallMs": 120,
-        "maxRssBytes": 25821184,
+        "wallMs": 66,
+        "maxRssBytes": 26656768,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 105,
+        "medianMs": 49,
         "runsMs": [
-          93,
-          128,
-          105
+          49,
+          49,
+          50
         ],
-        "maxRssBytes": 21282816,
+        "maxRssBytes": 22921216,
         "exits": [
           1,
           1,
@@ -1475,19 +1475,19 @@
       "target": "corpus-architecture-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 164,
-        "maxRssBytes": 47333376,
+        "wallMs": 87,
+        "maxRssBytes": 48234496,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 85,
+        "medianMs": 49,
         "runsMs": [
-          102,
-          82,
-          85
+          49,
+          49,
+          49
         ],
-        "maxRssBytes": 21823488,
+        "maxRssBytes": 23199744,
         "exits": [
           1,
           1,
@@ -1501,19 +1501,19 @@
       "target": "corpus-unused-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 174,
-        "maxRssBytes": 46907392,
+        "wallMs": 85,
+        "maxRssBytes": 48168960,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 118,
+        "medianMs": 48,
         "runsMs": [
-          118,
-          100,
-          130
+          48,
+          48,
+          51
         ],
-        "maxRssBytes": 21479424,
+        "maxRssBytes": 22888448,
         "exits": [
           0,
           0,
@@ -1527,19 +1527,19 @@
       "target": "corpus-idempotency-ts",
       "phase": "check",
       "cold": {
-        "wallMs": 188,
-        "maxRssBytes": 71024640,
+        "wallMs": 146,
+        "maxRssBytes": 72024064,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 131,
+        "medianMs": 96,
         "runsMs": [
-          124,
-          131,
-          132
+          96,
+          94,
+          113
         ],
-        "maxRssBytes": 46628864,
+        "maxRssBytes": 47792128,
         "exits": [
           1,
           1,
@@ -1553,19 +1553,19 @@
       "target": "corpus-callgraph-ts",
       "phase": "index",
       "cold": {
-        "wallMs": 55,
-        "maxRssBytes": 38010880,
+        "wallMs": 60,
+        "maxRssBytes": 38240256,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 23,
+        "medianMs": 20,
         "runsMs": [
-          25,
+          19,
           23,
-          22
+          20
         ],
-        "maxRssBytes": 11567104,
+        "maxRssBytes": 12189696,
         "exits": [
           0,
           0,
@@ -1579,19 +1579,19 @@
       "target": "corpus-callgraph-py",
       "phase": "index",
       "cold": {
-        "wallMs": 30,
-        "maxRssBytes": 14368768,
+        "wallMs": 38,
+        "maxRssBytes": 14696448,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 22,
+        "medianMs": 24,
         "runsMs": [
-          21,
-          22,
-          25
+          25,
+          23,
+          24
         ],
-        "maxRssBytes": 10633216,
+        "maxRssBytes": 11321344,
         "exits": [
           0,
           0,
@@ -1605,19 +1605,19 @@
       "target": "corpus-callgraph-go",
       "phase": "index",
       "cold": {
-        "wallMs": 38,
-        "maxRssBytes": 13254656,
+        "wallMs": 40,
+        "maxRssBytes": 13631488,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 22,
+        "medianMs": 41,
         "runsMs": [
-          22,
-          22,
-          20
+          28,
+          43,
+          41
         ],
-        "maxRssBytes": 10649600,
+        "maxRssBytes": 11337728,
         "exits": [
           0,
           0,
@@ -1631,19 +1631,19 @@
       "target": "corpus-callgraph-java",
       "phase": "index",
       "cold": {
-        "wallMs": 28,
-        "maxRssBytes": 13631488,
+        "wallMs": 39,
+        "maxRssBytes": 14139392,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 23,
+        "medianMs": 25,
         "runsMs": [
-          23,
-          19,
-          23
+          25,
+          25,
+          38
         ],
-        "maxRssBytes": 10846208,
+        "maxRssBytes": 11452416,
         "exits": [
           0,
           0,
@@ -1657,19 +1657,19 @@
       "target": "ts-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 496,
-        "maxRssBytes": 78364672,
+        "wallMs": 355,
+        "maxRssBytes": 78184448,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 186,
+        "medianMs": 68,
         "runsMs": [
-          186,
-          270,
-          159
+          74,
+          66,
+          68
         ],
-        "maxRssBytes": 27066368,
+        "maxRssBytes": 25526272,
         "exits": [
           0,
           0,
@@ -1683,19 +1683,19 @@
       "target": "ts-outline",
       "phase": "check",
       "cold": {
-        "wallMs": 16333,
-        "maxRssBytes": 802488320,
+        "wallMs": 21696,
+        "maxRssBytes": 1115127808,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 1293,
+        "medianMs": 490,
         "runsMs": [
-          1352,
-          1293,
-          1125
+          493,
+          489,
+          490
         ],
-        "maxRssBytes": 190693376,
+        "maxRssBytes": 542179328,
         "exits": [
           1,
           1,
@@ -1709,19 +1709,19 @@
       "target": "py-fastapi-template",
       "phase": "check",
       "cold": {
-        "wallMs": 759,
-        "maxRssBytes": 86081536,
+        "wallMs": 1030,
+        "maxRssBytes": 96911360,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 178,
+        "medianMs": 135,
         "runsMs": [
-          191,
-          178,
-          174
+          150,
+          135,
+          97
         ],
-        "maxRssBytes": 31195136,
+        "maxRssBytes": 36880384,
         "exits": [
           1,
           1,
@@ -1735,19 +1735,19 @@
       "target": "go-gin-realworld",
       "phase": "check",
       "cold": {
-        "wallMs": 491,
-        "maxRssBytes": 60129280,
+        "wallMs": 395,
+        "maxRssBytes": 62832640,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 133,
+        "medianMs": 69,
         "runsMs": [
-          169,
-          133,
-          122
+          69,
+          69,
+          67
         ],
-        "maxRssBytes": 25411584,
+        "maxRssBytes": 27246592,
         "exits": [
           0,
           0,
@@ -1761,19 +1761,19 @@
       "target": "java-petclinic",
       "phase": "check",
       "cold": {
-        "wallMs": 387,
-        "maxRssBytes": 48005120,
+        "wallMs": 405,
+        "maxRssBytes": 52559872,
         "exit": 0,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 154,
+        "medianMs": 132,
         "runsMs": [
-          154,
-          154,
-          150
+          147,
+          132,
+          126
         ],
-        "maxRssBytes": 26312704,
+        "maxRssBytes": 29687808,
         "exits": [
           0,
           0,
@@ -1787,19 +1787,19 @@
       "target": "java-owasp-benchmark",
       "phase": "check",
       "cold": {
-        "wallMs": 15966,
-        "maxRssBytes": 723894272,
+        "wallMs": 19046,
+        "maxRssBytes": 870465536,
         "exit": 1,
         "timedOut": false
       },
       "warm": {
-        "medianMs": 1393,
+        "medianMs": 700,
         "runsMs": [
-          1345,
-          1393,
-          1398
+          658,
+          857,
+          700
         ],
-        "maxRssBytes": 312901632,
+        "maxRssBytes": 473055232,
         "exits": [
           1,
           1,
@@ -1815,64 +1815,64 @@
       "target": "corpus-callgraph-ts",
       "count": 11,
       "failed": 0,
-      "medianMs": 33,
-      "maxRssBytes": 11993088
+      "medianMs": 31,
+      "maxRssBytes": 12599296
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-py",
       "count": 11,
       "failed": 0,
-      "medianMs": 34,
-      "maxRssBytes": 11124736
+      "medianMs": 37,
+      "maxRssBytes": 11829248
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-go",
       "count": 11,
       "failed": 0,
-      "medianMs": 32,
-      "maxRssBytes": 11108352
+      "medianMs": 42,
+      "maxRssBytes": 11862016
     },
     {
       "tool": "skim",
       "target": "corpus-callgraph-java",
       "count": 11,
       "failed": 0,
-      "medianMs": 33,
-      "maxRssBytes": 11288576
+      "medianMs": 47,
+      "maxRssBytes": 12025856
     },
     {
       "tool": "skim",
       "target": "ts-outline",
       "count": 20,
       "failed": 0,
-      "medianMs": 197,
-      "maxRssBytes": 27557888
+      "medianMs": 269,
+      "maxRssBytes": 112541696
     },
     {
       "tool": "skim",
       "target": "py-fastapi-template",
       "count": 20,
       "failed": 0,
-      "medianMs": 92,
-      "maxRssBytes": 14860288
+      "medianMs": 83,
+      "maxRssBytes": 17121280
     },
     {
       "tool": "skim",
       "target": "go-gin-realworld",
       "count": 20,
       "failed": 0,
-      "medianMs": 74,
-      "maxRssBytes": 12124160
+      "medianMs": 73,
+      "maxRssBytes": 13418496
     },
     {
       "tool": "skim",
       "target": "java-petclinic",
       "count": 20,
       "failed": 0,
-      "medianMs": 92,
-      "maxRssBytes": 13844480
+      "medianMs": 105,
+      "maxRssBytes": 15613952
     }
   ],
   "repos": {
@@ -1915,6 +1915,7 @@
     "ts-outline": {
       "counts": {
         "skim": {
+          "other/pattern:builtin/unsafe-html-sink": 16,
           "other/pattern:builtin/sql-string-building": 7,
           "unused/unused-export": 319,
           "other/undeclared": 60,
@@ -1930,7 +1931,7 @@
           "unused/unused-enum-member": 17,
           "taint/open-redirect": 1,
           "unused/unused-file": 64,
-          "unused/unused-dependency": 14
+          "unused/unused-dependency": 13
         }
       },
       "agreement": [],
@@ -3031,6 +3032,7 @@
           "taint/sql-injection": 272,
           "taint/command-injection": 126,
           "taint/path-traversal": 133,
+          "other/pattern:builtin/unsafe-html-sink": 5,
           "other/iac:docker-user-root": 1,
           "other/iac:docker-latest": 1,
           "unused/unused-file": 6,
@@ -3104,43 +3106,43 @@
       "tool": "semgrep",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s3/tools/semgrep/bin/semgrep"
+      "message": "not installed at /tmp/perfwork/bw/tools/semgrep/bin/semgrep"
     },
     {
       "tool": "dependency-cruiser",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s3/tools/dependency-cruiser/node_modules/.bin/depcruise"
+      "message": "not installed at /tmp/perfwork/bw/tools/dependency-cruiser/node_modules/.bin/depcruise"
     },
     {
       "tool": "knip",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s3/tools/knip/node_modules/.bin/knip"
+      "message": "not installed at /tmp/perfwork/bw/tools/knip/node_modules/.bin/knip"
     },
     {
       "tool": "codegraph",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s3/tools/codegraph/node_modules/.bin/codegraph"
+      "message": "not installed at /tmp/perfwork/bw/tools/codegraph/node_modules/.bin/codegraph"
     },
     {
       "tool": "srcwalk",
       "target": "-",
       "phase": "install",
-      "message": "not installed at /tmp/skim-bench-s3/tools/srcwalk/bin/srcwalk"
+      "message": "not installed at /tmp/perfwork/bw/tools/srcwalk/bin/srcwalk"
     }
   ],
-  "commit": "3beb4a0",
-  "loadAvg": "{ 6.44 13.91 17.48 } at the start of the check run; MCP run { 7.26 10.96 15.28 }",
+  "commit": "43e8a84",
+  "loadAvg": "{ 4.26 5.54 7.55 }",
   "mcp": {
     "label": "rust-final",
-    "bin": "/tmp/skim-bench-s3/skim",
+    "bin": "../target/release/skim",
     "reps": 5,
     "indexReps": 3,
     "budget": 2048,
-    "generatedAt": "2026-12-16T01:09:34.872Z",
-    "loadAvg": "{ 7.26 10.96 15.28 }",
+    "generatedAt": "2026-12-16T09:25:45.462Z",
+    "loadAvg": "{ 4.26 5.54 7.55 }",
     "repos": {
       "ts-realworld": {
         "targets": {
@@ -3151,75 +3153,75 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 105,
+            "medianMs": 114,
             "msRuns": [
-              105,
-              105,
-              105
+              113,
+              114,
+              116
             ],
-            "maxPeakRssBytes": 44875776,
+            "maxPeakRssBytes": 45629440,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 37,
+            "medianMs": 38,
             "msRuns": [
-              37,
-              37,
-              37
+              38,
+              38,
+              39
             ],
-            "maxPeakRssBytes": 13008896,
+            "maxPeakRssBytes": 14041088,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 11,
-          "firstCallMs": 159,
+          "initMs": 12,
+          "firstCallMs": 148,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 47169536
+          "peakRssBytes": 47579136
         },
         "warm": {
-          "initMs": 7,
-          "peakRssBytes": 41828352,
+          "initMs": 12,
+          "peakRssBytes": 42483712,
           "calls": {
             "explore-repo": {
-              "ms": 84,
+              "ms": 108,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "ca48498dedf4"
             },
             "explore-file": {
-              "ms": 50,
+              "ms": 30,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "1fe130b5ff3c"
             },
             "explore-symbol": {
-              "ms": 126,
+              "ms": 130,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "a706303db37a"
             },
             "explore-search": {
-              "ms": 40,
+              "ms": 41,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "61d5e8ec5f8d"
             },
             "context": {
-              "ms": 38,
+              "ms": 40,
               "ok": true,
               "problem": null,
               "kind": null,
               "dataHash": "c7704a2938e9"
             },
             "trace-callers": {
-              "ms": 37,
+              "ms": 48,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -3228,16 +3230,16 @@
           }
         },
         "persistent": {
-          "initMs": 7,
-          "peakRssBytes": 83542016,
-          "maxSampledRssBytes": 43827200,
+          "initMs": 11,
+          "peakRssBytes": 84377600,
+          "maxSampledRssBytes": 44351488,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 82,
-              "p90Ms": 84,
-              "minMs": 81,
-              "maxMs": 84,
+              "medianMs": 60,
+              "p90Ms": 66,
+              "minMs": 58,
+              "maxMs": 66,
               "textBytes": 7251,
               "structuredBytes": 6505,
               "kind": "repo",
@@ -3248,10 +3250,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 48,
-              "p90Ms": 49,
-              "minMs": 48,
-              "maxMs": 49,
+              "medianMs": 27,
+              "p90Ms": 28,
+              "minMs": 26,
+              "maxMs": 28,
               "textBytes": 1785,
               "structuredBytes": 2647,
               "kind": "file",
@@ -3262,10 +3264,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 39,
-              "p90Ms": 122,
+              "medianMs": 37,
+              "p90Ms": 118,
               "minMs": 37,
-              "maxMs": 122,
+              "maxMs": 118,
               "textBytes": 1875,
               "structuredBytes": 2693,
               "kind": "symbol",
@@ -3276,10 +3278,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 38,
-              "p90Ms": 41,
-              "minMs": 37,
-              "maxMs": 41,
+              "medianMs": 37,
+              "p90Ms": 39,
+              "minMs": 36,
+              "maxMs": 39,
               "textBytes": 1875,
               "structuredBytes": 2668,
               "kind": "symbol",
@@ -3291,9 +3293,9 @@
             "context": {
               "n": 5,
               "medianMs": 38,
-              "p90Ms": 42,
+              "p90Ms": 44,
               "minMs": 36,
-              "maxMs": 42,
+              "maxMs": 44,
               "textBytes": 1833,
               "structuredBytes": 2602,
               "kind": null,
@@ -3304,10 +3306,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 38,
-              "p90Ms": 39,
+              "medianMs": 37,
+              "p90Ms": 106,
               "minMs": 36,
-              "maxMs": 39,
+              "maxMs": 106,
               "textBytes": 584,
               "structuredBytes": 961,
               "kind": null,
@@ -3320,19 +3322,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 90,
+            "ms": 61,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 82,
+            "ms": 64,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 83,
+            "ms": 62,
             "ok": true,
             "problem": null,
             "kind": "repo"
@@ -3381,75 +3383,75 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 8656,
+            "medianMs": 8214,
             "msRuns": [
-              7975,
-              20242,
-              8656
+              8136,
+              8214,
+              8757
             ],
-            "maxPeakRssBytes": 344932352,
+            "maxPeakRssBytes": 594968576,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 153,
+            "medianMs": 161,
             "msRuns": [
-              222,
-              142,
-              153
+              224,
+              161,
+              154
             ],
-            "maxPeakRssBytes": 27492352,
+            "maxPeakRssBytes": 112476160,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 10,
-          "firstCallMs": 8391,
+          "initMs": 9,
+          "firstCallMs": 8515,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 469172224
+          "peakRssBytes": 814383104
         },
         "warm": {
-          "initMs": 7,
-          "peakRssBytes": 272678912,
+          "initMs": 8,
+          "peakRssBytes": 451362816,
           "calls": {
             "explore-repo": {
-              "ms": 515,
+              "ms": 486,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "8c150d80e81b"
             },
             "explore-file": {
-              "ms": 164,
+              "ms": 145,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "e6aa6242c8d8"
             },
             "explore-symbol": {
-              "ms": 510,
+              "ms": 542,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "19294f140775"
             },
             "explore-search": {
-              "ms": 138,
+              "ms": 150,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "9d1cc0651ac0"
             },
             "context": {
-              "ms": 135,
+              "ms": 186,
               "ok": true,
               "problem": null,
               "kind": null,
               "dataHash": "2d6c5a296898"
             },
             "trace-callers": {
-              "ms": 136,
+              "ms": 149,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -3458,16 +3460,16 @@
           }
         },
         "persistent": {
-          "initMs": 7,
-          "peakRssBytes": 1141260288,
-          "maxSampledRssBytes": 572588032,
+          "initMs": 9,
+          "peakRssBytes": 1329414144,
+          "maxSampledRssBytes": 752664576,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 511,
-              "p90Ms": 525,
-              "minMs": 510,
-              "maxMs": 525,
+              "medianMs": 464,
+              "p90Ms": 488,
+              "minMs": 452,
+              "maxMs": 488,
               "textBytes": 7597,
               "structuredBytes": 5434,
               "kind": "repo",
@@ -3478,10 +3480,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 161,
-              "p90Ms": 166,
-              "minMs": 158,
-              "maxMs": 166,
+              "medianMs": 136,
+              "p90Ms": 138,
+              "minMs": 131,
+              "maxMs": 138,
               "textBytes": 3674,
               "structuredBytes": 5917,
               "kind": "file",
@@ -3492,10 +3494,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 136,
-              "p90Ms": 509,
-              "minMs": 135,
-              "maxMs": 509,
+              "medianMs": 152,
+              "p90Ms": 601,
+              "minMs": 144,
+              "maxMs": 601,
               "textBytes": 1796,
               "structuredBytes": 3050,
               "kind": "symbol",
@@ -3506,10 +3508,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 138,
-              "p90Ms": 139,
-              "minMs": 134,
-              "maxMs": 139,
+              "medianMs": 146,
+              "p90Ms": 148,
+              "minMs": 142,
+              "maxMs": 148,
               "textBytes": 1796,
               "structuredBytes": 3021,
               "kind": "symbol",
@@ -3520,10 +3522,10 @@
             },
             "context": {
               "n": 5,
-              "medianMs": 134,
-              "p90Ms": 138,
-              "minMs": 130,
-              "maxMs": 138,
+              "medianMs": 147,
+              "p90Ms": 152,
+              "minMs": 141,
+              "maxMs": 152,
               "textBytes": 1754,
               "structuredBytes": 2952,
               "kind": null,
@@ -3534,10 +3536,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 136,
-              "p90Ms": 137,
-              "minMs": 128,
-              "maxMs": 137,
+              "medianMs": 147,
+              "p90Ms": 150,
+              "minMs": 141,
+              "maxMs": 150,
               "textBytes": 893,
               "structuredBytes": 1861,
               "kind": null,
@@ -3550,19 +3552,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 8072,
+            "ms": 446,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 9629,
+            "ms": 7833,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 775,
+            "ms": 810,
             "ok": true,
             "problem": null,
             "kind": "repo"
@@ -3611,68 +3613,68 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 368,
+            "medianMs": 780,
             "msRuns": [
-              375,
-              353,
-              368
+              780,
+              384,
+              831
             ],
-            "maxPeakRssBytes": 62210048,
+            "maxPeakRssBytes": 69468160,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 46,
+            "medianMs": 50,
             "msRuns": [
-              47,
-              45,
-              46
+              70,
+              50,
+              49
             ],
-            "maxPeakRssBytes": 14581760,
+            "maxPeakRssBytes": 16482304,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 22,
-          "firstCallMs": 521,
+          "initMs": 15,
+          "firstCallMs": 461,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 67387392
+          "peakRssBytes": 75972608
         },
         "warm": {
-          "initMs": 7,
-          "peakRssBytes": 24297472,
+          "initMs": 10,
+          "peakRssBytes": 28098560,
           "calls": {
             "explore-repo": {
-              "ms": 97,
+              "ms": 93,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "e0ffbd52a7dd"
             },
             "explore-file": {
-              "ms": 54,
+              "ms": 129,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "24dbe7a2badc"
             },
             "explore-symbol": {
-              "ms": 96,
+              "ms": 311,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "e8975ce878ce"
             },
             "explore-search": {
-              "ms": 165,
+              "ms": 99,
               "ok": true,
               "problem": null,
               "kind": "search",
               "dataHash": "16d8df856762"
             },
             "context": {
-              "ms": 66,
+              "ms": 42,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -3689,15 +3691,15 @@
         },
         "persistent": {
           "initMs": 7,
-          "peakRssBytes": 35553280,
-          "maxSampledRssBytes": 25952256,
+          "peakRssBytes": 41467904,
+          "maxSampledRssBytes": 30523392,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 94,
-              "p90Ms": 99,
-              "minMs": 91,
-              "maxMs": 99,
+              "medianMs": 89,
+              "p90Ms": 338,
+              "minMs": 74,
+              "maxMs": 338,
               "textBytes": 7295,
               "structuredBytes": 6776,
               "kind": "repo",
@@ -3708,10 +3710,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 52,
-              "p90Ms": 56,
-              "minMs": 52,
-              "maxMs": 56,
+              "medianMs": 37,
+              "p90Ms": 46,
+              "minMs": 31,
+              "maxMs": 46,
               "textBytes": 2288,
               "structuredBytes": 3467,
               "kind": "file",
@@ -3722,10 +3724,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 41,
-              "p90Ms": 74,
-              "minMs": 38,
-              "maxMs": 74,
+              "medianMs": 52,
+              "p90Ms": 79,
+              "minMs": 50,
+              "maxMs": 79,
               "textBytes": 1825,
               "structuredBytes": 2691,
               "kind": "symbol",
@@ -3736,10 +3738,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 95,
-              "p90Ms": 100,
-              "minMs": 91,
-              "maxMs": 100,
+              "medianMs": 97,
+              "p90Ms": 536,
+              "minMs": 86,
+              "maxMs": 536,
               "textBytes": 6728,
               "structuredBytes": 6501,
               "kind": "search",
@@ -3750,10 +3752,10 @@
             },
             "context": {
               "n": 5,
-              "medianMs": 40,
-              "p90Ms": 48,
-              "minMs": 38,
-              "maxMs": 48,
+              "medianMs": 50,
+              "p90Ms": 193,
+              "minMs": 49,
+              "maxMs": 193,
               "textBytes": 1783,
               "structuredBytes": 2603,
               "kind": null,
@@ -3764,10 +3766,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 41,
-              "p90Ms": 57,
-              "minMs": 38,
-              "maxMs": 57,
+              "medianMs": 53,
+              "p90Ms": 181,
+              "minMs": 40,
+              "maxMs": 181,
               "textBytes": 1270,
               "structuredBytes": 3114,
               "kind": null,
@@ -3780,19 +3782,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 132,
+            "ms": 93,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 124,
+            "ms": 117,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 142,
+            "ms": 144,
             "ok": true,
             "problem": null,
             "kind": "repo"
@@ -3841,75 +3843,75 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 176,
+            "medianMs": 233,
             "msRuns": [
-              178,
-              173,
-              176
+              233,
+              249,
+              204
             ],
-            "maxPeakRssBytes": 32571392,
+            "maxPeakRssBytes": 33603584,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 31,
+            "medianMs": 40,
             "msRuns": [
-              30,
-              31,
-              31
+              66,
+              39,
+              40
             ],
-            "maxPeakRssBytes": 11829248,
+            "maxPeakRssBytes": 12894208,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 8,
-          "firstCallMs": 220,
+          "initMs": 11,
+          "firstCallMs": 246,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 35274752
+          "peakRssBytes": 36323328
         },
         "warm": {
-          "initMs": 7,
-          "peakRssBytes": 21839872,
+          "initMs": 9,
+          "peakRssBytes": 22642688,
           "calls": {
             "explore-repo": {
-              "ms": 82,
+              "ms": 72,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "6e180f45b1a4"
             },
             "explore-file": {
-              "ms": 46,
+              "ms": 32,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "958ad4778013"
             },
             "explore-symbol": {
-              "ms": 68,
+              "ms": 80,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "00063319d4e3"
             },
             "explore-search": {
-              "ms": 72,
+              "ms": 61,
               "ok": true,
               "problem": null,
               "kind": "search",
               "dataHash": "3fb8fed1d331"
             },
             "context": {
-              "ms": 35,
+              "ms": 42,
               "ok": true,
               "problem": null,
               "kind": null,
               "dataHash": "096509a0c001"
             },
             "trace-callers": {
-              "ms": 33,
+              "ms": 40,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -3918,16 +3920,16 @@
           }
         },
         "persistent": {
-          "initMs": 7,
-          "peakRssBytes": 37322752,
-          "maxSampledRssBytes": 22380544,
+          "initMs": 11,
+          "peakRssBytes": 38731776,
+          "maxSampledRssBytes": 22872064,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 84,
-              "p90Ms": 107,
-              "minMs": 74,
-              "maxMs": 107,
+              "medianMs": 70,
+              "p90Ms": 78,
+              "minMs": 56,
+              "maxMs": 78,
               "textBytes": 6851,
               "structuredBytes": 6250,
               "kind": "repo",
@@ -3938,10 +3940,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 51,
-              "p90Ms": 56,
-              "minMs": 44,
-              "maxMs": 56,
+              "medianMs": 31,
+              "p90Ms": 48,
+              "minMs": 24,
+              "maxMs": 48,
               "textBytes": 3910,
               "structuredBytes": 5933,
               "kind": "file",
@@ -3952,10 +3954,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 34,
-              "p90Ms": 76,
-              "minMs": 33,
-              "maxMs": 76,
+              "medianMs": 41,
+              "p90Ms": 77,
+              "minMs": 32,
+              "maxMs": 77,
               "textBytes": 3110,
               "structuredBytes": 5058,
               "kind": "symbol",
@@ -3966,10 +3968,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 75,
-              "p90Ms": 78,
-              "minMs": 71,
-              "maxMs": 78,
+              "medianMs": 62,
+              "p90Ms": 64,
+              "minMs": 49,
+              "maxMs": 64,
               "textBytes": 4542,
               "structuredBytes": 7031,
               "kind": "search",
@@ -3980,10 +3982,10 @@
             },
             "context": {
               "n": 5,
-              "medianMs": 34,
-              "p90Ms": 46,
-              "minMs": 32,
-              "maxMs": 46,
+              "medianMs": 41,
+              "p90Ms": 43,
+              "minMs": 35,
+              "maxMs": 43,
               "textBytes": 3068,
               "structuredBytes": 4963,
               "kind": null,
@@ -3994,10 +3996,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 35,
-              "p90Ms": 42,
-              "minMs": 31,
-              "maxMs": 42,
+              "medianMs": 43,
+              "p90Ms": 44,
+              "minMs": 32,
+              "maxMs": 44,
               "textBytes": 796,
               "structuredBytes": 1633,
               "kind": null,
@@ -4010,19 +4012,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 167,
+            "ms": 161,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 181,
+            "ms": 171,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 221,
+            "ms": 196,
             "ok": true,
             "problem": null,
             "kind": "repo"
@@ -4071,75 +4073,75 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 173,
+            "medianMs": 181,
             "msRuns": [
-              183,
-              173,
-              163
+              181,
+              185,
+              178
             ],
-            "maxPeakRssBytes": 31375360,
+            "maxPeakRssBytes": 33554432,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 43,
+            "medianMs": 49,
             "msRuns": [
-              43,
-              43,
-              42
+              49,
+              47,
+              49
             ],
-            "maxPeakRssBytes": 13467648,
+            "maxPeakRssBytes": 15073280,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 9,
-          "firstCallMs": 219,
+          "initMs": 8,
+          "firstCallMs": 203,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 33751040
+          "peakRssBytes": 35618816
         },
         "warm": {
           "initMs": 7,
-          "peakRssBytes": 20561920,
+          "peakRssBytes": 21938176,
           "calls": {
             "explore-repo": {
-              "ms": 90,
+              "ms": 71,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "3733daf0c96e"
             },
             "explore-file": {
-              "ms": 51,
+              "ms": 30,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "8de19db5a597"
             },
             "explore-symbol": {
-              "ms": 72,
+              "ms": 98,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "b75e1f36cbce"
             },
             "explore-search": {
-              "ms": 41,
+              "ms": 45,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "8022ccd2df4c"
             },
             "context": {
-              "ms": 46,
+              "ms": 49,
               "ok": true,
               "problem": null,
               "kind": null,
               "dataHash": "7223c4d79fe4"
             },
             "trace-callers": {
-              "ms": 46,
+              "ms": 49,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -4148,16 +4150,16 @@
           }
         },
         "persistent": {
-          "initMs": 7,
-          "peakRssBytes": 26804224,
-          "maxSampledRssBytes": 20824064,
+          "initMs": 9,
+          "peakRssBytes": 32391168,
+          "maxSampledRssBytes": 22609920,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 103,
-              "p90Ms": 110,
-              "minMs": 85,
-              "maxMs": 110,
+              "medianMs": 85,
+              "p90Ms": 87,
+              "minMs": 83,
+              "maxMs": 87,
               "textBytes": 7423,
               "structuredBytes": 7172,
               "kind": "repo",
@@ -4168,10 +4170,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 55,
-              "p90Ms": 62,
-              "minMs": 49,
-              "maxMs": 62,
+              "medianMs": 35,
+              "p90Ms": 37,
+              "minMs": 35,
+              "maxMs": 37,
               "textBytes": 1772,
               "structuredBytes": 2427,
               "kind": "file",
@@ -4182,10 +4184,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 48,
-              "p90Ms": 78,
-              "minMs": 43,
-              "maxMs": 78,
+              "medianMs": 50,
+              "p90Ms": 94,
+              "minMs": 48,
+              "maxMs": 94,
               "textBytes": 2652,
               "structuredBytes": 6259,
               "kind": "symbol",
@@ -4196,10 +4198,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 46,
-              "p90Ms": 60,
-              "minMs": 42,
-              "maxMs": 60,
+              "medianMs": 50,
+              "p90Ms": 53,
+              "minMs": 49,
+              "maxMs": 53,
               "textBytes": 2652,
               "structuredBytes": 6156,
               "kind": "symbol",
@@ -4210,10 +4212,10 @@
             },
             "context": {
               "n": 5,
-              "medianMs": 47,
-              "p90Ms": 54,
-              "minMs": 44,
-              "maxMs": 54,
+              "medianMs": 48,
+              "p90Ms": 52,
+              "minMs": 48,
+              "maxMs": 52,
               "textBytes": 2619,
               "structuredBytes": 6091,
               "kind": null,
@@ -4224,10 +4226,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 45,
-              "p90Ms": 51,
-              "minMs": 39,
-              "maxMs": 51,
+              "medianMs": 49,
+              "p90Ms": 54,
+              "minMs": 48,
+              "maxMs": 54,
               "textBytes": 2203,
               "structuredBytes": 5186,
               "kind": null,
@@ -4240,19 +4242,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 175,
+            "ms": 224,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 168,
+            "ms": 408,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 223,
+            "ms": 204,
             "ok": true,
             "problem": null,
             "kind": "repo"
@@ -4301,75 +4303,75 @@
         "index": {
           "cold": {
             "n": 3,
-            "medianMs": 8422,
+            "medianMs": 6359,
             "msRuns": [
-              7695,
-              8422,
-              18615
+              6867,
+              6338,
+              6359
             ],
-            "maxPeakRssBytes": 507740160,
+            "maxPeakRssBytes": 616005632,
             "ok": true
           },
           "warm": {
             "n": 3,
-            "medianMs": 715,
+            "medianMs": 270,
             "msRuns": [
-              715,
-              2561,
-              694
+              295,
+              265,
+              270
             ],
-            "maxPeakRssBytes": 207732736,
+            "maxPeakRssBytes": 204242944,
             "ok": true
           }
         },
         "cold": {
-          "initMs": 22,
-          "firstCallMs": 10833,
+          "initMs": 19,
+          "firstCallMs": 8803,
           "ok": true,
           "problem": null,
-          "peakRssBytes": 557039616
+          "peakRssBytes": 712540160
         },
         "warm": {
-          "initMs": 14,
-          "peakRssBytes": 304021504,
+          "initMs": 8,
+          "peakRssBytes": 350994432,
           "calls": {
             "explore-repo": {
-              "ms": 1130,
+              "ms": 404,
               "ok": true,
               "problem": null,
               "kind": "repo",
               "dataHash": "f39aff7f3db7"
             },
             "explore-file": {
-              "ms": 719,
+              "ms": 244,
               "ok": true,
               "problem": null,
               "kind": "file",
               "dataHash": "e3277e96477e"
             },
             "explore-symbol": {
-              "ms": 731,
+              "ms": 289,
               "ok": true,
               "problem": null,
               "kind": "symbol",
               "dataHash": "4295d24f936b"
             },
             "explore-search": {
-              "ms": 918,
+              "ms": 614,
               "ok": true,
               "problem": null,
               "kind": "search",
               "dataHash": "6a9a23f951eb"
             },
             "context": {
-              "ms": 662,
+              "ms": 249,
               "ok": true,
               "problem": null,
               "kind": null,
               "dataHash": "287ffff0be1a"
             },
             "trace-callers": {
-              "ms": 676,
+              "ms": 242,
               "ok": true,
               "problem": null,
               "kind": null,
@@ -4378,16 +4380,16 @@
           }
         },
         "persistent": {
-          "initMs": 8,
-          "peakRssBytes": 857866240,
-          "maxSampledRssBytes": 672645120,
+          "initMs": 7,
+          "peakRssBytes": 1110212608,
+          "maxSampledRssBytes": 745308160,
           "questions": {
             "explore-repo": {
               "n": 5,
-              "medianMs": 837,
-              "p90Ms": 920,
-              "minMs": 828,
-              "maxMs": 920,
+              "medianMs": 389,
+              "p90Ms": 576,
+              "minMs": 383,
+              "maxMs": 576,
               "textBytes": 6204,
               "structuredBytes": 8059,
               "kind": "repo",
@@ -4398,10 +4400,10 @@
             },
             "explore-file": {
               "n": 5,
-              "medianMs": 689,
-              "p90Ms": 934,
-              "minMs": 671,
-              "maxMs": 934,
+              "medianMs": 229,
+              "p90Ms": 246,
+              "minMs": 228,
+              "maxMs": 246,
               "textBytes": 2761,
               "structuredBytes": 3748,
               "kind": "file",
@@ -4412,10 +4414,10 @@
             },
             "explore-symbol": {
               "n": 5,
-              "medianMs": 664,
-              "p90Ms": 695,
-              "minMs": 639,
-              "maxMs": 695,
+              "medianMs": 245,
+              "p90Ms": 293,
+              "minMs": 239,
+              "maxMs": 293,
               "textBytes": 7788,
               "structuredBytes": 6402,
               "kind": "symbol",
@@ -4426,10 +4428,10 @@
             },
             "explore-search": {
               "n": 5,
-              "medianMs": 865,
-              "p90Ms": 914,
-              "minMs": 836,
-              "maxMs": 914,
+              "medianMs": 396,
+              "p90Ms": 424,
+              "minMs": 393,
+              "maxMs": 424,
               "textBytes": 7844,
               "structuredBytes": 7899,
               "kind": "search",
@@ -4440,10 +4442,10 @@
             },
             "context": {
               "n": 5,
-              "medianMs": 680,
-              "p90Ms": 692,
-              "minMs": 646,
-              "maxMs": 692,
+              "medianMs": 242,
+              "p90Ms": 442,
+              "minMs": 241,
+              "maxMs": 442,
               "textBytes": 7746,
               "structuredBytes": 6253,
               "kind": null,
@@ -4454,10 +4456,10 @@
             },
             "trace-callers": {
               "n": 5,
-              "medianMs": 663,
-              "p90Ms": 694,
-              "minMs": 632,
-              "maxMs": 694,
+              "medianMs": 242,
+              "p90Ms": 244,
+              "minMs": 238,
+              "maxMs": 244,
               "textBytes": 837,
               "structuredBytes": 1169,
               "kind": null,
@@ -4470,19 +4472,19 @@
         },
         "incremental": {
           "edit": {
-            "ms": 7473,
+            "ms": 6659,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "rename": {
-            "ms": 7590,
+            "ms": 6617,
             "ok": true,
             "problem": null,
             "kind": "file"
           },
           "delete": {
-            "ms": 7749,
+            "ms": 7076,
             "ok": true,
             "problem": null,
             "kind": "repo"
