@@ -5,9 +5,9 @@ use std::path::Path;
 use super::change::{ChangeContext, analyze_change, diff_findings};
 use super::drift::architecture_drift;
 use crate::blast::git::{Revision, rev_parse};
-use crate::js::Value;
-use crate::model::{FindingFact, Location};
 use crate::tmpdir::TmpDir;
+use skim_core::js::Value;
+use skim_core::model::{FindingFact, Location};
 
 fn finding(id: &str, line: i64, message: &str) -> FindingFact {
     FindingFact {

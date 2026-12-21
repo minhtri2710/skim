@@ -3,12 +3,13 @@
 
 use super::context::{NavContext, symbol_evidence};
 use super::doc::{is_keyed, is_markdown, key_outline, markdown_headings};
-use super::files::{numbered, read_text, split_lines, workspace_files};
+use super::files::workspace_files;
+use crate::cite::{Text, citation};
 use crate::error::{Result, target};
-use crate::js::Value;
-use crate::model::{EffectFact, SymbolFact};
-use crate::output::packet::{NextStep, Packet, Section, obj};
 use crate::slice::target::{display_target, normalize_file};
+use skim_core::js::Value;
+use skim_core::model::{EffectFact, SymbolFact};
+use skim_core::output::packet::{Citation, NextStep, Packet, Section, obj};
 
 /// Lines of a file without structure shown by outline.
 const RAW_OUTLINE_LINES: usize = 40;
@@ -31,14 +32,15 @@ fn strs(v: &[String]) -> Value {
     Value::Array(v.iter().cloned().map(Value::String).collect())
 }
 
-/// Text of a workspace file for read commands; a target error for files outside the workspace, binary or too large.
-pub fn workspace_text(ctx: &NavContext, file: &str) -> Result<String> {
+/// Verified text of a workspace file for read commands; a target error for files outside the workspace, binary or too
+/// large.
+pub fn workspace_text(ctx: &NavContext, file: &str) -> Result<std::rc::Rc<Text>> {
     if !workspace_files(ctx.workspace)?.iter().any(|f| f == file) {
         return target(format!(
             "\"{file}\" is not a file of the workspace (missing, ignored by git, or excluded in .skim-rules.yaml)"
         ));
     }
-    match read_text(ctx.workspace, file) {
+    match ctx.sources.text(file)? {
         Some(t) => Ok(t),
         None => target(format!("\"{file}\" is binary or larger than 1 MB")),
     }
@@ -150,14 +152,17 @@ fn code_outline(ctx: &NavContext, file: &str, all: &[SymbolFact]) -> Result<Pack
     ]);
     Ok(Packet {
         title: format!("outline of {file}"),
-        sections: vec![Section::new(
-            format!("Symbols ({})", symbols.len()),
-            if lines.is_empty() {
-                vec!["no symbols besides top-level statements".into()]
-            } else {
-                lines
-            },
-        )],
+        sections: vec![
+            Section::new(
+                format!("Symbols ({})", symbols.len()),
+                if lines.is_empty() {
+                    vec!["no symbols besides top-level statements".into()]
+                } else {
+                    lines
+                },
+            )
+            .items(&["symbols"], 0, 0..symbols.len()),
+        ],
         evidence: vec![symbol_evidence(file)],
         caveats: vec![],
         next: vec![match first_fn {
@@ -174,9 +179,10 @@ pub fn outline(ctx: &NavContext, file_text: &str) -> Result<Packet> {
     if !symbols.is_empty() {
         return code_outline(ctx, &file, &symbols);
     }
-    let lines = split_lines(&workspace_text(ctx, &file)?);
+    let text = workspace_text(ctx, &file)?;
+    let lines = text.content_lines();
     if is_markdown(&file) {
-        let headings = markdown_headings(&lines);
+        let headings = markdown_headings(lines);
         let rows: Vec<(String, usize, String, String)> = headings
             .iter()
             .map(|h| {
@@ -203,10 +209,13 @@ pub fn outline(ctx: &NavContext, file_text: &str) -> Result<Packet> {
         };
         return Ok(Packet {
             title: format!("outline of {file}"),
-            sections: vec![Section::new(
-                format!("Headings ({})", rows.len()),
-                section_lines,
-            )],
+            sections: vec![
+                Section::new(format!("Headings ({})", rows.len()), section_lines).items(
+                    &["headings"],
+                    0,
+                    0..rows.len(),
+                ),
+            ],
             evidence: vec![],
             caveats: vec![],
             next: vec![NextStep::new(
@@ -264,10 +273,13 @@ pub fn outline(ctx: &NavContext, file_text: &str) -> Result<Packet> {
         };
         return Ok(Packet {
             title: format!("outline of {file}"),
-            sections: vec![Section::new(
-                format!("Keys ({})", entries.len()),
-                section_lines,
-            )],
+            sections: vec![
+                Section::new(format!("Keys ({})", entries.len()), section_lines).items(
+                    &["keys"],
+                    0,
+                    0..entries.len(),
+                ),
+            ],
             evidence: vec![],
             caveats: vec![],
             next: vec![NextStep::new(
@@ -303,9 +315,10 @@ pub fn outline(ctx: &NavContext, file_text: &str) -> Result<Packet> {
     let shown = lines.len().min(RAW_OUTLINE_LINES);
     Ok(Packet {
         title: format!("outline of {file}"),
-        sections: vec![Section::new(
+        sections: vec![Section::cited(
             format!("First {shown} of {} lines", lines.len()),
-            numbered(&lines, 1, shown),
+            citation(&file, &text, 1, shown),
+            Citation::aligned,
         )],
         evidence: vec![],
         caveats: vec![if is_keyed(&file) {

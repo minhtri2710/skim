@@ -56,7 +56,7 @@ fn initialize_reports_the_server_and_tools_list_has_exactly_the_ten_tools() {
     );
     assert_eq!(
         by("skim_check")["annotations"],
-        json!({"readOnlyHint": true, "openWorldHint": true})
+        json!({"readOnlyHint": false, "openWorldHint": false})
     );
     assert_eq!(
         by("skim_explore")["annotations"],
@@ -141,8 +141,13 @@ fn failures_are_told_apart_validation_target_missing_argument_and_unknown_tool()
     let cases = [
         (
             "skim_context",
-            json!({"target": "a"}),
-            "MCP error -32602: Input validation error: Invalid arguments for tool skim_context: Too small: expected string to have >=3 characters at target",
+            json!({"target": ""}),
+            "MCP error -32602: Input validation error: Invalid arguments for tool skim_context: Too small: expected string to have >=1 characters at target",
+        ),
+        (
+            "skim_context",
+            json!({"target": "zzqq"}),
+            "error: invalid target \"zzqq\": expected <relpath>:<qualifiedName>, <relpath>:<line> or <relpath>:<start>-<end>",
         ),
         (
             "skim_context",
@@ -297,13 +302,375 @@ fn reuse_replaces_a_section_sent_unchanged_and_off_by_default_every_answer_stand
             && reused.contains("reuse: "),
         "{reused}"
     );
-    // an edit changes the index generation, so everything is sent in full again
+    // an unrelated edit changes the index generation: the same request is a delta in which nothing it cited changed
     std::fs::write(fx.root.join("src/touch.ts"), "export const t = 1;\n").unwrap();
-    let after = Mcp::text(&mcp.call(
+    let after = mcp.call(
         "skim_context",
         json!({"target": "src/db.ts:saveOrder", "reuse": true}),
+    );
+    let delta = &after["result"]["structuredContent"]["data"]["delta"];
+    assert_eq!(delta["invalidated"], json!([]), "{delta}");
+    assert_eq!(delta["changed"], json!([]), "{delta}");
+    assert!(Mcp::text(&after).contains("unchanged since"));
+    // another target was never sent whole in this session: it stands alone
+    let other = Mcp::text(&mcp.call(
+        "skim_context",
+        json!({"target": "src/db.ts:findOrder", "reuse": true}),
     ));
-    assert!(!after.contains("unchanged since"), "{after}");
+    assert!(
+        !other.contains("unchanged since") && !other.contains("Delta since"),
+        "{other}"
+    );
+    mcp.finish();
+}
+
+/// A payment module with a guarded charge, a fee and a log it calls, and two callers in their own files.
+fn delta_project(label: &str) -> TmpDir {
+    let root = TmpDir::canonical(label);
+    let w = |p: &str, t: &str| support::write_file(&root, p, t);
+    w("package.json", "{}\n");
+    w(
+        "src/pay.ts",
+        "import { fee } from \"./fee\";\nimport { log } from \"./log\";\nexport function charge(amount: number): number {\n  if (amount <= 0) {\n    throw new Error(\"bad amount\");\n  }\n  log(amount);\n  return amount + fee(amount);\n}\n",
+    );
+    w(
+        "src/fee.ts",
+        "export function fee(a: number): number {\n  return a / 10;\n}\n",
+    );
+    w(
+        "src/log.ts",
+        "export function log(x: number): void {\n  console.log(x);\n}\n",
+    );
+    w(
+        "src/api.ts",
+        "import { charge } from \"./pay\";\nexport function checkout(): number {\n  return charge(5);\n}\n",
+    );
+    w(
+        "src/batch.ts",
+        "import { charge } from \"./pay\";\nexport function nightly(): number {\n  return charge(1);\n}\n",
+    );
+    root
+}
+
+/// Every citation of an answer (structured) and every numbered line of its text hold the file's lines now.
+fn assert_current(root: &std::path::Path, answer: &serde_json::Value) {
+    let lines_of = |f: &str| -> Vec<String> {
+        std::fs::read_to_string(root.join(f))
+            .unwrap_or_default()
+            .split('\n')
+            .map(String::from)
+            .collect()
+    };
+    let structured = &answer["result"]["structuredContent"];
+    for c in structured["citations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let file = lines_of(c["file"].as_str().unwrap());
+        let start = c["start"].as_u64().unwrap() as usize;
+        for (i, l) in c["lines"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                file.get(start + i - 1).map(String::as_str),
+                l.as_str(),
+                "stale citation {c}"
+            );
+        }
+    }
+    let text = Mcp::text(answer);
+    let mut file: Option<String> = None;
+    for l in text.lines() {
+        if let Some(h) = l.strip_prefix("## Source ") {
+            file = h.split(':').next().map(String::from);
+        } else if l.starts_with("## ") {
+            file = None;
+        } else if let (Some(f), Some((n, rest))) = (&file, l.trim_start().split_once("| "))
+            && let Ok(n) = n.parse::<usize>()
+        {
+            assert_eq!(
+                lines_of(f).get(n - 1).map(String::as_str),
+                Some(rest),
+                "stale line {n} of {f}"
+            );
+        }
+    }
+}
+
+fn delta_of(answer: &serde_json::Value) -> serde_json::Value {
+    answer["result"]["structuredContent"]["data"]["delta"].clone()
+}
+
+fn titles(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn after_an_edit_a_reuse_is_a_delta_from_the_whole_answer_the_client_holds() {
+    let root = delta_project("mcp-delta-edit");
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let ask = json!({"target": "src/pay.ts:charge", "reuse": true});
+    let first = mcp.call("skim_context", ask.clone());
+    assert!(delta_of(&first).is_null(), "no baseline yet: a full answer");
+    assert!(!Mcp::text(&first).contains("Delta since"));
+    // same generation: a reference, no delta
+    let same = mcp.call("skim_context", ask.clone());
+    assert!(delta_of(&same).is_null());
+    assert!(Mcp::text(&same).contains("unchanged since \"context of src/pay.ts:charge\""));
+    // the body changes: same lines, one call more
+    support::write_file(
+        &root,
+        "src/pay.ts",
+        "import { fee } from \"./fee\";\nimport { log } from \"./log\";\nexport function charge(amount: number): number {\n  if (amount <= 0) {\n    throw new Error(\"bad amount\");\n  }\n  log(amount + 1);\n  return amount + fee(amount) + fee(1);\n}\n",
+    );
+    let after = mcp.call("skim_context", ask.clone());
+    let text = Mcp::text(&after);
+    let d = delta_of(&after);
+    assert!(text.contains("## Delta since generation "), "{text}");
+    assert!(d["current"].as_f64() > d["base"].as_f64(), "{d}");
+    assert_eq!(d["answer"], "context of src/pay.ts:charge");
+    let changed = titles(&d["changed"]);
+    assert!(
+        changed.iter().any(|t| t.starts_with("Source src/pay.ts")),
+        "{d}"
+    );
+    assert!(
+        titles(&d["unchanged"])
+            .iter()
+            .any(|t| t.starts_with("Callers")),
+        "{d}"
+    );
+    assert_eq!(
+        d["invalidated"],
+        json!([{"file": "src/pay.ts", "now": "changed"}])
+    );
+    assert!(
+        text.contains("invalidated: src/pay.ts changed since generation"),
+        "{text}"
+    );
+    // the changed source is sent in full from the new text, the callers only referenced
+    assert!(
+        text.contains("8|   return amount + fee(amount) + fee(1);"),
+        "{text}"
+    );
+    assert!(!text.contains("log(amount);"), "{text}");
+    assert_current(&root, &after);
+    // the delta became the new baseline: unchanged now, so a plain reference again
+    let again = mcp.call("skim_context", ask.clone());
+    assert!(delta_of(&again).is_null());
+    assert!(Mcp::text(&again).contains("unchanged since"));
+    // without reuse, every answer stands alone
+    let plain = mcp.call("skim_context", json!({"target": "src/pay.ts:charge"}));
+    assert!(delta_of(&plain).is_null() && !Mcp::text(&plain).contains("unchanged since"));
+    mcp.finish();
+}
+
+#[test]
+fn a_deleted_caller_is_removed_and_a_renamed_target_invalidates_the_earlier_answer() {
+    let root = delta_project("mcp-delta-rename");
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let ask = json!({"target": "src/pay.ts:charge", "reuse": true});
+    mcp.call("skim_context", ask.clone());
+    std::fs::remove_file(root.join("src/batch.ts")).unwrap();
+    let after = mcp.call("skim_context", ask.clone());
+    let d = delta_of(&after);
+    let text = Mcp::text(&after);
+    assert!(
+        titles(&d["changed"])
+            .iter()
+            .any(|t| t.starts_with("Callers (1)")),
+        "{d}"
+    );
+    assert!(
+        titles(&d["unchanged"])
+            .iter()
+            .any(|t| t.starts_with("Source src/pay.ts")),
+        "{d}"
+    );
+    assert_eq!(d["invalidated"], json!([]), "src/pay.ts did not change");
+    assert!(!text.contains("nightly"), "{text}");
+    assert_current(&root, &after);
+    // the target's file is renamed: the request fails, and the answer the client held is invalidated
+    std::fs::rename(root.join("src/pay.ts"), root.join("src/payment.ts")).unwrap();
+    let api = std::fs::read_to_string(root.join("src/api.ts"))
+        .unwrap()
+        .replace("./pay\"", "./payment\"");
+    support::write_file(&root, "src/api.ts", &api);
+    let gone = mcp.call("skim_context", ask.clone());
+    assert!(Mcp::is_error(&gone), "{gone}");
+    assert!(
+        Mcp::text(&gone)
+            .contains("invalidated: the earlier answer \"context of src/pay.ts:charge\""),
+        "{gone}"
+    );
+    // the new name has no baseline: a full answer, all from the current text
+    let renamed = mcp.call(
+        "skim_context",
+        json!({"target": "src/payment.ts:charge", "reuse": true}),
+    );
+    assert!(delta_of(&renamed).is_null());
+    assert!(!Mcp::text(&renamed).contains("unchanged since"));
+    assert_current(&root, &renamed);
+    // the file comes back: the old request has no baseline any more, so it is answered whole
+    std::fs::rename(root.join("src/payment.ts"), root.join("src/pay.ts")).unwrap();
+    let back = mcp.call("skim_context", ask);
+    assert!(delta_of(&back).is_null() && !Mcp::text(&back).contains("unchanged since"));
+    mcp.finish();
+}
+
+#[test]
+fn an_edit_to_a_cited_file_of_explore_is_a_delta_and_a_budgeted_or_unknown_answer_is_no_baseline() {
+    let root = delta_project("mcp-delta-explore");
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    // a compacted answer is no baseline: after an edit the reuse is answered whole
+    let cut = mcp.call(
+        "skim_context",
+        json!({"target": "src/pay.ts:charge", "budget": 120}),
+    );
+    assert!(
+        Mcp::text(&cut).contains("omitted") || Mcp::text(&cut).contains("insufficient"),
+        "{}",
+        Mcp::text(&cut)
+    );
+    let explore = json!({"query": "src/fee.ts:fee", "reuse": true});
+    mcp.call("skim_explore", explore.clone());
+    support::write_file(
+        &root,
+        "src/fee.ts",
+        "export function fee(a: number): number {\n  return a / 20;\n}\n",
+    );
+    let whole = mcp.call(
+        "skim_context",
+        json!({"target": "src/pay.ts:charge", "reuse": true}),
+    );
+    assert!(
+        delta_of(&whole).is_null(),
+        "a compacted answer is no baseline"
+    );
+    assert!(
+        !Mcp::text(&whole).contains("unchanged since"),
+        "{}",
+        Mcp::text(&whole)
+    );
+    let d = mcp.call("skim_explore", explore);
+    let delta = delta_of(&d);
+    assert_eq!(
+        delta["invalidated"],
+        json!([{"file": "src/fee.ts", "now": "changed"}]),
+        "{delta}"
+    );
+    assert!(
+        Mcp::text(&d).contains("2|   return a / 20;"),
+        "{}",
+        Mcp::text(&d)
+    );
+    assert_current(&root, &d);
+    // another server knows nothing the client was sent: a full answer
+    let mut other = Mcp::start(&root);
+    other.initialize();
+    let fresh = other.call(
+        "skim_explore",
+        json!({"query": "src/fee.ts:fee", "reuse": true}),
+    );
+    assert!(delta_of(&fresh).is_null() && !Mcp::text(&fresh).contains("unchanged since"));
+    other.finish();
+    mcp.finish();
+}
+
+#[test]
+fn a_symbol_moved_to_another_file_flags_the_old_file_gone_and_cites_only_the_new_one() {
+    let root = delta_project("mcp-delta-move");
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let ask = json!({"query": "fee", "reuse": true});
+    let first = mcp.call("skim_explore", ask.clone());
+    assert!(
+        Mcp::text(&first).contains("src/fee.ts"),
+        "{}",
+        Mcp::text(&first)
+    );
+    std::fs::remove_file(root.join("src/fee.ts")).unwrap();
+    support::write_file(
+        &root,
+        "src/rates.ts",
+        "export function fee(a: number): number {\n  return a / 10;\n}\n",
+    );
+    let pay = std::fs::read_to_string(root.join("src/pay.ts"))
+        .unwrap()
+        .replace("./fee\"", "./rates\"");
+    support::write_file(&root, "src/pay.ts", &pay);
+    let moved = mcp.call("skim_explore", ask);
+    let d = delta_of(&moved);
+    assert_eq!(
+        d["invalidated"],
+        json!([{"file": "src/fee.ts", "now": "gone"}]),
+        "{d}"
+    );
+    let text = Mcp::text(&moved);
+    assert!(
+        text.contains("invalidated: src/fee.ts is not in the index now"),
+        "{text}"
+    );
+    assert!(text.contains("src/rates.ts"), "{text}");
+    let structured = &moved["result"]["structuredContent"];
+    assert!(
+        structured["citations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["file"] == "src/rates.ts"),
+        "{structured}"
+    );
+    assert_current(&root, &moved);
+    mcp.finish();
+}
+
+#[test]
+fn a_session_keeps_sixteen_baselines_and_answers_a_forgotten_one_whole() {
+    let root = delta_project("mcp-delta-evict");
+    for i in 0..16 {
+        support::write_file(
+            &root,
+            &format!("src/n{i}.ts"),
+            &format!("export function n{i}(): number {{\n  return {i};\n}}\n"),
+        );
+    }
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let ask = json!({"target": "src/pay.ts:charge", "reuse": true});
+    mcp.call("skim_context", ask.clone());
+    for i in 0..16 {
+        mcp.call(
+            "skim_context",
+            json!({"target": format!("src/n{i}.ts:n{i}"), "reuse": true}),
+        );
+    }
+    support::write_file(
+        &root,
+        "src/n0.ts",
+        "export function n0(): number {\n  return 100;\n}\n",
+    );
+    let kept = mcp.call(
+        "skim_context",
+        json!({"target": "src/n0.ts:n0", "reuse": true}),
+    );
+    assert_eq!(
+        delta_of(&kept)["invalidated"],
+        json!([{"file": "src/n0.ts", "now": "changed"}])
+    );
+    assert_current(&root, &kept);
+    let evicted = mcp.call("skim_context", ask);
+    assert!(
+        delta_of(&evicted).is_null(),
+        "the oldest baseline was forgotten"
+    );
+    assert!(!Mcp::text(&evicted).contains("unchanged since"));
     mcp.finish();
 }
 
@@ -348,22 +715,76 @@ fn the_server_exits_cleanly_when_the_client_disconnects_and_keeps_stdout_for_pro
     assert_eq!(mcp.finish(), 0);
 }
 
+fn stored_generation(root: &std::path::Path) -> u64 {
+    let db = rusqlite::Connection::open(root.join(".skim/skim.db")).unwrap();
+    db.query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .map_or(0, |g| g.parse().unwrap())
+}
+
+/// With a reconciling interval longer than the test, only the file system event can reindex an edit made between
+/// calls; reads stay correct beside a CLI process writing the same index, and a change no event reports (git's exclude
+/// file) is answered from the tree on disk though the watcher has not seen it.
 #[test]
-fn watch_mode_keeps_the_index_current_between_calls() {
+fn watch_mode_reindexes_on_events_and_reads_never_wait_for_it() {
     let fx = Fixture::new("app");
-    let mut mcp = Mcp::start_with(&fx.root, &["--watch", "--interval", "100"]);
+    fx.commit_all();
+    let mut mcp = Mcp::start_with(&fx.root, &["--watch", "--interval", "600000"]);
     mcp.initialize();
     mcp.call("skim_explore", json!({}));
+    let wait_generation = |above: u64| {
+        let started = std::time::Instant::now();
+        loop {
+            let g = stored_generation(&fx.root);
+            if g > above {
+                return g;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "the watcher did not reindex"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let before = stored_generation(&fx.root);
     std::fs::write(
         fx.root.join("src/watched.ts"),
         "export function watchedFn() {}\n",
     )
     .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let after = wait_generation(before);
     assert!(
         Mcp::text(&mcp.call("skim_discover", json!({"query": "watchedFn"})))
             .contains("src/watched.ts:watchedFn")
     );
+    // a CLI process edits and reads the same index while the server answers
+    let root = fx.root.clone();
+    let cli = std::thread::spawn(move || {
+        for i in 0..3 {
+            std::fs::write(
+                root.join(format!("src/cli{i}.ts")),
+                format!("export function cliFn{i}() {{}}\n"),
+            )
+            .unwrap();
+            let r = support::skim(&root, &["discover", &format!("cliFn{i}")]);
+            assert_eq!(r.code, 0, "{}", r.stderr);
+        }
+    });
+    for _ in 0..6 {
+        assert!(!Mcp::is_error(&mcp.call("skim_explore", json!({}))));
+    }
+    cli.join().unwrap();
+    for i in 0..3 {
+        assert!(
+            Mcp::text(&mcp.call("skim_discover", json!({"query": format!("cliFn{i}")})))
+                .contains(&format!("src/cli{i}.ts:cliFn{i}"))
+        );
+    }
+    wait_generation(after);
+    std::fs::write(fx.root.join(".git/info/exclude"), "src/watched.ts\n").unwrap();
+    let text = Mcp::text(&mcp.call("skim_discover", json!({"query": "watchedFn"})));
+    assert!(!text.contains("src/watched.ts:watchedFn"), "{text}");
     assert_eq!(mcp.finish(), 0);
 }
 
@@ -388,4 +809,131 @@ fn the_binary_needs_no_network_and_no_runtime_files_beside_it() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("# explore the repository"));
+}
+
+fn call_message(id: u64, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+}
+
+#[test]
+fn a_read_is_answered_while_a_check_waits_on_a_held_index_writer() {
+    let fx = Fixture::new("app");
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    mcp.call("skim_explore", json!({}));
+    // another connection holds the index's write lock: a check cannot store its findings until it lets go
+    let db = fx.root.join(".skim/skim.db");
+    let held = rusqlite::Connection::open(&db).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    mcp.send(&call_message(500, "skim_check", json!({})));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    mcp.send(&call_message(501, "skim_discover", json!({"query": "a"})));
+    let first = mcp.recv();
+    assert_eq!(
+        first["id"], 501,
+        "the read overtook the blocked check: {first}"
+    );
+    assert!(!Mcp::is_error(&first), "{first}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "the read waited {:?}",
+        start.elapsed()
+    );
+    held.execute_batch("ROLLBACK").unwrap();
+    let check = mcp.recv();
+    assert_eq!(check["id"], 500);
+    assert!(!Mcp::is_error(&check), "{check}");
+    assert_eq!(mcp.finish(), 0);
+}
+
+#[test]
+fn more_requests_than_a_lane_holds_are_all_answered_and_shutdown_stays_clean() {
+    let fx = Fixture::new("app");
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    // checks all go to the writer lane, which holds a few and makes the rest wait for a place
+    let n = 20;
+    for i in 0..n {
+        mcp.send(&call_message(600 + i, "skim_check", json!({})));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..n {
+        let a = mcp.recv();
+        assert!(!Mcp::is_error(&a), "{a}");
+        seen.insert(a["id"].as_u64().unwrap());
+    }
+    assert_eq!(seen.len(), n as usize);
+    // closing stdin with requests still in flight ends the server without a hang or a crash
+    for i in 0..n {
+        mcp.send(&call_message(700 + i, "skim_check", json!({})));
+    }
+    assert_eq!(mcp.finish(), 0);
+}
+
+#[test]
+fn a_reader_follows_the_index_across_edits_and_never_answers_from_an_older_generation() {
+    let fx = Fixture::new("app");
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    for round in 0..4 {
+        let name = format!("generationProbe{round}");
+        std::fs::write(
+            fx.root.join(format!("src/probe{round}.ts")),
+            format!("export function {name}() {{ return {round}; }}\n"),
+        )
+        .unwrap();
+        // the first read after the edit goes through the writer (the index is not current), the next ones from readers
+        for _ in 0..3 {
+            let text = Mcp::text(&mcp.call("skim_discover", json!({"query": name})));
+            assert!(
+                text.contains(&format!("src/probe{round}.ts:{name}")),
+                "{text}"
+            );
+        }
+        let slice = mcp.call(
+            "skim_slice",
+            json!({"target": format!("src/probe{round}.ts:{name}")}),
+        );
+        assert!(!Mcp::is_error(&slice), "{slice}");
+    }
+    assert_eq!(mcp.finish(), 0);
+}
+
+/// discover ranks symbols the same way through the CLI and the MCP server: one shared path.
+#[test]
+fn ranked_symbols_are_the_same_through_the_cli_and_the_server() {
+    let fx = Fixture::new("app");
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    for (query, first) in [
+        ("cents total", None),
+        ("saveOrder", Some("src/db.ts:saveOrder")),
+        ("order", None),
+        ("\"(*", None),
+    ] {
+        let served = mcp.call("skim_discover", json!({"query": query}));
+        let cli = support::skim(&fx.root, &["discover", query, "--json"]);
+        let printed: serde_json::Value = serde_json::from_str(&cli.stdout).unwrap();
+        let data = &served["result"]["structuredContent"]["data"];
+        assert_eq!(data["symbols"], printed["data"]["symbols"], "{query}");
+        assert_eq!(
+            data["symbolTotal"], printed["data"]["symbolTotal"],
+            "{query}"
+        );
+        if let Some(f) = first {
+            assert_eq!(data["symbols"][0]["target"], f, "{query}");
+        }
+    }
+    let explored = mcp.call("skim_explore", json!({"query": "cents total"}));
+    let cli = support::skim(&fx.root, &["explore", "cents total", "--json"]);
+    let printed: serde_json::Value = serde_json::from_str(&cli.stdout).unwrap();
+    // next steps are spelled per surface; the answer itself is one
+    for key in ["title", "caveats", "data"] {
+        assert_eq!(
+            explored["result"]["structuredContent"][key], printed[key],
+            "{key}"
+        );
+    }
+    mcp.finish();
 }

@@ -9,13 +9,14 @@ use tsrs_compiler::Checker;
 use tsrs_core::P;
 
 use super::stmt::{
-    Bind, Branch, Call, Header, Key, Ref, Role, Span, Stmt, StmtKind, Unit, Write, WriteKind, flat,
+    Bind, Branch, Call, Cases, Header, Key, Receiver, Ref, Role, Span, Stmt, StmtKind, Unit, Write,
+    WriteKind, flat,
 };
 use crate::extract::util::{
     children, end, expression, initializer, parent, skip_cast, start, text_of, ts5_is_type_node,
 };
-use crate::js;
-use crate::model::SymbolFact;
+use skim_core::js;
+use skim_core::model::SymbolFact;
 
 const MUTATING_METHODS: &[&str] = &[
     "push", "unshift", "splice", "set", "add", "delete", "clear", "assign", "sort", "reverse",
@@ -221,6 +222,12 @@ fn with_controls(mut w: Write, controls: &[Header]) -> Write {
     w
 }
 
+/// A write into the value of the variable (x.f = 1, x[i]++, x.push(1)) leaves its earlier definitions visible.
+fn weak(mut w: Write) -> Write {
+    w.weak = true;
+    w
+}
+
 struct Builder<'c> {
     sf: P<SourceFile>,
     scope: P<Node>,
@@ -337,6 +344,26 @@ impl<'c> Builder<'c> {
         )
     }
 
+    /// The positional arguments of a call or new, each with the values it reads; None with a spread, which
+    /// leaves the positions of the arguments after it unknown.
+    fn args(&self, call: P<Node>) -> Option<Vec<Bind>> {
+        let args = call.arguments();
+        if args
+            .iter()
+            .any(|a| skip_cast(*a).kind() == Kind::SpreadElement)
+        {
+            return None;
+        }
+        Some(
+            args.iter()
+                .map(|a| Bind {
+                    text: text_of(self.sf, *a),
+                    reads: self.reads(Some(*a)),
+                })
+                .collect(),
+        )
+    }
+
     /// Identifiers read inside a node (closures included), skipping type positions.
     fn reads(&self, node: Option<P<Node>>) -> Vec<Ref> {
         fn visit(b: &Builder, n: P<Node>, out: &mut Vec<Ref>) {
@@ -396,6 +423,7 @@ impl<'c> Builder<'c> {
             at,
             reads: value.iter().flat_map(|v| self.reads(Some(*v))).collect(),
             controls: None,
+            weak: false,
         }
     }
 
@@ -529,11 +557,24 @@ impl<'c> Builder<'c> {
             } else {
                 ids.extend(root_identifier(left));
             }
+            let whole = left.kind() == Kind::Identifier
+                || matches!(
+                    left.kind(),
+                    Kind::ObjectLiteralExpression | Kind::ArrayLiteralExpression
+                );
+            let op = n.as_binary_expression().operator_token.kind();
+            // x += 1 reads x; so do the logical assignments, which may leave it unchanged
+            let strong = whole && op == Kind::EqualsToken;
+            // a plain assignment of the whole variable reads only its right side; the others read the target too
+            let value = if strong {
+                n.as_binary_expression().right.get()
+            } else {
+                n
+            };
             for id in ids {
-                out.writes.push(with_controls(
-                    self.write(id, WriteKind::Assign, span, at, &[n]),
-                    controls,
-                ));
+                let w = self.write(id, WriteKind::Assign, span, at, &[value]);
+                out.writes
+                    .push(with_controls(if strong { w } else { weak(w) }, controls));
             }
         } else if (n.kind() == Kind::PrefixUnaryExpression
             && plus(n.as_prefix_unary_expression().operator))
@@ -547,7 +588,7 @@ impl<'c> Builder<'c> {
             };
             if let Some(t) = root_identifier(skip_cast(operand)) {
                 out.writes.push(with_controls(
-                    self.write(t, WriteKind::Assign, span, at, &[n]),
+                    weak(self.write(t, WriteKind::Assign, span, at, &[n])),
                     controls,
                 ));
             }
@@ -558,7 +599,7 @@ impl<'c> Builder<'c> {
                 && let Some(t) = expression(callee).and_then(root_identifier)
             {
                 out.writes.push(with_controls(
-                    self.write(t, WriteKind::Assign, span, at, &[n]),
+                    weak(self.write(t, WriteKind::Assign, span, at, &[n])),
                     controls,
                 ));
             }
@@ -582,6 +623,7 @@ impl<'c> Builder<'c> {
                 reads: self.reads(Some(n)),
                 controls: controls.to_vec(),
                 binds: self.binds(n),
+                args: self.args(n),
             });
         }
         if n.kind() == Kind::ConditionalExpression {
@@ -638,6 +680,8 @@ impl<'c> Builder<'c> {
             writes: out.writes,
             calls: out.calls,
             branches: all,
+            post_test: false,
+            cases: Cases::Arms,
         }
     }
 
@@ -715,14 +759,16 @@ impl<'c> Builder<'c> {
                         }
                     })
                     .collect();
-                vec![self.stmt(
+                let mut st = self.stmt(
                     StmtKind::Decision,
                     s,
                     expr_end(s),
                     &[expression(s)],
                     branches,
                     vec![],
-                )]
+                );
+                st.cases = Cases::Fallthrough;
+                vec![st]
             }
             Kind::ForStatement => {
                 let f = s.as_for_statement();
@@ -809,6 +855,7 @@ impl<'c> Builder<'c> {
                     vec![],
                 );
                 st.control_end = Some(self.end(s));
+                st.post_test = true;
                 vec![st]
             }
             Kind::TryStatement => {
@@ -930,6 +977,8 @@ impl<'c> Builder<'c> {
                 entry: None,
                 params: vec![],
                 body: self.stmts(scope.statements()),
+                receiver: Receiver::Absent,
+                ecma_lines: true,
             };
         }
         if is_function_like(scope) {
@@ -941,8 +990,20 @@ impl<'c> Builder<'c> {
                     start: self.start(scope),
                     end: header,
                 }),
+                // function f(this: T, a): the this parameter is no argument
+                receiver: if scope
+                    .parameters()
+                    .first()
+                    .and_then(|p| p.name())
+                    .is_some_and(|n| n.kind() == Kind::Identifier && n.text() == "this")
+                {
+                    Receiver::First
+                } else {
+                    Receiver::Absent
+                },
                 params,
                 body: self.body(scope),
+                ecma_lines: true,
             };
         }
         let span = Span {
@@ -962,6 +1023,8 @@ impl<'c> Builder<'c> {
             text,
             entry: None,
             params: vec![],
+            receiver: Receiver::Absent,
+            ecma_lines: true,
             body: vec![self.stmt(
                 StmtKind::Action,
                 scope,

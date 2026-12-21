@@ -13,11 +13,37 @@ pub struct Tree {
     parents: Parents,
 }
 
-/// ts_node_parent descends from the root on every call; after a few calls a tree builds this map once instead.
+/// Hasher of node ids and kind ids: they are pointers and small integers, so one multiply spreads them.
+#[derive(Default, Clone, Copy)]
+pub struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+/// A map keyed by node ids.
+pub type IdMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<IdHasher>>;
+/// A set of node ids.
+pub type IdSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<IdHasher>>;
+
+/// What the nodes of one tree share: ts_node_parent descends from the root on every call, so after a few calls a tree
+/// builds a parent map once instead; kind names are read from the grammar once per kind (ts_node_type re-validates the
+/// name as UTF-8 on every call).
 #[derive(Default)]
 struct Parents {
     calls: std::cell::Cell<u32>,
-    map: std::cell::OnceCell<HashMap<usize, ts::Node<'static>>>,
+    map: std::cell::OnceCell<IdMap<ts::Node<'static>>>,
+    kinds: std::cell::RefCell<Vec<Option<&'static str>>>,
 }
 
 const PARENT_MAP_AFTER: u32 = 8;
@@ -41,12 +67,12 @@ impl Parents {
     }
 
     /// Every node's visible parent, in one cursor walk from the root of the tree.
-    fn build(from: ts::Node<'_>) -> HashMap<usize, ts::Node<'static>> {
+    fn build(from: ts::Node<'_>) -> IdMap<ts::Node<'static>> {
         let mut root = from;
         while let Some(p) = root.parent() {
             root = p;
         }
-        let mut map = HashMap::new();
+        let mut map = IdMap::default();
         let mut cursor = root.walk();
         let mut ancestors: Vec<ts::Node<'_>> = Vec::new();
         loop {
@@ -170,7 +196,16 @@ impl<'t> Node<'t> {
     }
 
     pub fn kind(&self) -> &'static str {
-        self.n.kind()
+        let id = self.n.kind_id() as usize;
+        let mut kinds = self.parents.kinds.borrow_mut();
+        if id >= kinds.len() {
+            kinds.resize(id + 1, None);
+        }
+        kinds[id].get_or_insert_with(|| self.n.kind())
+    }
+    /// The grammar's numeric id of the node's kind.
+    pub fn kind_id(&self) -> u16 {
+        self.n.kind_id()
     }
     /// Node.id: equal for the same node of the same tree.
     pub fn id(&self) -> usize {
@@ -227,6 +262,20 @@ impl<'t> Node<'t> {
             .named_children(&mut c)
             .map(|n| self.wrap(n))
             .collect()
+    }
+    /// The named child (not a comment) whose span holds the point: children do not overlap, so the cursor seeks the
+    /// first one that ends after the point and that one is the only candidate (a zero-width token at the point ends at
+    /// it and is passed over).
+    pub fn named_child_containing(&self, p: Point) -> Option<Node<'t>> {
+        let mut c = self.n.walk();
+        c.goto_first_child_for_point(ts::Point {
+            row: p.row,
+            column: p.column * 2,
+        })?;
+        let n = self.wrap(c.node());
+        let s = n.start_pos();
+        (n.is_named() && (s.row, s.column) <= (p.row, p.column) && !n.kind().contains("comment"))
+            .then_some(n)
     }
     pub fn field(&self, name: &str) -> Option<Node<'t>> {
         self.n.child_by_field_name(name).map(|n| self.wrap(n))

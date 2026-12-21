@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Result, target};
-use crate::js::{self, Value};
 use crate::nav::context::NavContext;
-use crate::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 use crate::rules::imports::import_edges;
 use crate::slice::target::{display_target, normalize_file, resolve_target};
+use skim_core::js::{self, Value};
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GraphLevel {
@@ -266,7 +266,7 @@ fn focus_id(
         }
         GraphLevel::Module => {
             // a file, or a target inside it ("src/db.ts:saveOrder" focuses src/db.ts)
-            let stripped = crate::re!(r":[^:/]+$").replace_first(focus, "");
+            let stripped = skim_core::re!(r":[^:/]+$").replace_first(focus, "");
             let candidates = [
                 normalize_file(focus, ctx.workspace),
                 normalize_file(&stripped, ctx.workspace),
@@ -506,6 +506,9 @@ pub fn graph_packet(
                 .map(String::from)
                 .collect(),
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         }],
         evidence,
         caveats: vec![

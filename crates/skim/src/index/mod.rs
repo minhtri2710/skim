@@ -5,24 +5,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use crate::js::{self, Value};
-use crate::jsre::JsRegex;
 use crate::lang::{
     self, Lang,
     layout::{PackageGroup, PackageLayout},
 };
-use crate::link::{Links, build_links};
+use crate::link::{Links, build_links, links_inputs_key};
 use crate::manifests::ManifestIndex;
-use crate::merkle::{Hashes, is_group_node, merkle_hashes};
-use crate::model::{
-    EdgeFact, EffectFact, EntryPointFact, FileFact, ProjectFact, RefFact, SymbolFact, sha256,
-};
+use crate::store::search::doc_comment;
 use crate::store::{FileStat, SCHEMA_VERSION, Store, StoreError};
 use crate::workspace::{Workspace, WorkspaceProject, discover_files};
 use crate::{fsx, lsp, npath};
+use skim_core::js::{self, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::merkle::{Hashes, is_group_node, merkle_hashes};
+use skim_core::model::{
+    EdgeFact, EffectFact, EntryPointFact, FileFact, ProjectFact, RefFact, SymbolFact, sha256,
+};
 
 /// Bump when extraction output changes for unchanged input, so every file is re-extracted once.
-pub const EXTRACTOR_VERSION: i64 = 17;
+pub const EXTRACTOR_VERSION: i64 = 19;
 const LOCKFILES: &[&str] = &[
     "package-lock.json",
     "bun.lock",
@@ -30,8 +31,8 @@ const LOCKFILES: &[&str] = &[
     "yarn.lock",
     "pnpm-lock.yaml",
 ];
-/// A file whose size and mtime match its stat cache entry is trusted unchanged only when its mtime is this much
-/// older than the moment it was last read (git's racily-clean rule).
+/// A file whose size, mtime, ctime and inode match its stat cache entry is trusted unchanged only when its mtime is
+/// this much older than the moment it was last read (git's racily-clean rule).
 pub const RACY_MS: f64 = 2000.0;
 /// The TypeScript version whose semantics the type frontend implements (its libs are embedded).
 pub const TS_VERSION: &str = "5.9.3";
@@ -42,8 +43,6 @@ static PACKAGE_JSON: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new(r"(^|\/)package\.json$", "").unwrap());
 static SYNTAX_SALT: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new(r"(^|\/)(go\.mod|Cargo\.toml)$", "").unwrap());
-/// What bun:sqlite threw for a file language that is not a string (an extension naming an Object.prototype member).
-const BINDING_ERROR: &str = "Binding expected string, TypedArray, boolean, number, bigint or null";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IndexReport {
@@ -57,6 +56,11 @@ pub struct IndexReport {
     pub services: i64,
     pub routes: i64,
     pub links: usize,
+    /// The links of the workspace differ from those the index stored before this run.
+    pub relinked: bool,
+    /// The generation of the indexed facts this report describes (meta.generation, written in the same transaction as
+    /// the facts): what is derived from the facts of another generation is stale, whichever connection wrote them.
+    pub generation: u64,
     pub warnings: Vec<String>,
     pub caveats: Vec<String>,
     pub lsp_requests: i64,
@@ -100,8 +104,9 @@ pub struct FileFacts {
     pub effects: Vec<EffectFact>,
     pub entry_points: Vec<EntryPointFact>,
     pub lsp_sites: Vec<lsp::LspSite>,
-    /// The file has an effect without a kind, which the store refuses (frontend::KINDLESS_EFFECT_ERROR).
-    pub kindless_effect: bool,
+    /// sha256 of the file's text the facts were extracted from, as fsx::read_utf8 reads it; None when the facts do
+    /// not depend on the text.
+    pub source_hash: Option<String>,
     /// What other files extracted against this one can see of it (extract::symbols::interface_hash); None when
     /// they see all of its content.
     pub interface_hash: Option<String>,
@@ -113,6 +118,8 @@ pub trait ProjectFrontend {
     fn is_project_file(&self, file: &str) -> bool;
     /// Non-source inputs of the programs (tsconfig.json, ambient declarations) as sorted logical paths.
     fn ambient_files(&self) -> Vec<String>;
+    /// Inputs of the programs outside the project (configs its configs extend) as sorted absolute paths.
+    fn outer_files(&self) -> Vec<String>;
     /// Project files a file imports; text is the file's content when the indexer read it this run.
     fn imported_files(
         &mut self,
@@ -136,6 +143,8 @@ pub struct LspOutcome {
     pub superseded: HashSet<String>,
     pub caveats: Vec<String>,
     pub requests: i64,
+    /// Files whose text on disk is no longer the one the run planned; nothing was asked or cached for them.
+    pub changed: Vec<String>,
 }
 
 /// The extraction backends of a run.
@@ -260,6 +269,7 @@ fn now_ms() -> f64 {
 fn global_salt(
     wp: &WorkspaceProject,
     ambient: &[String],
+    outer_inputs: &[String],
     all: &[String],
     ws: &Workspace,
     manifests: &ManifestIndex,
@@ -289,22 +299,26 @@ fn global_salt(
     }
     js::sort_strings(&mut inputs);
     let mut outer = Vec::new();
-    for abs in manifests.root_manifests(&wp.prefix)? {
-        if ws.from_absolute(&abs).is_none() {
-            let text = fsx::read_utf8(Path::new(&abs))?;
-            outer.push(format!(
-                "[{},{}]",
-                js::quote(&npath::relative(&ws.root, &abs)),
-                js::quote(&sha256(&text))
-            ));
-        }
+    let manifests_outside = manifests
+        .root_manifests(&wp.prefix)?
+        .into_iter()
+        .filter(|abs| ws.from_absolute(abs).is_none());
+    for abs in manifests_outside.chain(outer_inputs.iter().cloned()) {
+        let text = fsx::read_utf8(Path::new(&abs))?;
+        outer.push(format!(
+            "[{},{}]",
+            js::quote(&npath::relative(&ws.root, &abs)),
+            js::quote(&sha256(&text))
+        ));
     }
     let mut hashed = Vec::new();
     for f in &inputs {
         let text = fsx::read_utf8(Path::new(&wp.abs_path(&f[wp.prefix.len()..])))?;
         hashed.push(format!("[{},{}]", js::quote(f), js::quote(&sha256(&text))));
     }
-    let lsp_salt = lsp::lsp_salt(ws.config.get("lsp"))?;
+    // LSP server identities are folded per language into each file's key node so changing one language's
+    // server binary only invalidates files of that language, while keeping the empty slot in the global salt
+    // format identical to the LSP-off baseline.
     let json = format!(
         "[[{}],{SCHEMA_VERSION},{EXTRACTOR_VERSION},{},{},{},{},{},{},[{}]]",
         outer.join(","),
@@ -313,7 +327,7 @@ fn global_salt(
         ws.config.get("effects").to_json(),
         ws.config.get("entryPoints").to_json(),
         ws.config.get("exoticRequireStrings").to_json(),
-        js::quote(&lsp_salt),
+        js::quote(""),
         hashed.join(",")
     );
     Ok(sha256(&json))
@@ -345,7 +359,14 @@ fn plan_project<'a>(
     js::sort_strings(&mut files);
     let layout = PackageLayout::new(&all);
     let manifests = ManifestIndex::new(ws);
-    let salt = global_salt(wp, &frontend.ambient_files(), &all, ws, &manifests)?;
+    let salt = global_salt(
+        wp,
+        &frontend.ambient_files(),
+        &frontend.outer_files(),
+        &all,
+        ws,
+        &manifests,
+    )?;
     let deps_key = sha256(&format!(
         "[{},{},{}]",
         js::quote(&salt),
@@ -360,12 +381,17 @@ fn plan_project<'a>(
         let checked_ms = now_ms();
         let abs = wp.abs_path(&file[wp.prefix.len()..]);
         let st = fsx::stat(Path::new(&abs))?;
-        let (size, mtime_ms) = (st.len() as f64, fsx::mtime_ms(&st));
+        let (size, mtime_ms, ctime_ms) = (st.len() as f64, fsx::mtime_ms(&st), fsx::ctime_ms(&st));
+        let ino = std::os::unix::fs::MetadataExt::ino(&st) as i64;
         let prev = stored.stats.get(file);
         let prev_hash = stored.content_hashes.get(file);
         let trusted = match (prev, prev_hash) {
             (Some(p), Some(_)) => {
-                p.size == size && p.mtime_ms == mtime_ms && mtime_ms + RACY_MS <= p.checked_ms
+                p.size == size
+                    && p.mtime_ms == mtime_ms
+                    && p.ctime_ms == ctime_ms
+                    && p.ino == ino
+                    && mtime_ms + RACY_MS <= p.checked_ms
             }
             _ => false,
         };
@@ -382,17 +408,13 @@ fn plan_project<'a>(
         let l = languages[file];
         let deps = match prev {
             Some(p) if Some(&hash) == prev_hash && p.deps_key == deps_key => p.deps.clone(),
-            _ => match l {
-                Lang::Known(name)
-                    if lang::is_typescript_family(Some(l)) || lang::is_syntax_language(Some(l)) =>
-                {
-                    if text.is_none() && lang::is_typescript_family(Some(l)) {
-                        text = Some(fsx::read_utf8(Path::new(&abs))?);
-                    }
-                    frontend.imported_files(file, name, &mut text)?
+            _ if lang::is_typescript_family(Some(l)) || lang::is_syntax_language(Some(l)) => {
+                if text.is_none() && lang::is_typescript_family(Some(l)) {
+                    text = Some(fsx::read_utf8(Path::new(&abs))?);
                 }
-                _ => Vec::new(),
-            },
+                frontend.imported_files(file, l, &mut text)?
+            }
+            _ => Vec::new(),
         };
         content_hashes.insert(file.clone(), hash);
         imports.insert(file.clone(), deps.clone());
@@ -400,6 +422,8 @@ fn plan_project<'a>(
             path: file.clone(),
             size,
             mtime_ms,
+            ctime_ms,
+            ino,
             checked_ms: if trusted {
                 prev.unwrap().checked_ms
             } else {
@@ -416,17 +440,36 @@ fn plan_project<'a>(
     let mut file_edges: HashMap<&str, Vec<String>> = HashMap::new();
     for file in &files {
         let mut edges = imports[file].clone();
-        if let Lang::Known(name) = languages[file]
-            && lang::is_syntax_language(Some(languages[file]))
-        {
-            for g in layout.groups(file, name) {
+        if lang::is_syntax_language(Some(languages[file])) {
+            for g in layout.groups(file, languages[file]) {
                 edges.push(g.node.clone());
                 groups.insert(g.node.clone(), g);
             }
         }
         file_edges.insert(file, edges);
     }
-    let mut nodes = content_hashes.clone();
+    let mut lsp_salts: HashMap<Lang, String> = HashMap::new();
+    let lsp_cfg = ws.config.get("lsp");
+    for &lang in languages.values() {
+        if !lsp_salts.contains_key(lang) {
+            lsp_salts.insert(lang, lsp::lsp_salt_for_language(lsp_cfg, lang)?);
+        }
+    }
+    let mut nodes: BTreeMap<String, String> = content_hashes
+        .iter()
+        .map(|(file, hash)| {
+            let lang_salt = lsp_salts
+                .get(languages[file])
+                .map(String::as_str)
+                .unwrap_or_default();
+            let node_hash = if lang_salt.is_empty() {
+                hash.clone()
+            } else {
+                sha256(&format!("{hash}\0{lang_salt}"))
+            };
+            (file.clone(), node_hash)
+        })
+        .collect();
     // a file other files see all of: its content; one whose interface was extracted keeps the stored one until it is
     // extracted again (a changed file is extracted in the first round whatever the interface was)
     let mut interface: BTreeMap<String, String> = content_hashes.clone();
@@ -435,7 +478,8 @@ fn plan_project<'a>(
         let Some(p) = stored.stats.get(&s.path) else {
             continue;
         };
-        if languages[&s.path] == Lang::Known("typescript") {
+        if languages[&s.path] == "typescript" || lang::is_syntax_language(Some(languages[&s.path]))
+        {
             interface.insert(s.path.clone(), p.interface_hash.clone());
         }
         produced.insert(s.path.clone(), p.facts_key.clone());
@@ -526,6 +570,8 @@ fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<P
 fn same_stat(a: &FileStat, b: &FileStat) -> bool {
     a.size == b.size
         && a.mtime_ms == b.mtime_ms
+        && a.ctime_ms == b.ctime_ms
+        && a.ino == b.ino
         && a.checked_ms == b.checked_ms
         && a.deps_key == b.deps_key
         && a.deps == b.deps
@@ -557,16 +603,6 @@ fn same_projects(ws: &Workspace, store: &Store) -> Result<bool, String> {
     Ok(js_of(stored) == js_of(live))
 }
 
-/// True when the stored index does not match the workspace on disk.
-pub fn is_stale(ws: &Workspace, store: &Store, fe: &dyn Frontends) -> Result<bool, String> {
-    let p = plan(ws, store, fe)?;
-    Ok(p.projects
-        .iter()
-        .any(|pp| !pp.changed.is_empty() || !pp.moved.is_empty())
-        || !p.removed.is_empty()
-        || !same_projects(ws, store)?)
-}
-
 /// Replaces uncertain scope call edges of the re-extracted files by language-server answers.
 fn with_lsp(
     ws: &Workspace,
@@ -575,13 +611,19 @@ fn with_lsp(
     pp: &ProjectPlan,
     round: &[String],
     facts: &mut HashMap<String, FileFacts>,
-) -> Result<(Vec<String>, i64), String> {
+) -> Result<LspOutcome, String> {
     let sites: Vec<lsp::LspSite> = round
         .iter()
         .flat_map(|f| facts[f].lsp_sites.clone())
         .collect();
     if sites.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok(LspOutcome {
+            edges: Vec::new(),
+            superseded: HashSet::new(),
+            caveats: Vec::new(),
+            requests: 0,
+            changed: Vec::new(),
+        });
     }
     let ctx = LspContext {
         facts,
@@ -610,11 +652,34 @@ fn with_lsp(
         });
         ff.edges.extend(own);
     }
-    Ok((result.caveats, result.requests))
+    Ok(result)
 }
 
-/// Extracts the files of a round, writing their facts as they come (with language-server answers, once the round's
-/// facts are all in). Returns what other files see of each: its interface hash, None when they see all of it.
+/// Facts extracted for one file, with the doc comments computed from the exact planned text, ready to commit.
+struct StagedFile {
+    file: String,
+    project: String,
+    language: String,
+    content_hash: String,
+    merkle_hash: String,
+    facts: FileFacts,
+    docs: Vec<String>,
+}
+
+/// What extracting a round produced outside the write transaction.
+struct Round {
+    /// What other files see of each file: its interface hash, None when they see all of it.
+    shown: HashMap<String, Option<String>>,
+    staged: Vec<StagedFile>,
+    caveats: Vec<String>,
+    requests: i64,
+    /// A file whose text changed since the plan read it: what the round built is not of one version of the workspace.
+    changed: Option<String>,
+}
+
+/// Extracts the files of a round (and resolves language-server call sites when enabled) without holding a write
+/// transaction. Validates source_hash and reads doc comments against the planned content hash, stopping at the first
+/// file whose text is no longer the one the plan hashed.
 fn extract_round(
     ws: &Workspace,
     store: &Store,
@@ -622,7 +687,7 @@ fn extract_round(
     pp: &mut ProjectPlan,
     round: &[String],
     lsp_enabled: bool,
-) -> Result<(HashMap<String, Option<String>>, Vec<String>, i64), String> {
+) -> Result<Round, String> {
     let languages = pp.languages.clone();
     let view = PlanView {
         wp: pp.wp,
@@ -631,132 +696,102 @@ fn extract_round(
         merkle: &pp.merkle,
     };
     let mut shown: HashMap<String, Option<String>> = HashMap::new();
+    let mut staged: Vec<StagedFile> = Vec::new();
+    let mut changed: Option<String> = None;
     if !lsp_enabled {
-        pp.frontend.extract(round, &languages, &mut |file, ff| {
+        let extracted = pp.frontend.extract(round, &languages, &mut |file, ff| {
             shown.insert(file.to_string(), ff.interface_hash.clone());
-            view.write(store, file, &ff).map_err(|e| e.to_string())
-        })?;
-        return Ok((shown, Vec::new(), 0));
+            match view.stage(file, ff)? {
+                Some(s) => {
+                    staged.push(s);
+                    Ok(())
+                }
+                None => {
+                    changed = Some(file.to_string());
+                    Err(format!("{file} changed while it was indexed"))
+                }
+            }
+        });
+        if changed.is_none() {
+            extracted?;
+        }
+        return Ok(Round {
+            shown,
+            staged,
+            caveats: Vec::new(),
+            requests: 0,
+            changed,
+        });
     }
     let mut facts: HashMap<String, FileFacts> = HashMap::new();
     pp.frontend.extract(round, &languages, &mut |file, ff| {
         facts.insert(file.to_string(), ff);
         Ok(())
     })?;
-    let (caveats, requests) = with_lsp(ws, store, fe, pp, round, &mut facts)?;
-    let view = PlanView {
-        wp: pp.wp,
-        languages: &languages,
-        content_hashes: &pp.content_hashes,
-        merkle: &pp.merkle,
-    };
+    let outcome = with_lsp(ws, store, fe, pp, round, &mut facts)?;
+    changed = outcome.changed.into_iter().next();
     for file in round {
-        shown.insert(file.clone(), facts[file].interface_hash.clone());
-        view.write(store, file, &facts[file])
-            .map_err(|e| e.to_string())?;
+        if changed.is_some() {
+            break;
+        }
+        let ff = facts.remove(file).unwrap();
+        shown.insert(file.clone(), ff.interface_hash.clone());
+        match view.stage(file, ff)? {
+            Some(s) => staged.push(s),
+            None => changed = Some(file.clone()),
+        }
     }
-    Ok((shown, caveats, requests))
+    Ok(Round {
+        shown,
+        staged,
+        caveats: outcome.caveats,
+        requests: outcome.requests,
+        changed,
+    })
 }
 
-/// Incremental, idempotent index of every project of the workspace in one transaction: a failure keeps the
-/// previous index. A file is extracted when its content changed or the interface of anything it imports did (its
-/// facts key moved); extracting a file whose interface changed moves the keys of its importers, so extraction runs in
-/// rounds until no file is pending. Every file's Merkle hash is rewritten, as the check caches key on it.
-pub fn index_workspace(
-    ws: &Workspace,
-    store: &Store,
-    fe: &dyn Frontends,
-) -> Result<IndexReport, String> {
-    let mut p = plan(ws, store, fe)?;
-    let mut caveats: Vec<String> = Vec::new();
-    for pp in &p.projects {
-        caveats.extend(lang::compile_db::load(&pp.wp.root, &pp.wp.prefix).caveats);
+/// How many times a plan is made again because another connection committed to the index file, or a file it planned
+/// to extract changed, before this one could write.
+const PLAN_ATTEMPTS: usize = 8;
+
+/// The file stats a run has to write: every extracted file's and those whose stat moved, with the interface hash and
+/// facts key the plan's key graph gives now.
+fn stats_to_write(p: &mut Plan) -> Vec<FileStat> {
+    let mut out = Vec::new();
+    for pp in &mut p.projects {
+        for s in &mut pp.stats {
+            s.interface_hash = pp.keys.interface[&s.path].clone();
+            s.facts_key = pp.facts_key[&s.path].clone();
+            let prev = p.stored.get(&s.path);
+            if pp.extracted.contains(&s.path) || prev.is_none_or(|prev| !same_stat(prev, s)) {
+                out.push(s.clone());
+            }
+        }
     }
-    let mut lsp_requests = 0;
-    let lsp_enabled = matches!(
-        ws.config
-            .get("lsp")
-            .as_object()
-            .and_then(|o| o.get("enabled")),
-        Some(Value::Bool(true))
-    );
-    let mut links: Option<Links> = None;
-    store
-        .transaction(|| -> Result<(), StoreError> {
-            // edges and entry points may reference symbols of changed files written later
-            store.defer_foreign_keys()?;
-            for wp in &ws.projects {
-                store.upsert_project(&ProjectFact {
-                    name: wp.name.clone(),
-                    path: wp.path.clone(),
-                })?;
-            }
-            for file in &p.removed {
-                store.delete_facts_for_file(file)?;
-            }
-            let live: HashSet<&str> = ws.projects.iter().map(|wp| wp.name.as_str()).collect();
-            for old in store.list_projects()? {
-                if !live.contains(old.name.as_str()) {
-                    store.delete_project(&old.name)?;
-                }
-            }
-            for pp in &mut p.projects {
-                loop {
-                    let round = std::mem::take(&mut pp.changed);
-                    if round.is_empty() {
-                        break;
-                    }
-                    for file in &round {
-                        store.delete_facts_for_file(file)?;
-                    }
-                    let (shown, c, r) = extract_round(ws, store, fe, pp, &round, lsp_enabled)?;
-                    caveats.extend(c);
-                    lsp_requests += r;
-                    for file in round {
-                        let seen = match shown.get(&file) {
-                            Some(Some(h)) => h.clone(),
-                            _ => pp.content_hashes[&file].clone(),
-                        };
-                        pp.keys.interface.insert(file.clone(), seen);
-                        pp.extracted.insert(file);
-                    }
-                    pp.facts_key = pp.keys.hashes().facts_key;
-                    pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
-                }
-                // files that kept their facts: the Merkle hash the check caches key on follows what they import
-                for file in &pp.moved {
-                    if !pp.extracted.contains(file) {
-                        store.update_merkle_hash(file, &pp.merkle[file])?;
-                    }
-                }
-            }
-            // the stat cache of every indexed file: rewritten when re-extracted or its stat moved
-            for pp in &mut p.projects {
-                for s in &mut pp.stats {
-                    s.interface_hash = pp.keys.interface[&s.path].clone();
-                    s.facts_key = pp.facts_key[&s.path].clone();
-                    let prev = p.stored.get(&s.path);
-                    if pp.extracted.contains(&s.path) || prev.is_none_or(|prev| !same_stat(prev, s))
-                    {
-                        store.upsert_file_stat(s)?;
-                    }
-                }
-            }
-            // links span services, so any change can add or remove one: rebuilt from the stored facts every time
-            let mut discovered: Vec<String> = p
-                .projects
-                .iter()
-                .flat_map(|pp| pp.discovered.iter().cloned())
-                .collect();
-            js::sort_strings(&mut discovered);
-            let l = build_links(ws, store, &discovered)?;
-            store.replace_links(&l.services, &l.routes, &l.edges)?;
-            links = Some(l);
-            Ok(())
-        })
-        .map_err(se)?;
+    out
+}
+
+fn discovered_files(p: &Plan) -> Vec<String> {
+    let mut discovered: Vec<String> = p
+        .projects
+        .iter()
+        .flat_map(|pp| pp.discovered.iter().cloned())
+        .collect();
+    js::sort_strings(&mut discovered);
+    discovered
+}
+
+fn report_of(
+    store: &Store,
+    p: &Plan,
+    link_count: usize,
+    warnings: Vec<String>,
+    relinked: bool,
+    generation: u64,
+    caveats: Vec<String>,
+    lsp_requests: i64,
+) -> Result<IndexReport, String> {
     let counts: HashMap<&str, i64> = store.counts().map_err(se)?.into_iter().collect();
-    let links = links.unwrap();
     let mut read: Vec<String> = p
         .projects
         .iter()
@@ -772,22 +807,297 @@ pub fn index_workspace(
     Ok(IndexReport {
         scanned: p.projects.iter().map(|pp| pp.files.len()).sum(),
         reextracted,
-        removed: p.removed,
+        removed: p.removed.clone(),
         symbols: counts["symbols"],
         edges: counts["edges"],
         effects: counts["effects"],
         entry_points: counts["entry_points"],
         services: counts["services"],
         routes: counts["routes"],
-        links: links.edges.len(),
-        warnings: links.warnings,
+        links: link_count,
+        relinked,
+        generation,
+        warnings,
         caveats,
         lsp_requests,
         read,
     })
 }
 
-/// The parts of a project plan writing a file's facts needs, borrowed apart from its frontend.
+fn stored_link_count(store: &Store) -> Result<usize, StoreError> {
+    let n: i64 = store.db.query_row(
+        "SELECT count(*) FROM edges WHERE kind IN ('calls-route', 'publishes-to', 'uses-table')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
+fn stored_link_warnings(store: &Store) -> Result<Option<Vec<String>>, StoreError> {
+    let Some(raw) = store.meta("links_warnings")? else {
+        return Ok(None);
+    };
+    let Ok(Value::Array(items)) = js::parse_json(&raw) else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(s) = item else {
+            return Ok(None);
+        };
+        out.push(s);
+    }
+    Ok(Some(out))
+}
+
+fn encode_warnings(warnings: &[String]) -> String {
+    Value::Array(warnings.iter().cloned().map(Value::String).collect()).to_json()
+}
+
+fn generation_of(store: &Store) -> Result<u64, StoreError> {
+    Ok(store
+        .meta("generation")?
+        .and_then(|g| g.parse().ok())
+        .unwrap_or(0))
+}
+
+/// What a plan found against the stored index.
+enum Planned<'a> {
+    /// Nothing differs: the report of the index as it is, with no write.
+    Clean(IndexReport),
+    /// Something differs, planned against this version of the index file.
+    Dirty(Plan<'a>, i64),
+}
+
+/// Plans in one read snapshot, so every fact the plan compares is of one version of the index file, and finds out
+/// whether anything differs: files, the project set, removals, stat caches and the links built from the stored facts
+/// and the workspace's catalog and API documents. A clean workspace takes no write transaction.
+fn plan_changes<'a>(
+    ws: &'a Workspace,
+    store: &Store,
+    fe: &'a dyn Frontends,
+) -> Result<Planned<'a>, String> {
+    store
+        .transaction(|| -> Result<Planned<'a>, StoreError> {
+            let version = store.data_version().map_err(se)?;
+            let mut p = plan(ws, store, fe)?;
+            let dirty = p
+                .projects
+                .iter()
+                .any(|pp| !pp.changed.is_empty() || !pp.moved.is_empty())
+                || !p.removed.is_empty()
+                || !same_projects(ws, store)?
+                || !stats_to_write(&mut p).is_empty();
+            if dirty {
+                return Ok(Planned::Dirty(p, version));
+            }
+            let discovered = discovered_files(&p);
+            let inputs_key = links_inputs_key(ws, &discovered)?;
+            let cached_clean = store.meta("links").map_err(se)?.is_some()
+                && store.meta("links_inputs").map_err(se)?.as_deref() == Some(inputs_key.as_str());
+            let (link_count, warnings) =
+                if cached_clean && let Some(warnings) = stored_link_warnings(store)? {
+                    (stored_link_count(store)?, warnings)
+                } else {
+                    let links = build_links(ws, store, &discovered)?;
+                    if store.meta("links").map_err(se)?.as_deref() != Some(links.key().as_str()) {
+                        return Ok(Planned::Dirty(p, version));
+                    }
+                    (links.edges.len(), links.warnings)
+                };
+            let mut caveats = Vec::new();
+            for pp in &p.projects {
+                caveats.extend(lang::compile_db::load(&pp.wp.root, &pp.wp.prefix).caveats);
+            }
+            let generation = generation_of(store)?;
+            Ok(Planned::Clean(report_of(
+                store, &p, link_count, warnings, false, generation, caveats, 0,
+            )?))
+        })
+        .map_err(se)
+}
+
+/// The report of the index as it is when it already equals the workspace, from the snapshot the store is in (the
+/// caller's transaction); None when something differs. Writes nothing and takes no write lock, so a connection that
+/// may only read (or is behind a long writer) can tell whether it may answer from its snapshot.
+pub fn read_current(
+    ws: &Workspace,
+    store: &Store,
+    fe: &dyn Frontends,
+) -> Result<Option<IndexReport>, String> {
+    Ok(match plan_changes(ws, store, fe)? {
+        Planned::Clean(report) => Some(report),
+        Planned::Dirty(..) => None,
+    })
+}
+
+/// Incremental, idempotent index of every project of the workspace: a failure keeps the previous index. A file is
+/// extracted when its content changed or the interface of anything it imports did (its facts key moved);
+/// extracting a file whose interface changed moves the keys of its importers, so extraction runs in rounds until no
+/// file is pending. Every file's Merkle hash is rewritten, as the check caches key on it.
+///
+/// The plan is made in a read snapshot and only a plan that found a difference takes the write lock, in one
+/// transaction that starts by checking that no other connection committed since the plan (else it is made again).
+pub fn index_workspace(
+    ws: &Workspace,
+    store: &Store,
+    fe: &dyn Frontends,
+) -> Result<IndexReport, String> {
+    for _ in 0..PLAN_ATTEMPTS {
+        match plan_changes(ws, store, fe)? {
+            Planned::Clean(report) => return Ok(report),
+            Planned::Dirty(p, version) => {
+                if let Some(report) = write_plan(ws, store, fe, p, version)? {
+                    return Ok(report);
+                }
+            }
+        }
+    }
+    Err(format!(
+        "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them"
+    ))
+}
+
+/// Writes a plan made at the given version of the index file; None when another connection committed since, or when
+/// a file to extract no longer has the text the plan hashed (nothing is written: the facts, docs and content hash of
+/// a file are of one version of it).
+///
+/// Extraction (TS compiler, tree-sitter, LSP IPC) and doc-comment parsing run outside the SQLite write lock so
+/// concurrent readers and writers are not blocked on long compiler/LSP work. The write transaction (BEGIN IMMEDIATE)
+/// starts only once all facts are staged, checks data_version against the plan's snapshot, and commits the staged
+/// facts, links and symbol ranks atomically.
+fn write_plan(
+    ws: &Workspace,
+    store: &Store,
+    fe: &dyn Frontends,
+    mut p: Plan,
+    version: i64,
+) -> Result<Option<IndexReport>, String> {
+    let mut caveats: Vec<String> = Vec::new();
+    for pp in &p.projects {
+        caveats.extend(lang::compile_db::load(&pp.wp.root, &pp.wp.prefix).caveats);
+    }
+    let mut lsp_requests = 0;
+    let lsp_enabled = matches!(
+        ws.config
+            .get("lsp")
+            .as_object()
+            .and_then(|o| o.get("enabled")),
+        Some(Value::Bool(true))
+    );
+    // Quick check before running expensive extraction: if another connection already committed since the plan's
+    // snapshot, retry with a fresh plan instead of wasting compiler/LSP work.
+    if store.data_version().map_err(se)? != version {
+        return Ok(None);
+    }
+    let mut staged_files: Vec<StagedFile> = Vec::new();
+    for pp in &mut p.projects {
+        loop {
+            let round = std::mem::take(&mut pp.changed);
+            if round.is_empty() {
+                break;
+            }
+            let r = extract_round(ws, store, fe, pp, &round, lsp_enabled)?;
+            if r.changed.is_some() {
+                return Ok(None);
+            }
+            caveats.extend(r.caveats);
+            lsp_requests += r.requests;
+            staged_files.extend(r.staged);
+            for file in round {
+                let seen = match r.shown.get(&file) {
+                    Some(Some(h)) => h.clone(),
+                    _ => pp.content_hashes[&file].clone(),
+                };
+                pp.keys.interface.insert(file.clone(), seen);
+                pp.extracted.insert(file);
+            }
+            pp.facts_key = pp.keys.hashes().facts_key;
+            pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
+        }
+    }
+    let stats = stats_to_write(&mut p);
+    let discovered = discovered_files(&p);
+    let inputs_key = links_inputs_key(ws, &discovered)?;
+    let mut links: Option<Links> = None;
+    let mut relinked = false;
+    let mut generation = 0;
+    let mut raced = false;
+    let written = store.write_transaction(|| -> Result<(), StoreError> {
+        if store.data_version()? != version {
+            raced = true;
+            return Ok(());
+        }
+        // edges and entry points may reference symbols of changed files written later
+        store.defer_foreign_keys()?;
+        for wp in &ws.projects {
+            store.upsert_project(&ProjectFact {
+                name: wp.name.clone(),
+                path: wp.path.clone(),
+            })?;
+        }
+        for file in &p.removed {
+            store.delete_facts_for_file(file)?;
+        }
+        let live: HashSet<&str> = ws.projects.iter().map(|wp| wp.name.as_str()).collect();
+        for old in store.list_projects()? {
+            if !live.contains(old.name.as_str()) {
+                store.delete_project(&old.name)?;
+            }
+        }
+        for s in &staged_files {
+            store.delete_facts_for_file(&s.file)?;
+            write_staged(store, s)?;
+        }
+        for pp in &p.projects {
+            // files that kept their facts: the Merkle hash the check caches key on follows what they import
+            for file in &pp.moved {
+                if !pp.extracted.contains(file) {
+                    store.update_merkle_hash(file, &pp.merkle[file])?;
+                }
+            }
+        }
+        for s in &stats {
+            store.upsert_file_stat(s)?;
+        }
+        // links span services and re-extracting a file removes the link edges of its symbols: rebuilt from the
+        // stored facts whenever anything was written
+        let l = build_links(ws, store, &discovered)?;
+        let key = l.key();
+        relinked = store.meta("links")?.as_deref() != Some(key.as_str());
+        store.replace_links(&l.services, &l.routes, &l.edges)?;
+        store.set_meta("links", &key)?;
+        store.set_meta("links_inputs", &inputs_key)?;
+        store.set_meta("links_warnings", &encode_warnings(&l.warnings))?;
+        let facts_changed = !p.removed.is_empty()
+            || relinked
+            || p.projects.iter().any(|pp| !pp.extracted.is_empty());
+        generation = generation_of(store)? + u64::from(facts_changed);
+        if facts_changed {
+            store.rank_symbols()?;
+            store.set_meta("generation", &generation.to_string())?;
+        }
+        links = Some(l);
+        Ok(())
+    });
+    if raced {
+        return Ok(None);
+    }
+    written.map_err(se)?;
+    let links = links.unwrap();
+    Ok(Some(report_of(
+        store,
+        &p,
+        links.edges.len(),
+        links.warnings,
+        relinked,
+        generation,
+        caveats,
+        lsp_requests,
+    )?))
+}
+
+/// The parts of a project plan staging a file's facts needs, borrowed apart from its frontend.
 struct PlanView<'a> {
     wp: &'a WorkspaceProject,
     languages: &'a HashMap<String, Lang>,
@@ -796,37 +1106,81 @@ struct PlanView<'a> {
 }
 
 impl PlanView<'_> {
-    fn write(&self, store: &Store, file: &str, ff: &FileFacts) -> Result<(), StoreError> {
-        let Some(language) = self.languages[file].name() else {
-            return Err(StoreError::Failed(BINDING_ERROR.into()));
+    /// Stages a file's facts with the doc comments of its symbols; None when the text the facts or the docs come from
+    /// is not the one the plan hashed.
+    fn stage(&self, file: &str, ff: FileFacts) -> Result<Option<StagedFile>, String> {
+        let planned = &self.content_hashes[file];
+        if ff.source_hash.as_ref().is_some_and(|h| h != planned) {
+            return Ok(None);
+        }
+        // the doc comments the search indexes, from the file as extracted: read again, so of the planned text too
+        let text = if ff.symbols.is_empty() {
+            String::new()
+        } else {
+            let text = fsx::read_utf8(Path::new(&self.wp.abs_path(&file[self.wp.prefix.len()..])))?;
+            if sha256(&text) != *planned {
+                return Ok(None);
+            }
+            text
         };
-        store.upsert_file(&FileFact {
-            path: file.to_string(),
+        let lines: Vec<&str> = text.lines().collect();
+        let docs: Vec<String> = ff
+            .symbols
+            .iter()
+            .map(|s| {
+                if s.kind == "module" {
+                    String::new()
+                } else {
+                    doc_comment(
+                        &lines,
+                        s.range.start_line,
+                        s.range.end_line,
+                        self.languages[file],
+                    )
+                }
+            })
+            .collect();
+        Ok(Some(StagedFile {
+            file: file.to_string(),
             project: self.wp.name.clone(),
-            language: language.to_string(),
+            language: self.languages[file].to_string(),
             content_hash: self.content_hashes[file].clone(),
             merkle_hash: self.merkle[file].clone(),
-        })?;
-        for s in &ff.symbols {
-            store.upsert_symbol(s)?;
-        }
-        for e in &ff.edges {
-            store.upsert_edge(e)?;
-        }
-        for r in &ff.refs {
-            store.upsert_ref(r)?;
-        }
-        for e in &ff.effects {
-            store.upsert_effect(e)?;
-        }
-        if ff.kindless_effect {
-            return Err(StoreError::Failed(frontend::KINDLESS_EFFECT_ERROR.into()));
-        }
-        for e in &ff.entry_points {
-            store.upsert_entry_point(e)?;
-        }
-        Ok(())
+            facts: ff,
+            docs,
+        }))
     }
+}
+
+fn write_staged(store: &Store, s: &StagedFile) -> Result<(), StoreError> {
+    store.upsert_file(&FileFact {
+        path: s.file.clone(),
+        project: s.project.clone(),
+        language: s.language.clone(),
+        content_hash: s.content_hash.clone(),
+        merkle_hash: s.merkle_hash.clone(),
+    })?;
+    let symbols: Vec<(&SymbolFact, &str)> = s
+        .facts
+        .symbols
+        .iter()
+        .zip(&s.docs)
+        .map(|(sym, doc)| (sym, doc.as_str()))
+        .collect();
+    store.upsert_symbols(&symbols)?;
+    for e in &s.facts.edges {
+        store.upsert_edge(e)?;
+    }
+    for r in &s.facts.refs {
+        store.upsert_ref(r)?;
+    }
+    for e in &s.facts.effects {
+        store.upsert_effect(e)?;
+    }
+    for e in &s.facts.entry_points {
+        store.upsert_entry_point(e)?;
+    }
+    Ok(())
 }
 
 pub mod frontend;

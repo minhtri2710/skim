@@ -7,9 +7,9 @@ use std::sync::LazyLock;
 use sqlparser::dialect::dialect_from_str;
 use sqlparser::parser::Parser;
 
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
-use crate::model::{
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{
     EffectFact, MODULE_NAME, Provenance, Range, SymbolFact, module_id, sha256, symbol_id,
 };
 
@@ -1211,7 +1211,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|e| crate::model::from_js::effect(e).to_js().to_json())
+                .map(|e| skim_core::model::from_js::effect(e).to_js().to_json())
                 .collect();
             if gs != ws || ge != we {
                 failures.push(format!(

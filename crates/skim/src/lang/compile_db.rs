@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 
-use crate::js::Value;
-use crate::{js, npath};
+use crate::npath;
+use skim_core::js;
+use skim_core::js::Value;
 
 /// What one translation unit is compiled with, in logical (project-relative) terms.
 #[derive(Clone, Debug, Default, PartialEq)]

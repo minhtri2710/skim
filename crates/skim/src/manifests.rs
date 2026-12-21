@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::js::{self, Object, Value};
 use crate::npath;
 use crate::workspace::Workspace;
+use skim_core::js::{self, Object, Value};
 
 /// The nearest package.json of a file, by the dependency field that declares each package.
 #[derive(Clone, Debug)]

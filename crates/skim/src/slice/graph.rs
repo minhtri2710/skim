@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::error::Result;
-use crate::js;
-use crate::model::{EdgeFact, EffectFact, EntryPointFact, SymbolFact, route_key};
 use crate::store::Store;
+use skim_core::js;
+use skim_core::model::{EdgeFact, EffectFact, EntryPointFact, SymbolFact, route_key};
 
 /// Edge kinds along which control flows from one symbol into another.
 const CALL_KINDS: &[&str] = &[
@@ -171,6 +171,15 @@ impl<'s> CallGraph<'s> {
         })
     }
 
+    /// Calls and instantiations a symbol makes that the index could not resolve to a declaration.
+    pub fn unresolved_calls(&self, id: &str) -> Result<Vec<EdgeFact>> {
+        Ok(self
+            .calls_from(id)?
+            .into_iter()
+            .filter(|e| e.to_id.starts_with("unresolved:"))
+            .collect())
+    }
+
     fn calls_to(&self, id: &str) -> Result<Vec<EdgeFact>> {
         memo(&self.into, id, || {
             Ok(self.store.edges_to(id, Some(CALL_KINDS))?)
@@ -288,6 +297,23 @@ impl<'s> CallGraph<'s> {
             }
         }
         Ok(out)
+    }
+
+    /// Other route keys the call behind a calls-route edge also matched (a tie split its confidence), sorted; empty
+    /// for a unique match and for other edges.
+    pub fn route_ties(&self, edge: &EdgeFact) -> Result<Vec<String>> {
+        if edge.kind != "calls-route" {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .store
+            .edges_from(&edge.from_id, Some(&["calls-route"]))?
+            .into_iter()
+            .filter(|e| {
+                e.provenance.start_line == edge.provenance.start_line && e.to_id != edge.to_id
+            })
+            .map(|e| e.to_id)
+            .collect())
     }
 
     fn closure(

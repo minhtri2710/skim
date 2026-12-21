@@ -8,11 +8,11 @@ use std::rc::Rc;
 use super::imports::{ImportEdge, import_edges};
 use super::packages::import_evidence;
 use crate::config::RulesConfig;
-use crate::js::{self, Value};
-use crate::jsre::JsRegex;
-use crate::merkle::strongly_connected_components;
-use crate::model::{FindingFact, Location, MODULE_NAME, finding_id};
 use crate::store::Store;
+use skim_core::js::{self, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::merkle::strongly_connected_components;
+use skim_core::model::{FindingFact, Location, MODULE_NAME, finding_id};
 
 /// The package.json dependency fields, for moreThanOneDependencyType (npm-bundled always comes with npm).
 const DECLARING: &[&str] = &["npm", "npm-dev", "npm-optional", "npm-peer"];
@@ -97,7 +97,7 @@ enum BackRef {
 
 impl BackRef {
     fn new(source: String) -> Self {
-        if !crate::re!(r"\$[1-9]").test(&source) {
+        if !skim_core::re!(r"\$[1-9]").test(&source) {
             return BackRef::Fixed(Rc::new(
                 JsRegex::new(&source, "").expect("validated regular expression"),
             ));
@@ -113,7 +113,7 @@ impl BackRef {
                 if let Some(re) = cache.borrow().get(&key) {
                     return re.clone();
                 }
-                let text = crate::re!(r"\$([1-9])", "g").replace_with(source, |m| {
+                let text = skim_core::re!(r"\$([1-9])", "g").replace_with(source, |m| {
                     let n: usize = m.get(1).unwrap_or_default().parse().unwrap_or(0);
                     escape_regex(groups.get(n).map_or("", String::as_str))
                 });
@@ -346,7 +346,7 @@ pub fn allowed_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Findi
             )
         })
         .collect();
-    let severity = severity_of(&config.0, "allowedSeverity");
+    let severity = config.rules().allowed_severity.as_str().to_owned();
     let permitted = |e: &ImportEdge| {
         rules
             .iter()
@@ -604,7 +604,7 @@ pub fn layer_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Finding
         })
         .collect();
     let layer_of = |file: &str| patterns.iter().position(|(_, re)| re.test(file));
-    let severity = severity_of(&config.0, "layerSeverity");
+    let severity = config.rules().layer_severity.as_str().to_owned();
     let mut out = Vec::new();
     for e in imports_of(store)? {
         let Some(to_file) = e.to_file.as_deref() else {
@@ -675,10 +675,10 @@ const SUGGESTED_EDGES: usize = 3;
 /// Import cycles: each strongly connected component of two or more files. Evidence names the shortest cycle through
 /// every member and, as advice, the imports most of those cycles share: cutting one breaks the most of them.
 pub fn cycle_findings(store: &Store, config: &RulesConfig) -> Result<Vec<FindingFact>, String> {
-    let Some(no_circular) = field(&config.0, "noCircular") else {
+    let Some(no_circular) = config.rules().no_circular else {
         return Ok(Vec::new());
     };
-    let severity = severity_of(no_circular, "severity");
+    let severity = no_circular.severity.as_str().to_owned();
     let edges: Vec<ImportEdge> = imports_of(store)?
         .into_iter()
         .filter(|e| e.to_file.is_some())
@@ -784,6 +784,20 @@ pub fn cycle_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Finding
                 ])
             })
             .collect();
+        // the imports a type-only edge erases do not exist at run time: the cycle is a runtime one only when the
+        // value imports alone still close a ring
+        let is_type_only = |e: &ImportEdge| e.dependency_types().iter().any(|t| t == "type-only");
+        let type_only_edges = inner_edges.iter().filter(|e| is_type_only(e)).count();
+        let mut value_graph: HashMap<String, Vec<String>> =
+            scc.iter().map(|f| (f.clone(), Vec::new())).collect();
+        for e in inner_edges.iter().filter(|e| !is_type_only(e)) {
+            if let Some(list) = value_graph.get_mut(&e.from) {
+                list.push(e.to_file.clone().unwrap());
+            }
+        }
+        let runtime_cycle = strongly_connected_components(&scc, &value_graph)
+            .iter()
+            .any(|c| c.len() >= 2);
         let first = &inner[0];
         let loc = Location {
             file: first.0.clone(),
@@ -820,6 +834,12 @@ pub fn cycle_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Finding
                     Value::Array(cycles.iter().map(|(_, c)| strs(c)).collect()),
                 ),
                 ("suggested", Value::Array(suggested)),
+                (
+                    "runtimeImports",
+                    Value::Number((inner_edges.len() - type_only_edges) as f64),
+                ),
+                ("typeOnlyImports", Value::Number(type_only_edges as f64)),
+                ("runtimeCycle", Value::Bool(runtime_cycle)),
             ]),
         });
     }

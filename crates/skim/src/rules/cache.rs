@@ -1,21 +1,38 @@
 //! Per-file results of one check phase (src/rules/cache.ts). A file's results are reused while its input hash is
 //! unchanged: the phase's settings with the file's content hash, or its Merkle hash where results depend on the
-//! files it imports. Rows of files the phase did not visit this run are dropped on save.
+//! files it imports. A phase that records which files an analysis read (taint) keeps their names with the row and one
+//! digest of the keys they had then; the row is reused while the digest of their keys now matches: an edit to a file
+//! the analysis never read leaves it alone. Rows of files the phase did not visit this run are dropped on save.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::js::{self, Value};
-use crate::model::sha256;
 use crate::store::{CheckCacheRow, Store};
+use skim_core::js::{self, Value};
+use skim_core::model::sha256;
 
 /// Bump when a cached phase's output changes for unchanged input, so every file is analyzed again once.
-const CHECK_CACHE_VERSION: u32 = 2;
+const CHECK_CACHE_VERSION: u32 = 3;
 
 /// Findings of a per-file phase, and the files it analyzed because their results were not cached.
 #[derive(Debug, Default)]
 pub struct PhaseFindings<T> {
     pub findings: Vec<T>,
     pub analyzed: Vec<String>,
+}
+
+/// One digest of the keys files have: None when one of them has none (it was removed).
+fn digest<'a>(
+    names: impl Iterator<Item = &'a str>,
+    keys: &HashMap<String, String>,
+) -> Option<String> {
+    let mut text = String::new();
+    for f in names {
+        text.push_str(f);
+        text.push('\0');
+        text.push_str(keys.get(f)?);
+        text.push('\n');
+    }
+    Some(sha256(&text))
 }
 
 pub struct CheckCache<'s> {
@@ -59,23 +76,60 @@ impl<'s> CheckCache<'s> {
 
     /// The cached results of a file, or None when they must be computed (and set).
     pub fn get(&mut self, file: &str, file_hash: &str) -> Option<Vec<Value>> {
+        self.get_reading(file, file_hash, &HashMap::new())
+    }
+
+    /// The cached results of a file whose analysis read other files: reused when its own hash is unchanged and every
+    /// file it read has the hash current gives for it.
+    pub fn get_reading(
+        &mut self,
+        file: &str,
+        file_hash: &str,
+        current: &HashMap<String, String>,
+    ) -> Option<Vec<Value>> {
         self.visited.insert(file.to_string());
         let (hash, results) = self.rows.get(file)?;
         if *hash != self.input_hash(file_hash) {
             return None;
         }
-        match js::parse_json(results) {
+        // a row is two header lines, the digest and the tab-joined files read, then the results as JSON: the header is
+        // checked without parsing them (a file name holding a tab or newline splits into names whose digest differs from the stored one: a miss, never a stale hit)
+        let mut lines = results.splitn(3, '\n');
+        let (stored, read, body) = (lines.next()?, lines.next()?, lines.next()?);
+        let names = read.split('\t').filter(|f| !f.is_empty());
+        if Some(stored) != digest(names, current).as_deref() {
+            return None;
+        }
+        match js::parse_json(body) {
             Ok(Value::Array(a)) => Some(a),
             _ => None,
         }
     }
 
     pub fn set(&mut self, file: &str, file_hash: &str, results: Vec<Value>) {
+        self.set_reading(file, file_hash, &BTreeSet::new(), &HashMap::new(), results);
+    }
+
+    /// Stores the results of a file with the files its analysis read; keys are what they have now.
+    pub fn set_reading(
+        &mut self,
+        file: &str,
+        file_hash: &str,
+        read: &BTreeSet<String>,
+        keys: &HashMap<String, String>,
+        results: Vec<Value>,
+    ) {
         self.visited.insert(file.to_string());
         self.analyzed.push(file.to_string());
         let hash = self.input_hash(file_hash);
-        self.fresh
-            .push((file.to_string(), hash, Value::Array(results).to_json()));
+        let digest = digest(read.iter().map(String::as_str), keys).unwrap_or_default();
+        let read = read
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\t");
+        let row = format!("{digest}\n{read}\n{}", Value::Array(results).to_json());
+        self.fresh.push((file.to_string(), hash, row));
     }
 
     pub fn save(&self) -> Result<(), String> {

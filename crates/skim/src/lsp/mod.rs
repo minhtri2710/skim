@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::fsx;
-use crate::js::{self, Value};
-use crate::model::{EdgeFact, Provenance, SymbolFact, sha256};
 use client::{LspClient, LspError};
+use skim_core::js::{self, Value};
+use skim_core::model::{EdgeFact, Provenance, SymbolFact, sha256};
 
 /// Languages with an LSP server configuration, and their LSP language ids, in the reference's key order.
 pub const LSP_LANGUAGES: &[(&str, &str)] = &[
@@ -118,6 +118,36 @@ fn server_identity(command: &[String]) -> Result<Option<String>, String> {
     )))
 }
 
+/// The LSP settings and server identity for a single language ("" when LSP is off or the language has no LSP
+/// server configuration). Allows callers to scope index invalidation per language rather than coupling all 5
+/// language server binaries together.
+pub fn lsp_salt_for_language(lsp: &Value, lang: &str) -> Result<String, String> {
+    let o = lsp.as_object();
+    if !matches!(o.and_then(|o| o.get("enabled")), Some(Value::Bool(true))) {
+        return Ok(String::new());
+    }
+    if lsp_language(lang).is_none() {
+        return Ok(String::new());
+    }
+    let server_cfg = o
+        .and_then(|o| o.get("servers"))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get(lang))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let command = command_of(lsp, lang);
+    let id = match server_identity(&command)? {
+        Some(s) => js::quote(&s),
+        None => "null".into(),
+    };
+    Ok(format!(
+        "[{},{},{}]",
+        js::quote(lang),
+        server_cfg.to_json(),
+        id
+    ))
+}
+
 /// The LSP settings and server identities that change extraction results, for the index salt ("" when off).
 pub fn lsp_salt(lsp: &Value) -> Result<String, String> {
     let o = lsp.as_object();
@@ -130,19 +160,7 @@ pub fn lsp_salt(lsp: &Value) -> Result<String, String> {
         .unwrap_or(Value::Object(js::Object::new()));
     let mut ids = Vec::new();
     for (lang, _) in LSP_LANGUAGES {
-        let configured = servers
-            .as_object()
-            .and_then(|s| s.get(lang))
-            .and_then(|s| s.as_object())
-            .and_then(|s| s.get("command"))
-            .and_then(Value::as_array);
-        let command: Vec<String> = match configured {
-            Some(c) => c
-                .iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect(),
-            None => default_server(lang).iter().map(|s| s.to_string()).collect(),
-        };
+        let command = command_of(lsp, lang);
         ids.push(match server_identity(&command)? {
             Some(s) => js::quote(&s),
             None => "null".into(),
@@ -189,6 +207,8 @@ pub struct LspResult {
     pub caveats: Vec<String>,
     /// Requests sent to language servers in this run (initialize and shutdown included).
     pub requests: i64,
+    /// Files whose text on disk is not the one of their content hash: nothing was asked or cached for them.
+    pub changed: Vec<String>,
 }
 
 /// The configured command of a language's server, or its default.
@@ -285,8 +305,8 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), String> {
             )
         })
         .collect();
-    std::fs::write(path, format!("{{\"files\":{{{}}}}}", body.join(",")))
-        .map_err(|e| fsx::message(&e, "open", Some(path)))
+    let payload = format!("{{\"files\":{{{}}}}}", body.join(","));
+    fsx::write_atomic(path, payload.as_bytes()).map_err(|e| fsx::message(&e, "open", Some(path)))
 }
 
 fn targets_of(answer: &Value) -> Option<Vec<Target>> {
@@ -491,12 +511,14 @@ pub fn resolve_with_lsp(
         superseded: HashSet::new(),
         caveats: Vec::new(),
         requests: 0,
+        changed: Vec::new(),
     };
     if !enabled(config) || sites.is_empty() {
         return Ok(result);
     }
     let cache_path = Path::new(workspace_root).join(SKIM_DIR).join(CACHE_FILE);
     let mut cache = read_cache(&cache_path);
+    let mut dirty = prune_cache(&mut cache, p);
     let mut by_lang: BTreeMap<&'static str, Vec<&LspSite>> = BTreeMap::new();
     for s in sites {
         let Some(lang) = (p.language)(&s.file).filter(|l| lsp_language(l).is_some()) else {
@@ -521,10 +543,13 @@ pub fn resolve_with_lsp(
             p,
             lang_sites,
             &mut cache,
+            &mut dirty,
             &mut result,
         )?;
     }
-    write_cache(&cache_path, &cache)?;
+    if dirty {
+        write_cache(&cache_path, &cache)?;
+    }
     // edges with one key are equal, so their order does not matter
     result.edges.sort_by(|a, b| {
         js::cmp_utf16(
@@ -533,6 +558,13 @@ pub fn resolve_with_lsp(
         )
     });
     Ok(result)
+}
+
+/// Drops entries whose source file is no longer in the workspace; returns true if anything was removed.
+fn prune_cache(cache: &mut Cache, p: &LspProject) -> bool {
+    let before = cache.len();
+    cache.retain(|file, _| (p.content_hash)(file).is_some());
+    cache.len() != before
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -544,6 +576,7 @@ fn resolve_language(
     p: &LspProject,
     sites: &[&LspSite],
     cache: &mut Cache,
+    dirty: &mut bool,
     result: &mut LspResult,
 ) -> Result<(), String> {
     let timeout_ms = number(config, "timeoutMs");
@@ -558,11 +591,8 @@ fn resolve_language(
     let mut failure: Option<String> = None;
     let run = || -> Result<(), String> {
         for file in files {
-            let key = sha256(&format!(
-                "[{},{}]",
-                js::quote(identity),
-                js::quote(&(p.content_hash)(file).unwrap_or_default())
-            ));
+            let hash = (p.content_hash)(file).unwrap_or_default();
+            let key = sha256(&format!("[{},{}]", js::quote(identity), js::quote(&hash)));
             let entry = match cache.get(file) {
                 Some((k, a)) if *k == key => a.clone(),
                 _ => js::Object::new(),
@@ -574,6 +604,13 @@ fn resolve_language(
                 .filter(|s| valid(answers.get(&pos(s)), p).is_none())
                 .collect();
             if !missing.is_empty() && failure.is_none() {
+                let abs = (p.abs_path)(file)?;
+                let text = fsx::read_utf8(Path::new(&abs))?;
+                // answers about another text than the hashed one would be cached under that hash
+                if sha256(&text) != hash {
+                    result.changed.push(file.to_string());
+                    continue;
+                }
                 if client.is_none() {
                     let mut c = LspClient::new(command, p.root, timeout_ms)?;
                     if let Err(e) = c.initialize(&crate::url::path_to_file_url(p.root)) {
@@ -585,13 +622,10 @@ fn resolve_language(
                 }
                 if failure.is_none() {
                     let c = client.as_mut().unwrap();
-                    let abs = (p.abs_path)(file)?;
                     let uri = crate::url::path_to_file_url(&abs);
-                    c.did_open(
-                        &uri,
-                        lsp_language(lang).unwrap(),
-                        &fsx::read_utf8(Path::new(&abs))?,
-                    );
+                    if let Err(e) = c.did_open(&uri, lsp_language(lang).unwrap(), &text) {
+                        failure = Some(describe(&e, timeout_ms));
+                    }
                     // one request per distinct position, the last site of a position kept, in first-seen order
                     let mut queue: Vec<&LspSite> = Vec::new();
                     for s in &missing {
@@ -605,6 +639,9 @@ fn resolve_language(
                     // each worker keeps one request in flight and takes the next site when it settles
                     let mut in_flight: Vec<(i64, &LspSite)> = Vec::new();
                     for _ in 0..workers {
+                        if failure.is_some() {
+                            break;
+                        }
                         if let Some(s) = queue.pop_front() {
                             match c.send_definition(&uri, s.name_line, s.name_col) {
                                 Ok(id) => in_flight.push((id, s)),
@@ -635,14 +672,18 @@ fn resolve_language(
                             }
                         }
                     }
-                    c.notify(
-                        "textDocument/didClose",
-                        js::parse_json(&format!(
-                            "{{\"textDocument\":{{\"uri\":{}}}}}",
-                            js::quote(&uri)
-                        ))
-                        .unwrap(),
-                    );
+                    if failure.is_none()
+                        && let Err(e) = c.notify(
+                            "textDocument/didClose",
+                            js::parse_json(&format!(
+                                "{{\"textDocument\":{{\"uri\":{}}}}}",
+                                js::quote(&uri)
+                            ))
+                            .unwrap(),
+                        )
+                    {
+                        failure = Some(describe(&e, timeout_ms));
+                    }
                 }
             }
             for s in file_sites {
@@ -650,7 +691,11 @@ fn resolve_language(
                     add_edges(s, &targets, p, result)?;
                 }
             }
-            cache.insert(file.to_string(), (key, answers));
+            let next_entry = (key, answers);
+            if cache.get(file) != Some(&next_entry) {
+                cache.insert(file.to_string(), next_entry);
+                *dirty = true;
+            }
         }
         Ok(())
     };
@@ -708,7 +753,7 @@ pub fn lsp_references(
             &uri,
             language_id,
             &fsx::read_utf8(Path::new(abs_path)).map_err(LspError::Failed)?,
-        );
+        )?;
         let locs = c
             .references(&uri, line, character)
             .map_err(LspError::Failed)?;
@@ -910,5 +955,73 @@ mod tests {
                 o.get("salt").unwrap().as_str().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn lsp_salt_for_language_isolates_unrelated_servers() {
+        let tmp = TmpDir::new("lsp-salt-lang");
+        let py = tmp.join("py-srv");
+        let go = tmp.join("go-srv");
+        std::fs::write(&py, "v1").unwrap();
+        std::fs::write(&go, "v1").unwrap();
+        std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let make_cfg = |py_bin: &Path, go_bin: &Path| {
+            js::parse_json(&format!(
+                r#"{{"enabled":true,"servers":{{"python":{{"command":[{}]}},"go":{{"command":[{}]}}}}}}"#,
+                js::quote(&py_bin.to_string_lossy()),
+                js::quote(&go_bin.to_string_lossy()),
+            ))
+            .unwrap()
+        };
+        let cfg1 = make_cfg(&py, &go);
+        let py_salt_1 = lsp_salt_for_language(&cfg1, "python").unwrap();
+        let go_salt_1 = lsp_salt_for_language(&cfg1, "go").unwrap();
+        assert!(!py_salt_1.is_empty());
+        assert!(!go_salt_1.is_empty());
+        assert!(
+            lsp_salt_for_language(&cfg1, "typescript")
+                .unwrap()
+                .is_empty()
+        );
+
+        // Changing the Go binary invalidates Go's salt without touching Python's salt.
+        std::fs::write(&go, "v2-longer").unwrap();
+        let py_salt_2 = lsp_salt_for_language(&cfg1, "python").unwrap();
+        let go_salt_2 = lsp_salt_for_language(&cfg1, "go").unwrap();
+        assert_eq!(py_salt_1, py_salt_2);
+        assert_ne!(go_salt_1, go_salt_2);
+    }
+
+    #[test]
+    fn cache_prunes_deleted_files_and_skips_write_when_clean() {
+        let tmp = TmpDir::new("lsp-cache-dirty");
+        let root = tmp.to_string_lossy().into_owned();
+        let cache_path = tmp.join(SKIM_DIR).join(CACHE_FILE);
+        let mut initial = Cache::new();
+        initial.insert(
+            "gone.py".to_string(),
+            ("k-gone".to_string(), js::Object::new()),
+        );
+        initial.insert(
+            "keep.py".to_string(),
+            ("k-keep".to_string(), js::Object::new()),
+        );
+        write_cache(&cache_path, &initial).unwrap();
+
+        let p = LspProject {
+            root: &root,
+            abs_path: &|f| Ok(format!("{root}/{f}")),
+            from_absolute: &|_| None,
+            symbols: &|_| Ok(Vec::new()),
+            content_hash: &|f| (f == "keep.py").then(|| "h-keep".to_string()),
+            language: &|_| Some("python"),
+        };
+        let mut loaded = read_cache(&cache_path);
+        assert!(prune_cache(&mut loaded, &p));
+        assert!(!loaded.contains_key("gone.py"));
+        assert!(loaded.contains_key("keep.py"));
+        // A second prune with no deleted files is clean.
+        assert!(!prune_cache(&mut loaded, &p));
     }
 }

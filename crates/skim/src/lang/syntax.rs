@@ -15,19 +15,21 @@ use super::catalog::{
 };
 use super::layout::{PackageLayout, dir_of, is_sibling, package_ext};
 use super::occurrences::{Occurrence, collect_occurrences, field_decls, range_of};
+use super::overload::{self, Fit};
 use super::scope::{
-    DefScope, DefView, Expr, FileScopes, Local, TypeRef, analyze_scopes, expr_of, implicit_this,
+    DefScope, DefView, Expr, FileScopes, Local, Slot, TypeRef, analyze_scopes, expr_of,
+    implicit_this, operands,
 };
 use super::specs::{LanguageSpec, try_spec};
 use super::tree::{self, Node};
-use crate::js;
 use crate::lsp::LspSite;
-use crate::model::{
+use skim_core::js;
+use skim_core::model::{
     DYNAMIC_MEMBER_ACCESS, EdgeFact, EffectFact, EntryPointFact, MODULE_NAME, Provenance, Range,
     RefFact, SymbolFact, module_id, sha256, symbol_id,
 };
-use crate::sort::sort_by;
-use crate::{keys, re};
+use skim_core::sort::sort_by;
+use skim_core::{keys, re};
 
 /// Confidence of call edges from the scope resolver (provenance "scope").
 pub const TYPED_CONFIDENCE: f64 = 0.85;
@@ -125,6 +127,8 @@ struct Call {
     def: Option<usize>,
     range: Range,
     args: Vec<Arg>,
+    /// One operand per argument (scope::operands), for picking among overloads.
+    operands: Vec<Option<Expr>>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +146,8 @@ struct FieldDef {
 struct ParsedFile {
     file: String,
     lang: &'static str,
+    /// sha256 of the text parsed.
+    hash: String,
     lines: i64,
     last_col: i64,
     defs: Vec<Rc<Def>>,
@@ -212,7 +218,9 @@ struct Site {
     opaque: bool,
     name: String,
     pos: usize,
-    args: usize,
+    /// One operand per argument; for a method named as a handler (call false) no arguments are known.
+    args: Vec<Option<Expr>>,
+    call: bool,
     is_new: bool,
 }
 
@@ -489,7 +497,8 @@ fn site_of(call: &Call) -> Site {
         opaque: call.opaque,
         name: call.callee.clone(),
         pos: call.pos,
-        args: call.args.len(),
+        args: call.operands.clone(),
+        call: true,
         is_new: call.is_new,
     }
 }
@@ -506,7 +515,7 @@ pub fn syntax_salt_inputs(files: &[String]) -> Vec<String> {
 }
 
 fn lang_of(file: &str) -> Option<&'static str> {
-    super::language_of(file).and_then(|l| l.name())
+    super::language_of(file)
 }
 
 fn edge(
@@ -681,6 +690,31 @@ impl SyntaxProject {
             }),
             _ => None,
         }
+    }
+
+    /// What other files can see of a file: its definitions with their scope facts (types, bases, field slots, return
+    /// expressions), fields, imports and bindings, and its local bindings. Calls and occurrences are the file's own
+    /// facts, and a body hash is only the file's. Byte offsets are only ever compared with each other (containment and
+    /// order inside one file), so each is replaced by its rank among the file's offsets: an edit that moves them all,
+    /// or changes a body without changing what scope analysis recorded, leaves the hash alone. Of the ranges only a
+    /// definition's first line stays: the one fact another file's edges take from it (structural overrides).
+    pub fn interface_hash(&self, file: &str) -> String {
+        let p = self.file(file);
+        let mut offsets: Vec<usize> = Vec::new();
+        interface_text(&p, &mut |x| {
+            offsets.push(x);
+            String::new()
+        });
+        offsets.sort_unstable();
+        offsets.dedup();
+        sha256(&interface_text(&p, &mut |x| {
+            offsets.binary_search(&x).map_or(0, |i| i + 1).to_string()
+        }))
+    }
+
+    /// sha256 of the text of a file its facts come from (parses the file).
+    pub fn source_hash(&self, file: &str) -> String {
+        self.file(file).hash.clone()
     }
 
     /// Project files a file depends on: resolved imports plus same-package files (Go, Java).
@@ -1069,7 +1103,8 @@ impl SyntaxProject {
                                 opaque: false,
                                 name: hname.clone(),
                                 pos: call.pos,
-                                args: 0,
+                                args: vec![],
+                                call: false,
                                 is_new: false,
                             },
                             0,
@@ -1181,6 +1216,7 @@ impl SyntaxProject {
         ParsedFile {
             file: file.into(),
             lang,
+            hash: sha256(&text),
             lines: lines.len() as i64,
             last_col: lines
                 .last()
@@ -1326,6 +1362,11 @@ impl SyntaxProject {
             }
             used.insert(qualified.clone());
             let nested_in_function = stack.iter().any(|s| s.2 == "function");
+            // a member is exported only when its enclosing class is
+            let owner_exported = parent
+                .as_ref()
+                .and_then(|(pr, _, _)| def_index.get(pr))
+                .is_none_or(|&i| out[i].exported);
             let body = raw.node.field(spec.body_field);
             let node_text = raw.node.text();
             let head = match body {
@@ -1348,7 +1389,9 @@ impl SyntaxProject {
                 range,
                 start: raw.node.start(),
                 end: raw.end,
-                exported: !nested_in_function && (spec.exported)(&raw.node, &name),
+                exported: !nested_in_function
+                    && owner_exported
+                    && (spec.exported)(&raw.node, &name),
                 signature: js::slice_utf16(&sig, 0, 200),
                 body_hash: String::new(),
                 owner,
@@ -1431,7 +1474,7 @@ impl SyntaxProject {
                 name: name.clone(),
                 owner: owner.qualified.clone(),
                 range: range_of(&decl),
-                exported: (spec.exported)(&decl, &name),
+                exported: owner.exported && (spec.exported)(&decl, &name),
                 signature: js::slice_utf16(&sig, 0, 200),
                 body_hash: sha256(&text),
                 decorators: decorators(decl).into_iter().map(|d| d.name).collect(),
@@ -1525,6 +1568,7 @@ impl SyntaxProject {
                 def,
                 range,
                 args: args_of(args_node),
+                operands: operands(lang, args_node, spec.self_names),
             });
         }
         sort_by(out, |c| keys![c.line, c.start_col, &c.callee])
@@ -2939,7 +2983,7 @@ impl SyntaxProject {
                         }),
                     ));
                 }
-                let m = self.members(&cref, name, -1, 0);
+                let m = self.members(&cref, name, Want::Any, 0);
                 if m.hits.len() != 1 {
                     return None;
                 }
@@ -3536,9 +3580,13 @@ impl SyntaxProject {
             .collect()
     }
 
-    /// Methods named name of a class or its nearest ancestor that has one.
-    fn members(&self, cref: &ClassRef, name: &str, args: i64, depth: usize) -> Members {
+    /// Methods named name of a class or its nearest ancestor that has one; for a Java call, the one overload of the
+    /// class and its ancestors the arguments select (none and ambiguous when that is not certain).
+    fn members(&self, cref: &ClassRef, name: &str, want: Want, depth: usize) -> Members {
         let lineage = self.lineage(cref, depth);
+        if let Want::Java { p, args } = want {
+            return self.java_members(&lineage, name, p, args, depth);
+        }
         for (r, level) in &lineage {
             let mut hits: Vec<ClassRef> = if lang_of(&r.file) == Some("go") {
                 self.package_methods(r, "go")
@@ -3552,26 +3600,35 @@ impl SyntaxProject {
                         && d.name == name
                 })
             };
+            if let Want::Overridden(params) = want {
+                hits.retain(|h| same_parameters(&h.def.scope.params, params));
+            }
             if hits.is_empty() {
                 continue;
             }
-            let exact: Vec<ClassRef> = hits
-                .iter()
-                .filter(|h| h.def.scope.params as i64 == args)
-                .cloned()
-                .collect();
-            if !exact.is_empty() {
-                hits = exact;
+            if let Want::Arity(args) = want {
+                let exact: Vec<ClassRef> = hits
+                    .iter()
+                    .filter(|h| h.def.scope.params.len() == args)
+                    .cloned()
+                    .collect();
+                if !exact.is_empty() {
+                    hits = exact;
+                }
             }
-            let dispatch = r.def.scope.cls.as_ref().is_some_and(|c| c.iface)
-                || hits.iter().any(|h| h.def.scope.is_abstract);
+            let dispatch = level_dispatch(r, &hits);
             return Members {
                 hits,
                 level: *level,
                 dispatch,
                 ext: None,
+                ambiguous: false,
             };
         }
+        self.no_members(&lineage, depth)
+    }
+
+    fn no_members(&self, lineage: &[(ClassRef, usize)], depth: usize) -> Members {
         let ext = lineage
             .iter()
             .flat_map(|(r, _)| self.bases(r, depth))
@@ -3584,6 +3641,300 @@ impl SyntaxProject {
             level: 0,
             dispatch: false,
             ext,
+            ambiguous: false,
+        }
+    }
+
+    /// The overload a Java call selects among the methods named name of a class and its ancestors (a method an
+    /// ancestor declares with the parameters of a nearer one is the one it overrides).
+    fn java_members(
+        &self,
+        lineage: &[(ClassRef, usize)],
+        name: &str,
+        p: &ParsedFile,
+        args: &[Option<Expr>],
+        depth: usize,
+    ) -> Members {
+        let mut cands: Vec<(ClassRef, usize, bool)> = Vec::new();
+        for (r, level) in lineage {
+            let hits = self.find(std::slice::from_ref(&r.file), |d| {
+                d.kind == "method"
+                    && d.owner.as_deref() == Some(r.def.qualified.as_str())
+                    && d.name == name
+            });
+            let dispatch = level_dispatch(r, &hits);
+            for h in hits {
+                if !cands
+                    .iter()
+                    .any(|(c, _, _)| same_parameters(&c.def.scope.params, &h.def.scope.params))
+                {
+                    cands.push((h, *level, dispatch));
+                }
+            }
+        }
+        if cands.is_empty() {
+            return self.no_members(lineage, depth);
+        }
+        let chosen = if cands.len() == 1 {
+            Some(0)
+        } else {
+            let types: Vec<Vec<PType>> = cands
+                .iter()
+                .map(|(h, _, _)| self.param_types(h, depth))
+                .collect();
+            let list: Vec<overload::Candidate<PType>> = cands
+                .iter()
+                .zip(&types)
+                .map(|((h, _, _), t)| overload::Candidate {
+                    params: t,
+                    variadic: h.def.scope.variadic,
+                })
+                .collect();
+            let arg_types: Vec<ArgTy> = args.iter().map(|a| self.arg_type(p, a, depth)).collect();
+            match overload::select(
+                &list,
+                args.len(),
+                |i, slot, phase| self.fits(&arg_types[i], slot, phase),
+                |a, b| self.narrower(a, b),
+            ) {
+                overload::Choice::One(i) => Some(i),
+                overload::Choice::Ambiguous => None,
+                // none of the project's methods takes these arguments: one of an external base, when there is one
+                overload::Choice::Inapplicable => {
+                    let m = self.no_members(lineage, depth);
+                    if m.ext.is_some() {
+                        return m;
+                    }
+                    None
+                }
+            }
+        };
+        match chosen {
+            Some(i) => {
+                let (h, level, dispatch) = cands.swap_remove(i);
+                Members {
+                    hits: vec![h],
+                    level,
+                    dispatch,
+                    ext: None,
+                    ambiguous: false,
+                }
+            }
+            None => Members {
+                hits: vec![],
+                level: 0,
+                dispatch: false,
+                ext: None,
+                ambiguous: true,
+            },
+        }
+    }
+
+    /// The parameter types of a Java method, resolved in its own file.
+    fn param_types(&self, h: &ClassRef, depth: usize) -> Vec<PType> {
+        let q = self.file(&h.file);
+        h.def
+            .scope
+            .params
+            .iter()
+            .map(|t| match t {
+                None => PType::Unknown,
+                Some(t) if t.qualifier.is_none() && overload::primitive(&t.name) => {
+                    PType::Prim(t.name.clone())
+                }
+                Some(t) => PType::Ref {
+                    name: t.name.clone(),
+                    val: self.resolve_type(&q, t, h.def.start + 1, depth + 1),
+                },
+            })
+            .collect()
+    }
+
+    /// What the index knows of the type of a Java argument.
+    fn arg_type(&self, p: &ParsedFile, e: &Option<Expr>, depth: usize) -> ArgTy {
+        let Some(e) = e else {
+            return ArgTy::Unknown;
+        };
+        if depth > MAX_INFER_DEPTH {
+            return ArgTy::Unknown;
+        }
+        let prim = |t: Option<&TypeRef>| {
+            t.filter(|t| t.qualifier.is_none() && overload::primitive(&t.name))
+                .map(|t| ArgTy::Prim(t.name.clone()))
+        };
+        let declared = match e {
+            Expr::Typed { ty, .. } if ty.qualifier.is_none() && ty.name == "null" => {
+                return ArgTy::Null;
+            }
+            Expr::Typed { ty, .. } => prim(Some(ty)),
+            Expr::Name { name, pos } => match self.local_at(p, name, *pos) {
+                Some(l) => prim(l.ty.as_ref()),
+                None => enclosing(p, *pos)
+                    .filter(|d| d.kind == "method")
+                    .and_then(|_| self.owner_at(p, *pos))
+                    .and_then(|o| prim(self.field_type(&o, name, depth).as_ref())),
+            },
+            Expr::Field { of, name, .. } => match self.type_of(p, of, depth + 1) {
+                Some(Val::Class { cref, .. }) => prim(self.field_type(&cref, name, depth).as_ref()),
+                _ => None,
+            },
+            Expr::Op { op, of, .. } => {
+                let of: Vec<ArgTy> = of.iter().map(|o| self.arg_type(p, o, depth + 1)).collect();
+                return java_operator(op, &of);
+            }
+            Expr::Call {
+                recv,
+                name,
+                pos,
+                args,
+            } => {
+                let r = self.resolve(
+                    p,
+                    &Site {
+                        recv: recv.as_deref().cloned(),
+                        opaque: false,
+                        name: name.clone(),
+                        pos: *pos,
+                        args: args.clone(),
+                        call: true,
+                        is_new: false,
+                    },
+                    depth + 1,
+                );
+                match r.hits.as_slice() {
+                    [h] if !r.ambiguous => prim(h.def.scope.returns.as_ref()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        declared.unwrap_or_else(|| match self.type_of(p, e, depth + 1) {
+            Some(v) => ArgTy::Val(v),
+            None => ArgTy::Unknown,
+        })
+    }
+
+    /// The declared type of the first typed slot of a field of a class or its ancestors.
+    fn field_type(&self, cref: &ClassRef, name: &str, depth: usize) -> Option<TypeRef> {
+        self.lineage(cref, depth).into_iter().find_map(|(r, _)| {
+            r.def
+                .scope
+                .cls
+                .as_ref()
+                .and_then(|c| c.fields.get(name))
+                .and_then(|slots| slots.iter().find_map(|s| s.ty.clone()))
+        })
+    }
+
+    /// Whether every ancestor of a class is a project class skim resolved, so its supertypes are all known.
+    fn closed_lineage(&self, cref: &ClassRef, depth: usize) -> bool {
+        self.lineage(cref, depth).iter().all(|(r, _)| {
+            let declared = r.def.scope.cls.as_ref().map_or(0, |c| c.bases.len());
+            let bases = self.bases(r, depth);
+            bases.len() == declared && bases.iter().all(|b| matches!(b, Val::Class { .. }))
+        })
+    }
+
+    fn is_subclass(&self, a: &ClassRef, b: &ClassRef, depth: usize) -> bool {
+        self.lineage(a, depth)
+            .iter()
+            .any(|(r, _)| r.file == b.file && r.def.qualified == b.def.qualified)
+    }
+
+    /// Whether a Java argument can be passed to a parameter in a phase of overload resolution.
+    fn fits(&self, arg: &ArgTy, slot: overload::Slot<PType>, phase: overload::Phase) -> Fit {
+        use overload::{Phase, Slot, boxed, final_lang, lang_is, unboxed, widens};
+        let yes = |b: bool| if b { Fit::Yes } else { Fit::No };
+        let known = |b: Option<bool>| b.map_or(Fit::Maybe, yes);
+        let wrapper = |v: &Val| match v {
+            Val::Ext {
+                ty: Some(t),
+                value: true,
+                ..
+            } if final_lang(last_after(t, '.')) => Some(last_after(t, '.').to_string()),
+            _ => None,
+        };
+        match slot {
+            // a varargs parameter given one argument in a fixed-arity phase: an array or null
+            Slot::Array => match arg {
+                ArgTy::Null => Fit::Yes,
+                ArgTy::Prim(_) | ArgTy::Val(Val::Class { .. }) => Fit::No,
+                ArgTy::Val(v) if wrapper(v).is_some() => Fit::No,
+                _ => Fit::Maybe,
+            },
+            Slot::Of(PType::Unknown) => Fit::Maybe,
+            Slot::Of(PType::Prim(to)) => match arg {
+                ArgTy::Prim(from) => yes(widens(from, to)),
+                ArgTy::Null | ArgTy::Val(Val::Class { .. }) => Fit::No,
+                ArgTy::Val(v) => match wrapper(v) {
+                    Some(w) => match unboxed(&w) {
+                        Some(from) => yes(phase != Phase::Strict && widens(from, to)),
+                        None => Fit::No,
+                    },
+                    None => Fit::Maybe,
+                },
+                ArgTy::Unknown => Fit::Maybe,
+            },
+            Slot::Of(PType::Ref { name, val }) => match arg {
+                ArgTy::Null => Fit::Yes,
+                ArgTy::Prim(from) => {
+                    if phase == Phase::Strict || matches!(val, Some(Val::Class { .. })) {
+                        Fit::No
+                    } else {
+                        known(boxed(from).and_then(|b| lang_is(b, name)))
+                    }
+                }
+                ArgTy::Val(Val::Class { cref, .. }) => match val {
+                    Some(Val::Class { cref: to, .. }) => {
+                        if self.is_subclass(cref, to, 0) {
+                            Fit::Yes
+                        } else if self.closed_lineage(cref, 0) {
+                            Fit::No
+                        } else {
+                            Fit::Maybe
+                        }
+                    }
+                    _ if name == "Object" => Fit::Yes,
+                    _ if final_lang(name) => Fit::No,
+                    _ => Fit::Maybe,
+                },
+                ArgTy::Val(v) => match wrapper(v) {
+                    Some(_) if matches!(val, Some(Val::Class { .. })) => Fit::No,
+                    Some(w) => known(lang_is(&w, name)),
+                    None => Fit::Maybe,
+                },
+                ArgTy::Unknown => Fit::Maybe,
+            },
+        }
+    }
+
+    /// Whether parameter type a is a subtype of b, as far as the index knows (false when it does not).
+    fn narrower(&self, a: &PType, b: &PType) -> bool {
+        use overload::{final_lang, lang_is, widens};
+        match (a, b) {
+            (PType::Prim(x), PType::Prim(y)) => widens(x, y),
+            (PType::Ref { .. }, PType::Ref { name, .. }) if name == "Object" => true,
+            (
+                PType::Ref {
+                    val: Some(Val::Class { cref: x, .. }),
+                    ..
+                },
+                PType::Ref {
+                    val: Some(Val::Class { cref: y, .. }),
+                    ..
+                },
+            ) => self.is_subclass(x, y, 0),
+            (
+                PType::Ref {
+                    name: x,
+                    val: Some(u @ Val::Ext { .. }),
+                },
+                PType::Ref {
+                    name: y,
+                    val: Some(v @ Val::Ext { .. }),
+                },
+            ) => same_val(u, v) || (final_lang(x) && lang_is(x, y) == Some(true)),
+            _ => false,
         }
     }
 
@@ -3737,6 +4088,11 @@ impl SyntaxProject {
             Expr::New { ty, pos } | Expr::Typed { ty, pos } => {
                 self.resolve_type(p, ty, *pos, depth + 1)
             }
+            // a String concatenation is a java.lang.String; other operators yield primitives
+            Expr::Op { .. } => match self.arg_type(p, &Some(e.clone()), depth + 1) {
+                ArgTy::Val(v) => Some(v),
+                _ => None,
+            },
             Expr::Call {
                 recv,
                 name,
@@ -3773,7 +4129,8 @@ impl SyntaxProject {
                         opaque: false,
                         name: name.clone(),
                         pos: *pos,
-                        args: *args,
+                        args: args.clone(),
+                        call: true,
                         is_new: false,
                     },
                     depth + 1,
@@ -3884,6 +4241,7 @@ impl SyntaxProject {
 
     fn via_members(
         &self,
+        p: &ParsedFile,
         cref: &ClassRef,
         site: &Site,
         conf: f64,
@@ -3904,8 +4262,26 @@ impl SyntaxProject {
         } else {
             vec![cref.clone()]
         };
+        let want = if p.lang == "java" && site.call {
+            Want::Java {
+                p,
+                args: &site.args,
+            }
+        } else {
+            Want::Arity(site.args.len())
+        };
         for s in start {
-            let m = self.members(&s, &site.name, site.args as i64, depth + 1);
+            let m = self.members(&s, &site.name, want, depth + 1);
+            if m.ambiguous {
+                return Resolution {
+                    ambiguous: true,
+                    detail: format!(
+                        "overloads of {} named {}, the arguments do not settle which",
+                        s.def.qualified, site.name
+                    ),
+                    ..none()
+                };
+            }
             if m.hits.is_empty() {
                 if m.ext.is_some() {
                     return Resolution {
@@ -4009,7 +4385,7 @@ impl SyntaxProject {
         if hits.len() > 1 {
             let exact: Vec<ClassRef> = hits
                 .iter()
-                .filter(|h| h.def.scope.params as i64 == args)
+                .filter(|h| h.def.scope.params.len() as i64 == args)
                 .cloned()
                 .collect();
             if !exact.is_empty() {
@@ -4042,7 +4418,7 @@ impl SyntaxProject {
             return none();
         }
         let (name, pos) = (site.name.as_str(), site.pos);
-        let args = site.args as i64;
+        let args = site.args.len() as i64;
         if site.is_new {
             let (refs, ext) = self.find_class(p, name, pos);
             return self
@@ -4064,8 +4440,8 @@ impl SyntaxProject {
                 && encl.is_some_and(|e| e.kind == "method" || e.kind == "class")
                 && let Some(owner) = self.owner_at(p, pos)
             {
-                let r = self.via_members(&owner, site, 1.0, false, depth);
-                if !r.targets.is_empty() {
+                let r = self.via_members(p, &owner, site, 1.0, false, depth);
+                if !r.targets.is_empty() || r.ambiguous {
                     return r;
                 }
             }
@@ -4136,8 +4512,8 @@ impl SyntaxProject {
             let Some(owner) = self.owner_at(p, pos) else {
                 return self.by_name(p, site);
             };
-            let r = self.via_members(&owner, site, 1.0, is_super, depth);
-            return if !r.targets.is_empty() || r.module.is_some() {
+            let r = self.via_members(p, &owner, site, 1.0, is_super, depth);
+            return if !r.targets.is_empty() || r.module.is_some() || r.ambiguous {
                 r
             } else if !is_super {
                 self.by_name(p, site)
@@ -4182,7 +4558,7 @@ impl SyntaxProject {
                             }),
                         };
                         if cls.len() == 1 {
-                            let r = self.via_members(&cls[0], site, 1.0, false, depth);
+                            let r = self.via_members(p, &cls[0], site, 1.0, false, depth);
                             if !r.targets.is_empty() {
                                 return Resolution {
                                     detail: "module member".into(),
@@ -4192,7 +4568,7 @@ impl SyntaxProject {
                         }
                     }
                 }
-                let hits = self.top_level(p, files, name, site.args as i64);
+                let hits = self.top_level(p, files, name, site.args.len() as i64);
                 self.one(hits, TYPED_CONFIDENCE, "module member", name)
                     .unwrap_or_else(|| match ext {
                         Some(e) => self.ext(e, name, TYPED_CONFIDENCE, "module member (external)"),
@@ -4226,8 +4602,8 @@ impl SyntaxProject {
                 is_static,
                 conf,
             } => {
-                let r = self.via_members(cref, site, *conf, false, depth);
-                if !r.targets.is_empty() || r.module.is_some() {
+                let r = self.via_members(p, cref, site, *conf, false, depth);
+                if !r.targets.is_empty() || r.module.is_some() || r.ambiguous {
                     return r;
                 }
                 if *is_static && name == "new" {
@@ -4287,7 +4663,12 @@ impl SyntaxProject {
                 let Val::Class { cref: bref, .. } = b else {
                     continue;
                 };
-                let m = self.members(&bref, &d.name, d.scope.params as i64, 1);
+                let want = if p.lang == "java" {
+                    Want::Overridden(&d.scope.params)
+                } else {
+                    Want::Arity(d.scope.params.len())
+                };
+                let m = self.members(&bref, &d.name, want, 1);
                 for h in m.hits {
                     out.push(Override {
                         from_id: symbol_id(&p.file, &d.qualified),
@@ -4426,6 +4807,115 @@ struct Members {
     level: usize,
     dispatch: bool,
     ext: Option<String>,
+    /// Several methods could be the one called and the arguments do not settle which.
+    ambiguous: bool,
+}
+
+/// Which same-name methods members keeps.
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    /// Every one.
+    Any,
+    /// Those of this parameter count, when there are any.
+    Arity(usize),
+    /// Those a Java method with these parameters overrides.
+    Overridden(&'a [Option<TypeRef>]),
+    /// The one overload a Java call with these arguments selects.
+    Java {
+        p: &'a ParsedFile,
+        args: &'a [Option<Expr>],
+    },
+}
+
+/// A Java parameter type for overload selection.
+enum PType {
+    /// Not written or a type variable.
+    Unknown,
+    Prim(String),
+    Ref {
+        name: String,
+        val: Option<Val>,
+    },
+}
+
+/// What the index knows of the type of a Java argument.
+enum ArgTy {
+    Unknown,
+    Null,
+    Prim(String),
+    Val(Val),
+}
+
+/// The type of a Java operator expression from the types of its operands (JLS 15.15-15.24): comparisons and logic
+/// are boolean, + with a String is a String, arithmetic is the promoted type of its numeric operands.
+fn java_operator(op: &str, of: &[ArgTy]) -> ArgTy {
+    let string = |a: &ArgTy| matches!(a, ArgTy::Val(Val::Ext { ty: Some(t), value: true, .. }) if last_after(t, '.') == "String");
+    // a numeric operand as a primitive: a wrapper unboxes
+    let numeric = |a: &ArgTy| -> Option<&'static str> {
+        let name = match a {
+            ArgTy::Prim(p) => p.as_str(),
+            ArgTy::Val(Val::Ext {
+                ty: Some(t),
+                value: true,
+                ..
+            }) => overload::unboxed(last_after(t, '.'))?,
+            _ => return None,
+        };
+        ["byte", "short", "char", "int", "long", "float", "double"]
+            .into_iter()
+            .find(|p| *p == name)
+    };
+    let promoted = |ts: &[&'static str]| {
+        ["double", "float", "long"]
+            .into_iter()
+            .find(|w| ts.contains(w))
+            .unwrap_or("int")
+    };
+    match op {
+        "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" | "!" | "instanceof" => {
+            ArgTy::Prim("boolean".into())
+        }
+        "+" if of.len() == 2 && of.iter().any(string) => {
+            of.iter()
+                .find(|a| string(a))
+                .map_or(ArgTy::Unknown, |a| match a {
+                    ArgTy::Val(v) => ArgTy::Val(v.clone()),
+                    _ => ArgTy::Unknown,
+                })
+        }
+        "<<" | ">>" | ">>>" => match of.first().and_then(numeric) {
+            Some(t) => ArgTy::Prim(promoted(&[t]).into()),
+            None => ArgTy::Unknown,
+        },
+        "+" | "-" | "*" | "/" | "%" | "~" | "&" | "|" | "^" => {
+            let ts: Option<Vec<&'static str>> = of.iter().map(numeric).collect();
+            match ts {
+                Some(ts) if !ts.is_empty() => ArgTy::Prim(promoted(&ts).into()),
+                _ => ArgTy::Unknown,
+            }
+        }
+        _ => ArgTy::Unknown,
+    }
+}
+
+/// Calls through an interface or abstract member dispatch to implementations.
+fn level_dispatch(r: &ClassRef, hits: &[ClassRef]) -> bool {
+    r.def.scope.cls.as_ref().is_some_and(|c| c.iface)
+        || hits.iter().any(|h| h.def.scope.is_abstract)
+}
+
+/// Whether a Java method with parameters b overrides (or is overridden by) one with parameters a: the same arity and
+/// at each position the same type, or a reference type against an unknown one (a type variable).
+fn same_parameters(a: &[Option<TypeRef>], b: &[Option<TypeRef>]) -> bool {
+    let reference = |t: &Option<TypeRef>| {
+        t.as_ref()
+            .is_none_or(|t| t.qualifier.is_some() || !overload::primitive(&t.name))
+    };
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (Some(x), Some(y)) => x.name == y.name,
+            _ => reference(x) && reference(y),
+        })
 }
 
 fn only(hits: &[ClassRef]) -> Option<String> {
@@ -4434,6 +4924,133 @@ fn only(hits: &[ClassRef]) -> Option<String> {
     } else {
         None
     }
+}
+
+fn expr_text(e: &Expr, at: &mut dyn FnMut(usize) -> String) -> String {
+    match e {
+        Expr::Name { name, pos } => format!("N({name:?},{})", at(*pos)),
+        Expr::This { pos } => format!("T({})", at(*pos)),
+        Expr::Super { pos } => format!("S({})", at(*pos)),
+        Expr::Field { of, name, pos } => format!("F({},{name:?},{})", expr_text(of, at), at(*pos)),
+        Expr::Call {
+            recv,
+            name,
+            pos,
+            args,
+        } => {
+            let args: Vec<String> = args
+                .iter()
+                .map(|a| a.as_ref().map_or(String::new(), |e| expr_text(e, at)))
+                .collect();
+            format!(
+                "C({},{name:?},{},[{}])",
+                recv.as_ref().map_or(String::new(), |r| expr_text(r, at)),
+                at(*pos),
+                args.join(",")
+            )
+        }
+        Expr::New { ty, pos } => format!("W({ty:?},{})", at(*pos)),
+        Expr::Typed { ty, pos } => format!("Y({ty:?},{})", at(*pos)),
+        Expr::Op { op, of, pos } => {
+            let of: Vec<String> = of
+                .iter()
+                .map(|a| a.as_ref().map_or(String::new(), |e| expr_text(e, at)))
+                .collect();
+            format!("O({op:?},[{}],{})", of.join(","), at(*pos))
+        }
+    }
+}
+
+fn slot_text(s: &Slot, at: &mut dyn FnMut(usize) -> String) -> String {
+    format!(
+        "({:?},{})",
+        s.ty,
+        s.init.as_ref().map_or(String::new(), |e| expr_text(e, at))
+    )
+}
+
+/// The text interface_hash hashes, with at(offset) standing for each byte offset it holds.
+fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String {
+    let mut out = format!("{}|{:?}\n", p.lang, p.module_table);
+    for d in &p.defs {
+        let sc = &d.scope;
+        let cls = sc.cls.as_ref().map(|c| {
+            let fields: Vec<String> = c
+                .fields
+                .iter()
+                .map(|(k, v)| {
+                    let slots: Vec<String> = v.iter().map(|s| slot_text(s, at)).collect();
+                    format!("{k:?}:[{}]", slots.join(","))
+                })
+                .collect();
+            format!("{:?},{},{{{}}}", c.bases, c.iface, fields.join(","))
+        });
+        // returned expressions type a call only where no return type is declared
+        let returns: Vec<String> = match sc.returns {
+            None => sc.return_exprs.iter().map(|e| expr_text(e, at)).collect(),
+            Some(_) => vec![],
+        };
+        // the line a structural override (Go, Python) takes from a definition in another file
+        let line = if matches!(p.lang, "go" | "python") {
+            d.range.start_line
+        } else {
+            0
+        };
+        out.push_str(&format!(
+            "D {:?},{:?},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{},{:?},{},{:?},[{}]\n",
+            d.qualified,
+            d.name,
+            d.kind,
+            line,
+            at(d.start),
+            at(d.start + 1),
+            at(d.end),
+            d.exported,
+            d.signature,
+            d.owner,
+            d.decorators,
+            sc.returns,
+            sc.is_abstract,
+            sc.params,
+            sc.variadic,
+            cls,
+            returns.join(",")
+        ));
+    }
+    for f in &p.fields {
+        out.push_str(&format!(
+            "F {:?},{:?},{:?},{},{:?},{:?}\n",
+            f.qualified, f.name, f.owner, f.exported, f.signature, f.decorators
+        ));
+    }
+    for i in &p.imports {
+        out.push_str(&format!(
+            "I {:?},{:?},{:?},{:?},{}\n",
+            i.specifier, i.files, i.ext, i.bindings, i.star
+        ));
+    }
+    for l in &p.scopes.locals {
+        out.push_str(&format!(
+            "L {:?},{},{},{},{:?},{},{}\n",
+            l.name,
+            at(l.pos),
+            at(l.start),
+            at(l.end),
+            l.ty,
+            l.init.as_ref().map_or(String::new(), |e| expr_text(e, at)),
+            l.global
+        ));
+    }
+    for t in &p.scopes.trait_impls {
+        out.push_str(&format!(
+            "T {:?},{:?},{},{}\n",
+            t.ty,
+            t.trait_ref,
+            at(t.start),
+            at(t.end)
+        ));
+    }
+    out
 }
 
 fn enclosing(p: &ParsedFile, pos: usize) -> Option<&Rc<Def>> {
@@ -4483,8 +5100,8 @@ mod tests {
     use super::*;
     use crate::config::load_rules_config;
     use crate::lang::catalog::compile_catalog;
-    use crate::model::from_js;
     use crate::tmpdir::TmpDir;
+    use skim_core::model::from_js;
     use std::path::Path;
 
     fn ref_js(r: &RefFact) -> js::Value {

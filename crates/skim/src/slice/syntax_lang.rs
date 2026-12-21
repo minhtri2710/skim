@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 
-use crate::js;
-use crate::jsre::JsRegex;
 use crate::lang::tree::Node;
-use crate::re;
+use skim_core::js;
+use skim_core::jsre::JsRegex;
+use skim_core::re;
 
 pub const STATEMENT_LANGUAGES: &[&str] = &[
     "bash", "c", "cpp", "csharp", "dart", "elixir", "go", "java", "kotlin", "lua", "php", "python",
@@ -187,6 +187,12 @@ pub fn is_function(lang: &str, n: Node) -> bool {
         || (lang == "elixir"
             && elixir_target(n).is_some_and(|t| ELIXIR_DEFS.contains(&t.as_str()))
             && elixir_head(n).is_some())
+}
+
+/// A named function declaration without a body (a Rust extern or trait signature): an indexed symbol that has no
+/// statement unit.
+pub fn is_bodiless(lang: &str, n: Node) -> bool {
+    lang == "rust" && n.kind() == "function_signature_item"
 }
 
 /// Node-level test of a class: a vocabulary kind or an Elixir module.

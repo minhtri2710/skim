@@ -19,16 +19,16 @@ use super::pattern_pack::builtin_patterns;
 use super::pattern_ts::{Child, fields};
 use crate::config::{RulesConfig, where_regex};
 use crate::index::{GRAMMAR_VERSION, TS_VERSION};
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
 use crate::lang::catalog::{Catalog, compile_catalog};
 use crate::lang::syntax::SyntaxProject;
 use crate::lang::tree as tsx;
-use crate::model::{FindingFact, Location, finding_id, from_js};
 use crate::scan::redact;
 use crate::slice::source::SourceView;
 use crate::store::Store;
 use crate::workspace::{Workspace, discover_files};
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{FindingFact, Location, finding_id, from_js};
 
 fn is_ts_family(lang: &str) -> bool {
     lang == "typescript" || lang == "javascript"
@@ -484,7 +484,7 @@ fn parse_syntax(lang: &str, src: &str) -> Result<(Tree, bool), String> {
 // --- patterns ---------------------------------------------------------------------------------------------------
 
 fn mv_of(s: &str) -> Option<(String, bool)> {
-    let m = crate::re!("^__mv(s?)_([A-Z0-9_]*)$").exec(s)?;
+    let m = skim_core::re!("^__mv(s?)_([A-Z0-9_]*)$").exec(s)?;
     Some((
         m.get(2).unwrap_or_default(),
         m.get(1).is_some_and(|x| x == "s"),
@@ -498,7 +498,7 @@ fn leaf_text(t: &Tree, i: usize) -> String {
         return js::quote(c);
     }
     let s = t.text(i);
-    match crate::re!("^([A-Za-z]*)('''|\"\"\"|'|\")$").exec(&s) {
+    match skim_core::re!("^([A-Za-z]*)('''|\"\"\"|'|\")$").exec(&s) {
         Some(q) => format!("{}\"", js::to_lower(&q.get(1).unwrap_or_default())),
         None => s,
     }
@@ -520,7 +520,7 @@ pub struct Pat {
 fn to_pat(t: &Tree, i: usize) -> Pat {
     let n = &t.nodes[i];
     let text = t.text(i);
-    let m = mv_of(&crate::re!(";$").replace_first(&collapse(&text), ""));
+    let m = mv_of(&skim_core::re!(";$").replace_first(&collapse(&text), ""));
     let lm = n
         .lit
         .as_ref()
@@ -550,10 +550,10 @@ fn to_pat(t: &Tree, i: usize) -> Pat {
 
 /// Pattern text with metavariables as identifiers every parser accepts.
 fn substitute(snippet: &str) -> String {
-    let s = crate::re!(r"\$\$\$([A-Z_][A-Z0-9_]*)?", "g").replace_with(snippet, |c| {
+    let s = skim_core::re!(r"\$\$\$([A-Z_][A-Z0-9_]*)?", "g").replace_with(snippet, |c| {
         format!("__mvs_{}", c.get(1).unwrap_or_default())
     });
-    crate::re!(r"\$([A-Z_][A-Z0-9_]*)", "g")
+    skim_core::re!(r"\$([A-Z_][A-Z0-9_]*)", "g")
         .replace_with(&s, |c| format!("__mv_{}", c.get(1).unwrap_or_default()))
 }
 
@@ -593,7 +593,7 @@ fn wrappers(lang: &str) -> &'static [(&'static str, &'static str)] {
 
 fn compile_snippet(snippet: &str, lang: &str, at: &str) -> Result<Pat, String> {
     let body = js::trim(&substitute(snippet)).to_string();
-    let body_nosemi = crate::re!(";$").replace_first(&body, "");
+    let body_nosemi = skim_core::re!(";$").replace_first(&body, "");
     for (before, after) in wrappers(lang) {
         let src = format!("{before}{body}{after}");
         let (tree, error) = if is_ts_family(lang) {
@@ -695,7 +695,7 @@ fn root_kinds(f: &Formula) -> Option<HashSet<String>> {
 
 fn formula_names(f: &Value, out: &mut HashSet<String>) {
     if let Some(s) = f.as_str() {
-        let re = crate::re!(r"\$(?:\$\$)?([A-Z_][A-Z0-9_]*)", "g");
+        let re = skim_core::re!(r"\$(?:\$\$)?([A-Z_][A-Z0-9_]*)", "g");
         let mut at = 0;
         while let Some(m) = re.exec_at(s, at) {
             out.insert(m.get(1).unwrap_or_default());
@@ -736,7 +736,7 @@ fn pat_need(p: &Pat) -> Need {
             return;
         }
         if q.leaf
-            && crate::re!(r"^[A-Za-z_$][\w$]*$").test(&q.text)
+            && skim_core::re!(r"^[A-Za-z_$][\w$]*$").test(&q.text)
             && !q.text.starts_with("__mv")
             && !words.contains(&q.text)
         {
@@ -782,7 +782,7 @@ fn formula_need(f: &Formula) -> Need {
 /// Words a where regex of the form ^word$ or ^(word|word|...)$ requires; True for any other regex.
 fn where_need(source: &str) -> Need {
     let Some(m) =
-        crate::re!(r"^\^(?:\(((?:[\w]|\\\$)+(?:\|(?:[\w]|\\\$)+)*)\)|((?:[\w]|\\\$)+))\$$")
+        skim_core::re!(r"^\^(?:\(((?:[\w]|\\\$)+(?:\|(?:[\w]|\\\$)+)*)\)|((?:[\w]|\\\$)+))\$$")
             .exec(source)
     else {
         return Need::True;
@@ -1213,6 +1213,10 @@ pub fn pattern_findings(
         let is_ts = is_ts_family(&f.language);
         let path = ws.abs_path(&f.path)?;
         let src = crate::fsx::read_utf8(Path::new(&path))?;
+        // findings are cached under the indexed text's hash: they are of that text or of none
+        if skim_core::model::sha256(&src) != f.content_hash {
+            return Err(crate::cite::stale(&f.path, "changed since it was indexed").to_string());
+        }
         // a rule whose required words the file lacks cannot match in it: a file no rule can match is not parsed
         let live: Vec<&CompiledRule> = own
             .into_iter()
@@ -1273,7 +1277,11 @@ pub fn pattern_findings(
                             .collect();
                         let (root, prefix) = (PathBuf::from(&wp.root), wp.prefix.clone());
                         let abs = Box::new(move |x: &str| root.join(&x[prefix.len()..]));
-                        let sp = Rc::new(SyntaxProject::new(&wp.prefix, &all, abs, cat));
+                        let sp = Rc::new(
+                            SyntaxProject::new(&wp.prefix, &all, abs, cat).with_compile_db(
+                                crate::lang::compile_db::load(&wp.root, &wp.prefix),
+                            ),
+                        );
                         syntax_projects.insert(wp.name.clone(), sp.clone());
                         sp
                     }
@@ -1344,15 +1352,17 @@ fn finding(c: &CompiledRule, file: &str, is_ts: bool, t: &Tree, m: &PatternMatch
         })
         .collect();
     let typed = c.wheres.iter().any(|w| w.ty.is_some());
-    let message =
-        crate::re!(r"\$([A-Z_][A-Z0-9_]*)", "g").replace_with(&str_of(&c.rule, "message"), |cap| {
+    let message = skim_core::re!(r"\$([A-Z_][A-Z0-9_]*)", "g").replace_with(
+        &str_of(&c.rule, "message"),
+        |cap| {
             let name = cap.get(1).unwrap_or_default();
             if m.binds.contains_key(&name) {
                 show(&name)
             } else {
                 cap.get(0).unwrap_or_default()
             }
-        });
+        },
+    );
     let at = format!("{file}:{}:{}", n.line, n.col);
     let obj = |pairs: Vec<(&str, Value)>| {
         Value::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())

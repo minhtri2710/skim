@@ -1,12 +1,18 @@
-//! .skim-rules.yaml: the zod schema of src/rules/config.ts over the zod port. The validated value is kept as the
-//! JS value zod produced, so every reader (and the index salt, which serializes parts of it) sees the same shape.
-
+//! Read rules into typed settings and serialize once, in the order used by the
+//! rule engines and their index/cache salts.
+mod architecture;
+pub(crate) mod input;
+mod patterns;
+pub use architecture::{Allowed, Forbidden, From as RuleFrom, Reachable, Target as RuleTarget};
+use input::Input;
+pub(crate) use patterns::builtin_pattern;
+pub use patterns::{Condition, Formula, Pattern};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::OnceLock;
 
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
-use crate::zod::{self, Check, Issue, S, Seg, array, enum_of, object, record, str, strict};
-
+use skim_core::js::{Object, Value};
+use skim_core::jsre::JsRegex;
 pub const RULES_FILE: &str = ".skim-rules.yaml";
 
 pub const LANGUAGES: &[&str] = &[
@@ -32,7 +38,7 @@ pub const LANGUAGES: &[&str] = &[
     "perl",
     "sql",
 ];
-pub const DECORATOR_LANGUAGES: &[&str] = &["typescript", "javascript", "python", "java"];
+const DECORATOR_LANGUAGES: &[&str] = &["typescript", "javascript", "python", "java"];
 pub const DEPENDENCY_TYPES: &[&str] = &[
     "local",
     "npm",
@@ -49,17 +55,6 @@ pub const DEPENDENCY_TYPES: &[&str] = &[
     "exotic-require",
     "unknown",
 ];
-pub const EFFECT_KINDS: &[&str] = &[
-    "http-out",
-    "db-read",
-    "db-write",
-    "queue-publish",
-    "queue-consume",
-    "fs-write",
-    "fs-read",
-    "process",
-];
-pub const ENTRY_POINT_KINDS: &[&str] = &["http", "webhook", "queue", "cron", "cli"];
 const PATTERN_LANGUAGES: &[&str] = &[
     "typescript",
     "javascript",
@@ -84,38 +79,21 @@ const PATTERN_LANGUAGES: &[&str] = &[
 const DEFAULT_TEST_FILES: &str = "(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$";
 
 /// A regex of a pattern rule's where clause; a leading (?i) makes it case-insensitive.
-pub fn where_regex(s: &str) -> Result<JsRegex, String> {
+pub(crate) fn where_regex(s: &str) -> Result<JsRegex, String> {
     match s.strip_prefix("(?i)") {
         Some(r) => JsRegex::new(r, "i"),
         None => JsRegex::new(s, ""),
     }
 }
 
-fn regex() -> S {
-    str().refine(
-        |v| v.as_str().is_some_and(JsRegex::is_valid),
-        "invalid regular expression",
-    )
-}
-fn case_regex() -> S {
-    str().refine(
-        |v| v.as_str().is_some_and(|s| where_regex(s).is_ok()),
-        "invalid regular expression",
-    )
-}
-fn severity() -> S {
-    enum_of(&["error", "warning", "note"])
-}
-fn sev_default(s: &str) -> S {
-    severity().default(Value::str(s))
-}
-
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
+
 fn rule_name_ok(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| is_word(c) || c == '.' || c == '-')
 }
+
 fn rule_id_ok(s: &str) -> bool {
     s.chars()
         .next()
@@ -123,6 +101,7 @@ fn rule_id_ok(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
+
 fn metavar_ok(s: &str) -> bool {
     let s = s.strip_prefix('$').unwrap_or(s);
     s.chars()
@@ -131,579 +110,690 @@ fn metavar_ok(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
-fn project_name_ok(s: &str) -> bool {
-    s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && s.chars().all(|c| is_word(c) || c == '.' || c == '-')
+
+fn regex(i: &mut Input) -> String {
+    let s = i.string();
+    if !i.malformed && !JsRegex::is_valid(&s) {
+        i.error("invalid regular expression")
+    }
+    s
 }
 
-fn rule_name() -> S {
-    str().check(Check::Regex(
-        rule_name_ok,
-        "use letters, digits, '.', '_' or '-'",
-    ))
-}
-fn rule_id() -> S {
-    str().check(Check::Regex(
-        rule_id_ok,
-        "use lowercase letters, digits and '-'",
-    ))
-}
-fn probability() -> S {
-    S::Num.check(Check::NumMin(0.0)).check(Check::NumMax(1.0))
-}
-fn int_min1() -> S {
-    S::Int.check(Check::NumMin(1.0))
+fn rule_id(i: &mut Input) -> String {
+    let s = i.string();
+    if !i.malformed && !rule_id_ok(&s) {
+        i.error("use lowercase letters, digits and '-'")
+    }
+    s
 }
 
-fn has(v: &Value, k: &str) -> bool {
-    v.as_object().is_some_and(|o| o.contains_key(k))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    #[default]
+    Warning,
+    Note,
 }
-
-fn custom(path: &[&str], message: String) -> Issue {
-    Issue {
-        path: path.iter().map(|s| Seg::Key(s.to_string())).collect(),
-        code: "custom",
-        message,
-        cont: Some(true),
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        }
     }
 }
-
-fn from_condition() -> S {
-    strict(vec![
-        ("path", regex().optional()),
-        ("pathNot", regex().optional()),
-    ])
-    .refine(
-        |f| has(f, "path") || has(f, "pathNot"),
-        "set from.path and/or from.pathNot",
-    )
+use Severity::{Error, Note, Warning};
+fn severity(i: &mut Input, key: &'static str, default: Severity) -> Severity {
+    i.optional(key, |i| i.variant(&["error", "warning", "note"]))
+        .unwrap_or(default)
 }
 
-fn forbidden_from() -> S {
-    strict(vec![
-        ("path", regex().optional()),
-        ("pathNot", regex().optional()),
-        ("orphan", S::Literal(true).optional()),
-    ])
-    .refine(
-        |f| has(f, "path") || has(f, "pathNot") || has(f, "orphan"),
-        "set from.path, from.pathNot and/or from.orphan",
-    )
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Toggle {
+    pub severity: Severity,
 }
 
-fn dependency_types() -> S {
-    let dep = S::WithError(Box::new(enum_of(DEPENDENCY_TYPES)), |input| {
-        let shown = input
-            .map(Value::to_json)
-            .unwrap_or_else(|| "undefined".into());
-        format!(
-            "unknown dependency type {shown}; use one of {}",
-            DEPENDENCY_TYPES.join(", ")
-        )
-    });
-    array(dep).min(1)
-}
-
-fn target_shape() -> Vec<(&'static str, S)> {
-    vec![
-        ("path", regex().optional()),
-        ("pathNot", regex().optional()),
-        ("package", regex().optional()),
-        ("dependencyTypes", dependency_types().optional()),
-        ("dependencyTypesNot", dependency_types().optional()),
-        ("couldNotResolve", S::Bool.optional()),
-        ("moreThanOneDependencyType", S::Bool.optional()),
-    ]
-}
-
-fn check_target(t: &Value, out: &mut Vec<Issue>) {
-    if has(t, "path") && has(t, "package") {
-        out.push(custom(
-            &[],
-            "set at most one of to.path or to.package".into(),
-        ));
-    }
-    if t.as_object().is_none_or(Object::is_empty) {
-        out.push(custom(&[], "set at least one condition on to".into()));
-    }
-}
-
-fn forbidden_target() -> S {
-    let mut shape = target_shape();
-    shape.extend([
-        ("circular", S::Literal(true).optional()),
-        ("via", regex().optional()),
-        ("viaNot", regex().optional()),
-    ]);
-    strict(shape).super_refine(|t, out| {
-        check_target(t, out);
-        let circular = t.as_object().and_then(|o| o.get("circular")) == Some(&Value::Bool(true));
-        if circular && has(t, "package") {
-            out.push(custom(
-                &["package"],
-                "a cycle runs through project files; drop to.package".into(),
-            ));
-        }
-        if !circular && (has(t, "via") || has(t, "viaNot")) {
-            out.push(custom(
-                &["via"],
-                "via and viaNot need to.circular: true".into(),
-            ));
-        }
-    })
-}
-
-fn forbidden() -> S {
-    strict(vec![
-        ("name", rule_name()),
-        ("severity", sev_default("error")),
-        ("comment", str().optional()),
-        ("from", forbidden_from()),
-        ("to", forbidden_target().optional()),
-    ])
-    .super_refine(|r, out| {
-        let orphan = r
-            .as_object()
-            .and_then(|o| o.get("from"))
-            .and_then(Value::as_object)
-            .is_some_and(|f| f.get("orphan") == Some(&Value::Bool(true)));
-        if orphan && has(r, "to") {
-            out.push(custom(&["to"], "an orphan has no imports; drop to".into()));
-        }
-        if !orphan && !has(r, "to") {
-            out.push(custom(&["to"], "set to, or from.orphan: true".into()));
-        }
-    })
-}
-
-fn allowed() -> S {
-    strict(vec![
-        ("from", from_condition()),
-        ("to", strict(target_shape()).super_refine(check_target)),
-    ])
-}
-
-fn reachable() -> S {
-    strict(vec![
-        ("name", rule_name()),
-        ("severity", sev_default("error")),
-        ("comment", str().optional()),
-        ("from", from_condition()),
-        (
-            "to",
-            strict(vec![
-                ("path", regex().optional()),
-                ("pathNot", regex().optional()),
-                ("via", regex().optional()),
-                ("viaNot", regex().optional()),
-            ])
-            .refine(
-                |t| has(t, "path") || has(t, "pathNot"),
-                "set to.path and/or to.pathNot",
-            ),
-        ),
-        ("allowed", S::Literal(false)),
-    ])
-}
-
-fn sev_obj(s: &str) -> Value {
-    let mut o = Object::new();
-    o.insert("severity".into(), Value::str(s));
-    Value::Object(o)
-}
-
-fn toggle(fallback: &str) -> S {
-    strict(vec![("severity", sev_default(fallback))])
-        .nullable()
-        .default(sev_obj(fallback))
-}
-
-fn effect_rule() -> S {
-    strict(vec![
-        ("language", enum_of(LANGUAGES)),
-        ("module", regex()),
-        ("member", regex()),
-        ("kind", enum_of(EFFECT_KINDS)),
-        ("operation", str().min(1)),
-        ("idempotent", S::Bool.default(Value::Bool(false))),
-    ])
-}
-
-fn entry_point_rule() -> S {
-    strict(vec![
-        ("language", enum_of(LANGUAGES)),
-        ("pattern", enum_of(&["decorator", "call"])),
-        ("name", regex()),
-        ("kind", enum_of(ENTRY_POINT_KINDS)),
-        ("retryable", S::Bool.default(Value::Bool(false))),
-    ])
-    .check(Check::Refine(
-        |r| {
-            let o = r.as_object();
-            let get = |k: &str| {
-                o.and_then(|o| o.get(k))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-            };
-            get("pattern") == "call" || DECORATOR_LANGUAGES.contains(&get("language"))
-        },
-        "decorator entry points are read for typescript, javascript, python, java only",
-        &["language"],
-    ))
-}
-
-fn matcher_shape() -> Vec<(&'static str, S)> {
-    vec![
-        ("language", enum_of(LANGUAGES).optional()),
-        ("pattern", regex().optional()),
-        ("module", regex().optional()),
-        ("member", regex().optional()),
-    ]
-}
-fn has_matcher(m: &Value) -> bool {
-    has(m, "pattern") || has(m, "module") || has(m, "member")
-}
-const MATCHER_HINT: &str = "set pattern, or module and/or member";
-
-fn taint_rule() -> S {
-    let mut sink = matcher_shape();
-    sink.push(("arg", S::Int.check(Check::NumMin(0.0)).optional()));
-    strict(vec![
-        ("id", rule_id()),
-        ("severity", sev_default("error")),
-        ("title", str().min(1).optional()),
-        (
-            "sources",
-            array(strict(matcher_shape()).refine(has_matcher, MATCHER_HINT))
-                .default(Value::Array(vec![])),
-        ),
-        (
-            "sinks",
-            array(strict(sink).refine(has_matcher, MATCHER_HINT)).default(Value::Array(vec![])),
-        ),
-        (
-            "sanitizers",
-            array(strict(matcher_shape()).refine(has_matcher, MATCHER_HINT))
-                .default(Value::Array(vec![])),
-        ),
-    ])
-}
-
-fn formula() -> S {
-    S::Union(vec![
-        str().min(1),
-        strict(vec![("any", array(S::Lazy(formula)).min(1))]),
-        strict(vec![(
-            "all",
-            array(S::Union(vec![
-                S::Lazy(formula),
-                strict(vec![("not", S::Lazy(formula))]),
-            ]))
-            .min(1),
-        )]),
-    ])
-}
-
-fn one_pattern(r: &Value) -> bool {
-    ["pattern", "any", "all"]
-        .iter()
-        .filter(|k| has(r, k))
-        .count()
-        == 1
-}
-const ONE_PATTERN: &str = "set exactly one of pattern, any or all";
-
-fn pattern_rule_shape(id: S) -> Vec<(&'static str, S)> {
-    let metavar = || str().check(Check::Regex(metavar_ok, "a metavariable such as X or $X"));
-    vec![
-        ("id", id),
-        ("language", enum_of(PATTERN_LANGUAGES)),
-        ("severity", sev_default("warning")),
-        ("message", str().min(1)),
-        ("pattern", str().min(1).optional()),
-        ("any", array(formula()).min(1).optional()),
-        (
-            "all",
-            array(S::Union(vec![formula(), strict(vec![("not", formula())])]))
-                .min(1)
-                .optional(),
-        ),
-        ("inside", formula().optional()),
-        ("notInside", formula().optional()),
-        (
-            "where",
-            record(
-                metavar(),
-                strict(vec![
-                    ("regex", case_regex().optional()),
-                    ("type", case_regex().optional()),
-                ])
-                .refine(
-                    |w| has(w, "regex") || has(w, "type"),
-                    "set regex and/or type",
-                ),
-            )
-            .default(Value::Object(Object::new())),
-        ),
-        ("redact", array(metavar()).default(Value::Array(vec![]))),
-        ("confidence", probability().default(Value::Number(1.0))),
-    ]
-}
-
-fn pattern_rule() -> S {
-    strict(pattern_rule_shape(rule_id())).refine(one_pattern, ONE_PATTERN)
-}
-
-/// The built-in pack's rules: ids under builtin/.
-pub fn builtin_pattern_rule() -> S {
-    fn ok(s: &str) -> bool {
-        s.strip_prefix("builtin/").is_some_and(|r| {
-            !r.is_empty()
-                && r.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        })
-    }
-    strict(pattern_rule_shape(str().check(Check::Regex(
-        ok,
-        "Invalid string: must match pattern /^builtin\\/[a-z0-9-]+$/",
-    ))))
-    .refine(one_pattern, ONE_PATTERN)
-}
-
-fn decision() -> S {
-    let shape = strict(vec![
-        ("enabled", S::Bool.default(Value::Bool(false))),
-        (
-            "endpoint",
-            S::WithError(Box::new(str().check(Check::HttpUrl)), |_| {
-                "endpoint must be an http(s) URL".into()
-            })
-            .optional(),
-        ),
-        ("model", str().min(1).optional()),
-        ("confirmAbove", probability().default(Value::Number(0.7))),
-        ("rejectBelow", probability().default(Value::Number(0.3))),
-        ("concurrency", int_min1().default(Value::Number(4.0))),
-        ("timeoutMs", int_min1().default(Value::Number(30_000.0))),
-    ])
-    .super_refine(|d, out| {
-        let o = d.as_object().unwrap();
-        if o.get("enabled") != Some(&Value::Bool(true)) {
-            return;
-        }
-        if !o.contains_key("endpoint") {
-            out.push(custom(
-                &["endpoint"],
-                "required when decision.enabled is true".into(),
-            ));
-        }
-        if !o.contains_key("model") {
-            out.push(custom(
-                &["model"],
-                "required when decision.enabled is true".into(),
-            ));
-        }
-        let rb = o
-            .get("rejectBelow")
-            .and_then(Value::as_f64)
-            .unwrap_or(f64::NAN);
-        let ca = o
-            .get("confirmAbove")
-            .and_then(Value::as_f64)
-            .unwrap_or(f64::NAN);
-        if rb >= ca {
-            out.push(custom(
-                &["rejectBelow"],
-                format!(
-                    "must be below confirmAbove ({} >= {})",
-                    js::number_to_string(rb),
-                    js::number_to_string(ca)
-                ),
-            ));
-        }
-    });
-    S::Pipe(Box::new(shape), |d| {
-        let o = d.as_object().unwrap();
-        if o.get("enabled") == Some(&Value::Bool(true)) {
-            d
+fn toggle(i: &mut Input, key: &'static str, default: Severity) -> Option<Toggle> {
+    i.optional(key, |i| {
+        if i.value == Some(&Value::Null) {
+            None
         } else {
-            let mut off = Object::new();
-            off.insert("enabled".into(), Value::Bool(false));
-            Value::Object(off)
+            Some(i.object(|i| Toggle {
+                severity: severity(i, "severity", default),
+            }))
         }
     })
-    .prefault(Value::Object(Object::new()))
+    .unwrap_or(Some(Toggle { severity: default }))
 }
 
-fn lsp() -> S {
-    let server = || strict(vec![("command", array(str().min(1)).min(1))]).optional();
-    strict(vec![
-        ("enabled", S::Bool.default(Value::Bool(false))),
-        (
-            "servers",
-            strict(vec![
-                ("python", server()),
-                ("go", server()),
-                ("java", server()),
-                ("rust", server()),
-                ("csharp", server()),
-            ])
-            .default(Value::Object(Object::new())),
-        ),
-        ("timeoutMs", int_min1().default(Value::Number(10_000.0))),
-        ("concurrency", int_min1().default(Value::Number(4.0))),
-    ])
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Layer {
+    pub name: String,
+    pub path: String,
 }
 
-fn empty_arr() -> Value {
-    Value::Array(vec![])
+/// Settings of skim radar (rules::radar): not a rule and not an index input, so absent from the document unless set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Radar {
+    pub min_group: u64,
+    pub support: f64,
+    pub expected: Vec<Expected>,
+    pub change: ChangeRadar,
 }
 
-fn rules_config_schema() -> S {
-    let idem_default = {
-        let mut o = Object::new();
-        o.insert("enabled".into(), Value::Bool(true));
-        o.insert("severity".into(), Value::str("error"));
-        o.insert("extraGuards".into(), empty_arr());
-        Value::Object(o)
-    };
-    let patterns = array(pattern_rule()).default(empty_arr()).refine(
-        |rs| {
-            let rs = rs.as_array().unwrap_or_default();
-            let mut seen = std::collections::HashSet::new();
-            rs.iter().all(|r| {
-                let o = r.as_object();
-                let get = |k: &str| {
-                    o.and_then(|o| o.get(k))
-                        .map(js::to_display)
-                        .unwrap_or_else(|| "undefined".into())
-                };
-                seen.insert(format!("{}\0{}", get("id"), get("language")))
-            })
-        },
-        "pattern rule ids must be unique per language",
-    );
-    let layer = vec![("name", str()), ("path", regex())];
-    strict(vec![
-        ("exclude", array(regex()).default(empty_arr())),
-        ("forbidden", array(forbidden()).default(empty_arr())),
-        (
-            "noCircular",
-            strict(vec![("severity", sev_default("warning"))])
-                .nullable()
-                .default(sev_obj("warning")),
-        ),
-        ("layers", array(strict(layer)).default(empty_arr())),
-        ("layerSeverity", sev_default("error")),
-        ("testFiles", regex().default(Value::str(DEFAULT_TEST_FILES))),
-        (
-            "exoticRequireStrings",
-            array(str().min(1)).default(empty_arr()),
-        ),
-        ("entries", array(regex()).default(empty_arr())),
-        ("unusedExport", toggle("warning")),
-        ("unusedFile", toggle("warning")),
-        ("unusedDependency", toggle("warning")),
-        ("unusedClassMember", toggle("warning")),
-        ("unusedEnumMember", toggle("warning")),
-        ("allowed", array(allowed()).default(empty_arr())),
-        ("allowedSeverity", sev_default("warning")),
-        ("reachable", array(reachable()).default(empty_arr())),
-        ("deprecated", toggle("warning")),
-        ("undeclared", toggle("error")),
-        ("devInProd", toggle("error")),
-        ("typesMissing", toggle("note")),
-        (
+/// The checks of skim radar change (review::change_radar), by the names .skim-rules.yaml uses.
+pub const CHANGE_CHECKS: [&str; 8] = [
+    "change_shape",
+    "unneeded_compat_shim",
+    "gratuitous_schema_version_bump",
+    "half_migrated_intermediate_state",
+    "accommodation_layer_workaround",
+    "unchosen_guarantee_bloat",
+    "over_abstraction_ceremony",
+    "silent_fallback_or_swallowed_error",
+];
+
+/// What the project says about itself to skim radar change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ChangeRadar {
+    /// prelaunch (no released consumer: compatibility paths serve nobody) or published (they may); None when unsaid.
+    pub stage: Option<String>,
+    /// The guarantees the project chose (GUARANTEES names); None when unsaid.
+    pub guarantees: Option<Vec<String>>,
+    pub expected: Vec<ChangeExpected>,
+}
+
+/// Guarantees whose machinery radar change recognizes by the words of new symbol names ("a b": word a then a word
+/// starting with b).
+pub const GUARANTEES: [(&str, &[&str]); 7] = [
+    ("retry", &["retry", "retries", "backoff", "reattempt"]),
+    (
+        "cache",
+        &["cache", "cached", "caching", "memo", "memoize", "lru"],
+    ),
+    ("queue", &["queue", "enqueue", "dequeue", "outbox"]),
+    (
+        "idempotency",
+        &[
+            "idempotent",
             "idempotency",
-            strict(vec![
-                ("enabled", S::Bool.default(Value::Bool(true))),
-                ("severity", sev_default("error")),
-                ("extraGuards", array(regex()).default(empty_arr())),
-            ])
-            .default(idem_default),
-        ),
-        ("decision", decision()),
-        ("lsp", lsp().prefault(Value::Object(Object::new()))),
-        ("effects", array(effect_rule()).default(empty_arr())),
-        ("taint", array(taint_rule()).default(empty_arr())),
-        ("taintEnabled", S::Bool.default(Value::Bool(true))),
-        (
-            "secrets",
-            strict(vec![
-                ("enabled", S::Bool.default(Value::Bool(true))),
-                ("severity", sev_default("error")),
-                ("allow", array(regex()).default(empty_arr())),
-            ])
-            .prefault(Value::Object(Object::new())),
-        ),
-        (
-            "iac",
-            strict(vec![("enabled", S::Bool.default(Value::Bool(true)))])
-                .prefault(Value::Object(Object::new())),
-        ),
-        (
-            "entryPoints",
-            array(entry_point_rule()).default(empty_arr()),
-        ),
-        ("patterns", patterns),
-        ("builtinPatterns", S::Bool.default(Value::Bool(true))),
-        ("sharedDatabase", toggle("warning")),
-        ("unownedService", toggle("warning")),
-        ("deprecatedApi", toggle("warning")),
-        ("unmatchedRoute", toggle("error")),
-        ("orphanTopic", toggle("note")),
-        ("openapiDrift", toggle("warning")),
-        (
-            "serviceBoundary",
-            strict(vec![
-                ("severity", sev_default("warning")),
-                ("allow", array(regex()).default(empty_arr())),
-            ])
-            .nullable()
-            .default(Value::Null),
-        ),
-    ])
+            "dedup",
+            "dedupe",
+            "deduplicate",
+        ],
+    ),
+    ("lock", &["lock", "mutex", "semaphore", "lease"]),
+    ("circuit-breaker", &["breaker", "circuit"]),
+    (
+        "rate-limit",
+        &["throttle", "ratelimit", "ratelimiter", "rate limit"],
+    ),
+];
+
+/// A change candidate the team intends: the check, a regex of its target, and why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ChangeExpected {
+    pub check: String,
+    pub target: String,
+    pub note: String,
 }
 
-/// The validated rules config: zod's output value.
-#[derive(Clone, Debug)]
-pub struct RulesConfig(pub Value);
+fn change_radar(i: &mut Input) -> ChangeRadar {
+    i.object(|i| ChangeRadar {
+        stage: i.optional("stage", |i| i.choice(&["prelaunch", "published"])),
+        guarantees: i.optional("guarantees", |i| {
+            i.list(|i| i.choice(&GUARANTEES.map(|(g, _)| g)))
+        }),
+        expected: i
+            .optional("expected", |i| {
+                i.list(|i| {
+                    i.object(|i| ChangeExpected {
+                        check: i.field("check", |i| i.choice(&CHANGE_CHECKS)),
+                        target: i.field("target", regex),
+                        note: i.field("note", |i| i.text()),
+                    })
+                })
+            })
+            .unwrap_or_default(),
+    })
+}
 
+/// A peer difference the team intends: a member (target regex) that lacks a feature (feature regex), and why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Expected {
+    pub target: String,
+    pub missing: String,
+    pub note: String,
+}
+
+fn radar(i: &mut Input) -> Radar {
+    i.object(|i| Radar {
+        min_group: i.optional("minGroup", |i| i.integer(3)).unwrap_or(5),
+        support: i
+            .optional("support", |i| {
+                let p = i.probability();
+                if !i.malformed && p <= 0.5 {
+                    i.error("Too small: expected number to be >0.5")
+                }
+                p
+            })
+            .unwrap_or(0.8),
+        expected: i
+            .optional("expected", |i| {
+                i.list(|i| {
+                    i.object(|i| Expected {
+                        target: i.field("target", regex),
+                        missing: i.field("missing", regex),
+                        note: i.field("note", |i| i.text()),
+                    })
+                })
+            })
+            .unwrap_or_default(),
+        change: i.optional("change", change_radar).unwrap_or_default(),
+    })
+}
+
+/// A domain term the project declares: a phrase people use for code, and the targets it stands for. Pure data: a lookup
+/// whose query is the phrase (by key) reads the targets through the target resolver; nothing runs or is fetched.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Term {
+    pub phrase: String,
+    pub targets: Vec<String>,
+    pub note: Option<String>,
+}
+
+impl Term {
+    /// The words of the phrase, lowercased and without diacritics: a query names the term when its key is this key.
+    pub fn key(&self) -> String {
+        term_key(&self.phrase)
+    }
+}
+
+/// The key of a phrase or query (Term::key): "Lãi suất", "lai-suat" and "laiSuat" have one key.
+pub fn term_key(text: &str) -> String {
+    crate::store::search::fold(&crate::store::search::words(text).join(" ")).into_owned()
+}
+
+fn terms(i: &mut Input) -> Vec<Term> {
+    let list = i.list(|i| {
+        i.object(|i| Term {
+            phrase: i.field("phrase", |i| {
+                let s = i.text();
+                if !i.malformed && term_key(&s).is_empty() {
+                    i.error("a phrase needs at least one word")
+                } else if !i.malformed && s.contains(':') {
+                    i.error("a phrase must not contain ':' (it would read as a target)")
+                }
+                s
+            }),
+            targets: i.field("targets", |i| i.nonempty_list(|i| i.text())),
+            note: i.optional("note", |i| i.text()),
+        })
+    });
+    if !i.malformed {
+        for (n, t) in list.iter().enumerate() {
+            if let Some(first) = list[..n].iter().position(|o| o.key() == t.key()) {
+                i.at(
+                    &n.to_string(),
+                    format!(
+                        "phrase \"{}\" has the key of terms.{first} \"{}\"",
+                        t.phrase, list[first].phrase
+                    ),
+                );
+            }
+        }
+    }
+    list
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Idempotency {
+    pub enabled: bool,
+    pub severity: Severity,
+    pub extra_guards: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Secrets {
+    pub enabled: bool,
+    pub severity: Severity,
+    pub allow: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Iac {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Boundary {
+    pub severity: Severity,
+    pub allow: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EffectKind {
+    #[default]
+    HttpOut,
+    DbRead,
+    DbWrite,
+    QueuePublish,
+    QueueConsume,
+    FsWrite,
+    FsRead,
+    Process,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Effect {
+    pub language: String,
+    pub module: String,
+    pub member: String,
+    pub kind: EffectKind,
+    pub operation: String,
+    pub idempotent: bool,
+}
+
+fn effect(i: &mut Input) -> Effect {
+    i.object(|i| Effect {
+        language: i.field("language", |i| i.choice(LANGUAGES)),
+        module: i.field("module", regex),
+        member: i.field("member", regex),
+        kind: i.field("kind", |i| {
+            i.variant(&[
+                "http-out",
+                "db-read",
+                "db-write",
+                "queue-publish",
+                "queue-consume",
+                "fs-write",
+                "fs-read",
+                "process",
+            ])
+        }),
+        operation: i.field("operation", |i| i.text()),
+        idempotent: i.optional("idempotent", |i| i.boolean()).unwrap_or(false),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    #[default]
+    Http,
+    Webhook,
+    Queue,
+    Cron,
+    Cli,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryPattern {
+    #[default]
+    Decorator,
+    Call,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct EntryPoint {
+    pub language: String,
+    pub pattern: EntryPattern,
+    pub name: String,
+    pub kind: EntryKind,
+    pub retryable: bool,
+}
+
+fn entry_point(i: &mut Input) -> EntryPoint {
+    let entry = i.object(|i| EntryPoint {
+        language: i.field("language", |i| i.choice(LANGUAGES)),
+        pattern: i.field("pattern", |i| i.variant(&["decorator", "call"])),
+        name: i.field("name", regex),
+        kind: i.field("kind", |i| {
+            i.variant(&["http", "webhook", "queue", "cron", "cli"])
+        }),
+        retryable: i.optional("retryable", |i| i.boolean()).unwrap_or(false),
+    });
+    if !i.malformed
+        && matches!(entry.pattern, EntryPattern::Decorator)
+        && !DECORATOR_LANGUAGES.contains(&entry.language.as_str())
+    {
+        i.field("language", |i| {
+            i.error("decorator entry points are read for typescript, javascript, python, java only")
+        });
+    }
+    entry
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Matcher {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arg: Option<u64>,
+}
+
+fn matcher(i: &mut Input, sink: bool) -> Matcher {
+    let m = i.object(|i| Matcher {
+        language: i.optional("language", |i| i.choice(LANGUAGES)),
+        pattern: i.optional("pattern", regex),
+        module: i.optional("module", regex),
+        member: i.optional("member", regex),
+        arg: if sink {
+            i.optional("arg", |i| i.integer(0))
+        } else {
+            None
+        },
+    });
+    if !i.malformed && m.pattern.is_none() && m.module.is_none() && m.member.is_none() {
+        i.error("set pattern, or module and/or member")
+    }
+    m
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Taint {
+    pub id: String,
+    pub severity: Severity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub sources: Vec<Matcher>,
+    pub sinks: Vec<Matcher>,
+    pub sanitizers: Vec<Matcher>,
+}
+
+fn taint(i: &mut Input) -> Taint {
+    i.object(|i| Taint {
+        id: i.field("id", rule_id),
+        severity: severity(i, "severity", Error),
+        title: i.optional("title", |i| i.text()),
+        sources: i
+            .optional("sources", |i| i.list(|i| matcher(i, false)))
+            .unwrap_or_default(),
+        sinks: i
+            .optional("sinks", |i| i.list(|i| matcher(i, true)))
+            .unwrap_or_default(),
+        sanitizers: i
+            .optional("sanitizers", |i| i.list(|i| matcher(i, false)))
+            .unwrap_or_default(),
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Server {
+    pub command: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lsp {
+    pub enabled: bool,
+    #[serde(serialize_with = "ordered_map")]
+    pub servers: Vec<(&'static str, Server)>,
+    pub timeout_ms: u64,
+    pub concurrency: u64,
+}
+
+fn lsp(i: &mut Input) -> Lsp {
+    Lsp {
+        enabled: i.optional("enabled", |i| i.boolean()).unwrap_or(false),
+        servers: i
+            .optional("servers", |i| {
+                i.object(|i| {
+                    ["python", "go", "java", "rust", "csharp"]
+                        .into_iter()
+                        .filter_map(|k| {
+                            i.optional(k, |i| {
+                                i.object(|i| Server {
+                                    command: i.field("command", |i| i.nonempty_list(|i| i.text())),
+                                })
+                            })
+                            .map(|s| (k, s))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default(),
+        timeout_ms: i.optional("timeoutMs", |i| i.integer(1)).unwrap_or(10000),
+        concurrency: i.optional("concurrency", |i| i.integer(1)).unwrap_or(4),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rules {
+    pub exclude: Vec<String>,
+    pub forbidden: Vec<Forbidden>,
+    pub no_circular: Option<Toggle>,
+    pub layers: Vec<Layer>,
+    pub layer_severity: Severity,
+    pub test_files: String,
+    pub exotic_require_strings: Vec<String>,
+    pub entries: Vec<String>,
+    pub unused_export: Option<Toggle>,
+    pub unused_file: Option<Toggle>,
+    pub unused_dependency: Option<Toggle>,
+    pub unused_class_member: Option<Toggle>,
+    pub unused_enum_member: Option<Toggle>,
+    pub allowed: Vec<Allowed>,
+    pub allowed_severity: Severity,
+    pub reachable: Vec<Reachable>,
+    pub deprecated: Option<Toggle>,
+    pub undeclared: Option<Toggle>,
+    pub dev_in_prod: Option<Toggle>,
+    pub types_missing: Option<Toggle>,
+    pub idempotency: Idempotency,
+    pub lsp: Lsp,
+    pub effects: Vec<Effect>,
+    pub taint: Vec<Taint>,
+    pub taint_enabled: bool,
+    pub secrets: Secrets,
+    pub iac: Iac,
+    pub entry_points: Vec<EntryPoint>,
+    pub patterns: Vec<Pattern>,
+    pub builtin_patterns: bool,
+    pub shared_database: Option<Toggle>,
+    pub unowned_service: Option<Toggle>,
+    pub deprecated_api: Option<Toggle>,
+    pub unmatched_route: Option<Toggle>,
+    pub orphan_topic: Option<Toggle>,
+    pub openapi_drift: Option<Toggle>,
+    pub service_boundary: Option<Boundary>,
+    #[serde(skip)]
+    radar: Option<Radar>,
+    #[serde(skip)]
+    terms: Vec<Term>,
+}
+
+fn rules(i: &mut Input) -> Rules {
+    i.object(|i| Rules {
+        exclude: i.optional("exclude", |i| i.list(regex)).unwrap_or_default(),
+        forbidden: i
+            .optional("forbidden", |i| i.list(architecture::forbidden))
+            .unwrap_or_default(),
+        no_circular: toggle(i, "noCircular", Warning),
+        layers: i
+            .optional("layers", |i| {
+                i.list(|i| {
+                    i.object(|i| Layer {
+                        name: i.field("name", |i| i.string()),
+                        path: i.field("path", regex),
+                    })
+                })
+            })
+            .unwrap_or_default(),
+        layer_severity: severity(i, "layerSeverity", Error),
+        test_files: i
+            .optional("testFiles", regex)
+            .unwrap_or_else(|| DEFAULT_TEST_FILES.into()),
+        exotic_require_strings: i
+            .optional("exoticRequireStrings", |i| i.list(|i| i.text()))
+            .unwrap_or_default(),
+        entries: i.optional("entries", |i| i.list(regex)).unwrap_or_default(),
+        unused_export: toggle(i, "unusedExport", Warning),
+        unused_file: toggle(i, "unusedFile", Warning),
+        unused_dependency: toggle(i, "unusedDependency", Warning),
+        unused_class_member: toggle(i, "unusedClassMember", Warning),
+        unused_enum_member: toggle(i, "unusedEnumMember", Warning),
+        allowed: i
+            .optional("allowed", |i| i.list(architecture::allowed))
+            .unwrap_or_default(),
+        allowed_severity: severity(i, "allowedSeverity", Warning),
+        reachable: i
+            .optional("reachable", |i| i.list(architecture::reachable))
+            .unwrap_or_default(),
+        deprecated: toggle(i, "deprecated", Warning),
+        undeclared: toggle(i, "undeclared", Error),
+        dev_in_prod: toggle(i, "devInProd", Error),
+        types_missing: toggle(i, "typesMissing", Note),
+        idempotency: i.field("idempotency", |i| {
+            i.section(|i| Idempotency {
+                enabled: i.optional("enabled", |i| i.boolean()).unwrap_or(true),
+                severity: severity(i, "severity", Error),
+                extra_guards: i
+                    .optional("extraGuards", |i| i.list(regex))
+                    .unwrap_or_default(),
+            })
+        }),
+        lsp: i.field("lsp", |i| i.section(lsp)),
+        effects: i
+            .optional("effects", |i| i.list(effect))
+            .unwrap_or_default(),
+        taint: i.optional("taint", |i| i.list(taint)).unwrap_or_default(),
+        taint_enabled: i.optional("taintEnabled", |i| i.boolean()).unwrap_or(true),
+        secrets: i.field("secrets", |i| {
+            i.section(|i| Secrets {
+                enabled: i.optional("enabled", |i| i.boolean()).unwrap_or(true),
+                severity: severity(i, "severity", Error),
+                allow: i.optional("allow", |i| i.list(regex)).unwrap_or_default(),
+            })
+        }),
+        iac: i.field("iac", |i| {
+            i.section(|i| Iac {
+                enabled: i.optional("enabled", |i| i.boolean()).unwrap_or(true),
+            })
+        }),
+        entry_points: i
+            .optional("entryPoints", |i| i.list(entry_point))
+            .unwrap_or_default(),
+        patterns: i
+            .optional("patterns", patterns::patterns)
+            .unwrap_or_default(),
+        builtin_patterns: i
+            .optional("builtinPatterns", |i| i.boolean())
+            .unwrap_or(true),
+        shared_database: toggle(i, "sharedDatabase", Warning),
+        unowned_service: toggle(i, "unownedService", Warning),
+        deprecated_api: toggle(i, "deprecatedApi", Warning),
+        unmatched_route: toggle(i, "unmatchedRoute", Error),
+        orphan_topic: toggle(i, "orphanTopic", Note),
+        openapi_drift: toggle(i, "openapiDrift", Warning),
+        service_boundary: i
+            .optional("serviceBoundary", |i| {
+                if i.value == Some(&Value::Null) {
+                    None
+                } else {
+                    Some(i.object(|i| Boundary {
+                        severity: severity(i, "severity", Warning),
+                        allow: i.optional("allow", |i| i.list(regex)).unwrap_or_default(),
+                    }))
+                }
+            })
+            .flatten(),
+        radar: i.optional("radar", radar),
+        terms: i.optional("terms", terms).unwrap_or_default(),
+    })
+}
+
+fn ordered_map<S: serde::Serializer, K: Serialize, V: Serialize>(
+    entries: &[(K, V)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(entries.iter().map(|(k, v)| (k, v)))
+}
+
+fn document(data: impl Serialize) -> Value {
+    serde_json::to_value(data)
+        .expect("serializable validated configuration")
+        .into()
+}
+
+/// Canonical, validated input to the rule engines and index salts.
+#[derive(Clone, Debug)]
+pub struct RulesConfig {
+    /// Typed validated rule settings (private so the lazy document cache can never drift).
+    rules: Rules,
+    /// Lazily materialized canonical JS Value for legacy callers that still read by string key.
+    document: OnceLock<Value>,
+    /// radar settings; the defaults when .skim-rules.yaml has no radar key.
+    pub radar: Radar,
+    /// Declared domain terms, in file order; not an index input.
+    pub terms: Vec<Term>,
+}
 impl RulesConfig {
-    pub fn get(&self, key: &str) -> &Value {
-        self.0
+    /// Read-only access to the typed validated rule settings.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+    /// Lazily materialized canonical document Value (only built on demand).
+    pub(crate) fn document(&self) -> &Value {
+        self.document.get_or_init(|| document(&self.rules))
+    }
+    /// Canonical JSON representation of the validated rule settings (excluding radar and terms).
+    pub fn to_canonical_json(&self) -> String {
+        self.document().to_json()
+    }
+    pub(crate) fn get(&self, key: &str) -> &Value {
+        self.document()
             .as_object()
             .and_then(|o| o.get(key))
             .unwrap_or(&Value::Null)
     }
-    pub fn strings(&self, key: &str) -> Vec<String> {
-        self.get(key)
-            .as_array()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect()
+    /// The regex of test files (testFiles).
+    pub fn test_files(&self) -> String {
+        self.rules.test_files.clone()
+    }
+    /// Typed string-list lookup without serializing to Value.
+    pub(crate) fn strings(&self, key: &str) -> Vec<String> {
+        match key {
+            "exclude" => self.rules.exclude.clone(),
+            "exoticRequireStrings" => self.rules.exotic_require_strings.clone(),
+            "entries" => self.rules.entries.clone(),
+            _ => Vec::new(),
+        }
     }
 }
 
-/// Validates a parsed config document (null/undefined counts as {}).
-pub fn validate_rules(raw: Option<Value>) -> Result<RulesConfig, String> {
-    let raw = match raw {
-        None | Some(Value::Null) => Value::Object(Object::new()),
-        Some(v) => v,
-    };
-    zod::safe_parse(&rules_config_schema(), Some(raw))
-        .map(RulesConfig)
-        .map_err(|issues| {
-            format!(
-                "invalid {RULES_FILE}:\n{}",
-                issues
-                    .iter()
-                    .map(Issue::line)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        })
+fn validate_rules(raw: Option<Value>) -> Result<RulesConfig, String> {
+    let raw = raw
+        .filter(|v| *v != Value::Null)
+        .unwrap_or_else(|| Value::Object(Object::new()));
+    let mut data =
+        Input::read(&raw, rules).map_err(|errors| input::diagnostic(RULES_FILE, errors))?;
+    let terms = std::mem::take(&mut data.terms);
+    let radar = data.radar.take().unwrap_or(Radar {
+        min_group: 5,
+        support: 0.8,
+        expected: Vec::new(),
+        change: ChangeRadar::default(),
+    });
+    Ok(RulesConfig {
+        rules: data,
+        document: OnceLock::new(),
+        terms,
+        radar,
+    })
 }
 
 /// Loads <root>/.skim-rules.yaml; without the file, the defaults apply.
@@ -711,69 +801,12 @@ pub fn load_rules_config(root: &Path) -> Result<RulesConfig, String> {
     let path = root.join(RULES_FILE);
     let raw = if path.exists() {
         let text = crate::fsx::read_utf8(&path)?;
-        Some(crate::yaml::parse(&text)?)
+        Some(skim_core::yaml::parse(&text)?)
     } else {
         None
     };
     validate_rules(raw)
 }
-
-/// The workspace file schema (src/workspace/workspace.ts).
-pub fn workspace_file_schema() -> S {
-    strict(vec![
-        (
-            "projects",
-            array(strict(vec![
-                (
-                    "name",
-                    str().check(Check::Regex(
-                        project_name_ok,
-                        "use letters, digits, '.', '_' or '-', starting with a letter or digit",
-                    )),
-                ),
-                ("path", str().min(1)),
-            ]))
-            .min(1),
-        ),
-        (
-            "services",
-            record(str(), array(str().min(1))).default(Value::Object(Object::new())),
-        ),
-    ])
-    .super_refine(|w, out| {
-        let mut seen = std::collections::HashSet::new();
-        for (i, p) in w
-            .as_object()
-            .and_then(|o| o.get("projects"))
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            let name = p
-                .as_object()
-                .and_then(|o| o.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if !seen.insert(name.clone()) {
-                out.push(Issue {
-                    path: vec![
-                        Seg::Key("projects".into()),
-                        Seg::Index(i),
-                        Seg::Key("name".into()),
-                    ],
-                    code: "custom",
-                    message: format!("duplicate project name \"{name}\""),
-                    cont: Some(true),
-                });
-            }
-        }
-    })
-}
-
-#[allow(unused_imports)]
-use object as _object;
 
 #[cfg(test)]
 mod tests;

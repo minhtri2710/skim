@@ -4,24 +4,26 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::config_ast::{ConfigFacts, config_facts, is_config_file, parse_jsonc};
+use super::config_ast::{ConfigFacts, build_facts, config_facts, is_config_file, parse_jsonc};
+use super::embed::embedded_files;
 use super::imports::{ImportEdge, import_edges};
+use super::lockfile;
 use super::monorepo::{
     convention_facts, framework_entries, is_convention_file, is_workflow, manifest_globs,
     pnpm_globs, workspace_dirs,
 };
 use crate::config::RulesConfig;
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
 use crate::lang::catalog::LIFECYCLE_MEMBERS;
-use crate::model::{
-    EntryPointFact, FileFact, FindingFact, Location, MODULE_NAME, SymbolFact, finding_id,
-};
 use crate::nav::files::{read_text, workspace_files};
 use crate::npath;
 use crate::slice::target::display_target;
 use crate::store::{Store, Use};
 use crate::workspace::Workspace;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{
+    EntryPointFact, FileFact, FindingFact, Location, MODULE_NAME, SymbolFact, finding_id,
+};
 
 const DEFAULT_ENTRY_PATTERNS: &[&str] = &[
     r"(^|/)(index|main|cli|server|app)\.[cm]?[jt]sx?$",
@@ -88,7 +90,7 @@ fn is_ts_family(language: &str) -> bool {
 }
 
 fn is_declaration(file: &str) -> bool {
-    crate::re!(r"\.d\.[cm]?ts$").test(file)
+    skim_core::re!(r"\.d\.[cm]?ts$").test(file)
 }
 
 fn read_json(path: &str) -> Option<Object> {
@@ -241,20 +243,20 @@ impl WorkspacePackages<'_> {
 
 /// A path named by a manifest, as an existing workspace file: as written, or its source under src/ for a build output.
 fn source_of(dir: &str, rel: &str, known: &HashSet<String>) -> Option<String> {
-    let clean = crate::re!(r"^\.\/").replace_first(rel, "");
+    let clean = skim_core::re!(r"^\.\/").replace_first(rel, "");
     let direct = format!("{dir}{clean}");
     if known.contains(&direct) {
         return Some(direct);
     }
-    let stem = crate::re!(r"^(dist|build|lib|out)\/").replace_first(&clean, "src/");
-    let stem = crate::re!(r"\.(d\.)?[cm]?[jt]sx?$").replace_first(&stem, "");
+    let stem = skim_core::re!(r"^(dist|build|lib|out)\/").replace_first(&clean, "src/");
+    let stem = skim_core::re!(r"\.(d\.)?[cm]?[jt]sx?$").replace_first(&stem, "");
     for ext in [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] {
         let c = format!("{dir}{stem}{ext}");
         if known.contains(&c) {
             return Some(c);
         }
     }
-    let trimmed = crate::re!(r"\/$").replace_first(&clean, "");
+    let trimmed = skim_core::re!(r"\/$").replace_first(&clean, "");
     for ext in ["/index.ts", "/index.js"] {
         let c = format!("{dir}{trimmed}{ext}");
         if known.contains(&c) {
@@ -266,7 +268,7 @@ fn source_of(dir: &str, rel: &str, known: &HashSet<String>) -> Option<String> {
 
 /// Words of package.json scripts, split at whitespace and shell operators.
 fn script_words(json: &Object) -> Vec<String> {
-    let re = crate::re!(r#"[\s;&|()<>="'`]+"#);
+    let re = skim_core::re!(r#"[\s;&|()<>="'`]+"#);
     strings(json.get("scripts"))
         .iter()
         .flat_map(|s| re.split(s))
@@ -287,9 +289,22 @@ fn manifest_entries(m: &Manifest, known: &HashSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// Files package manifests name as what runs or is loaded without a bundler: main, module, exports, bin, browser and
+/// the files their scripts name.
+pub(super) fn runtime_roots(
+    ws: &Workspace,
+    all: &[String],
+    known: &HashSet<String>,
+) -> HashSet<String> {
+    manifests(ws, all)
+        .iter()
+        .flat_map(|m| manifest_entries(m, known))
+        .collect()
+}
+
 /// Files named by "pkg.module:function" console scripts in pyproject.toml files.
 fn pyproject_entries(ws: &Workspace, files: &[String], known: &HashSet<String>) -> Vec<String> {
-    let re = crate::re!(r#"=\s*["']([A-Za-z_][\w.]*):[\w.]+["']"#);
+    let re = skim_core::re!(r#"=\s*["']([A-Za-z_][\w.]*):[\w.]+["']"#);
     let mut out = Vec::new();
     for path in files
         .iter()
@@ -492,7 +507,7 @@ fn member_findings(ctx: &MemberContext) -> Vec<FindingFact> {
             continue;
         }
         if LIFECYCLE_MEMBERS.contains(&s.name.as_str())
-            || crate::re!(r"^__\w+__$").test(&s.name)
+            || skim_core::re!(r"^__\w+__$").test(&s.name)
             || s.name == container.name
         {
             continue;
@@ -667,12 +682,12 @@ fn syntax_exports(
     all: &[String],
 ) -> Vec<FindingFact> {
     let languages = &facts.languages;
-    let text: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
-    let read = |f: &str| -> String {
+    let text: RefCell<HashMap<String, std::rc::Rc<str>>> = RefCell::new(HashMap::new());
+    let read = |f: &str| -> std::rc::Rc<str> {
         if let Some(t) = text.borrow().get(f) {
             return t.clone();
         }
-        let t = read_text(ws, f).unwrap_or_default();
+        let t: std::rc::Rc<str> = read_text(ws, f).unwrap_or_default().into();
         text.borrow_mut().insert(f.to_string(), t.clone());
         t
     };
@@ -692,10 +707,16 @@ fn syntax_exports(
     }
 
     // Go: the scope of a use is the package (its directory); a module without a main package is a library
-    let go_package = |f: &str| {
-        crate::re!(r"^package\s+(\w+)", "m")
+    let packages: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+    let go_package = |f: &str| -> Option<String> {
+        if let Some(p) = packages.borrow().get(f) {
+            return p.clone();
+        }
+        let p = skim_core::re!(r"^package\s+(\w+)", "m")
             .exec(&read(f))
-            .and_then(|m| m.get(1))
+            .and_then(|m| m.get(1));
+        packages.borrow_mut().insert(f.to_string(), p.clone());
+        p
     };
     let modules: Vec<String> = all
         .iter()
@@ -715,14 +736,21 @@ fn syntax_exports(
         .filter(|f| !f.ends_with("_test.go") && go_package(f).as_deref() == Some("main"))
         .map(|f| module_of(f))
         .collect();
+    let checked: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     let go_checked = |f: &str| {
-        if f.ends_with("_test.go")
-            || go_package(f).as_deref() == Some("main")
-            || crate::re!(r"^// Code generated .* DO NOT EDIT\.$", "m").test(&read(f))
-        {
-            return false;
+        if let Some(c) = checked.borrow().get(f) {
+            return *c;
         }
-        applications.contains(&module_of(f)) || crate::re!(r"(^|/)internal/").test(f)
+        let c = if f.ends_with("_test.go")
+            || go_package(f).as_deref() == Some("main")
+            || skim_core::re!(r"^// Code generated .* DO NOT EDIT\.$", "m").test(&read(f))
+        {
+            false
+        } else {
+            applications.contains(&module_of(f)) || skim_core::re!(r"(^|/)internal/").test(f)
+        };
+        checked.borrow_mut().insert(f.to_string(), c);
+        c
     };
     let scope_of = |f: &str| {
         if lang_of(f) == Some("go") {
@@ -745,14 +773,15 @@ fn syntax_exports(
             }
             match lang_of(&s.file) {
                 Some("go") => {
-                    !crate::re!(r"^(main|init)$|^(Test|Benchmark|Example|Fuzz)([A-Z_]|$)")
+                    !skim_core::re!(r"^(main|init)$|^(Test|Benchmark|Example|Fuzz)([A-Z_]|$)")
                         .test(&s.name)
                         && go_checked(&s.file)
                 }
                 Some("python") if s.decorators.is_empty() => {
-                    let listed = crate::re!(r"^__all__\s*(?::[^=]+)?=\s*[[(]([^\])]*)[\])]", "m")
-                        .exec(&read(&s.file))
-                        .and_then(|m| m.get(1));
+                    let listed =
+                        skim_core::re!(r"^__all__\s*(?::[^=]+)?=\s*[[(]([^\])]*)[\])]", "m")
+                            .exec(&read(&s.file))
+                            .and_then(|m| m.get(1));
                     match listed {
                         Some(l) if !l.is_empty() => {
                             !JsRegex::new(&format!("[\"']{}[\"']", s.name), "")
@@ -793,7 +822,7 @@ fn syntax_exports(
     if !names.is_empty() {
         let mut scan: Vec<&String> = go_files.iter().chain(py_files.iter()).copied().collect();
         scan.extend(all.iter().filter(|x| {
-            crate::re!(r"\.(toml|cfg|ini|ya?ml)$|(^|/)(Procfile|Dockerfile)$").test(x)
+            skim_core::re!(r"\.(toml|cfg|ini|ya?ml)$|(^|/)(Procfile|Dockerfile)$").test(x)
         }));
         for f in scan {
             let t = read(f);
@@ -822,12 +851,37 @@ fn syntax_exports(
         })
     };
 
+    // what binds to a candidate inside its own package (Go): the references the resolver recorded, outside its own body
+    let mut inside: HashMap<&str, (usize, usize)> = HashMap::new();
+    for u in &facts.uses {
+        if let Some(s) = by_id.get(u.to_id.as_str())
+            && lang_of(&s.file) == Some("go")
+            && u.from_id != u.to_id
+            && scope_of(&u.file) == scope_of(&s.file)
+        {
+            let e = inside.entry(&s.id).or_default();
+            if u.file.ends_with("_test.go") {
+                e.1 += 1;
+            } else {
+                e.0 += 1;
+            }
+        }
+    }
     let mut out = Vec::new();
     for s in candidates {
         if used.contains(s.id.as_str()) || mentioned_elsewhere(s) {
             continue;
         }
         let go = lang_of(&s.file) == Some("go");
+        let (in_code, in_tests) = inside.get(s.id.as_str()).copied().unwrap_or_default();
+        // unexporting is the fix when the package itself uses the name; with no use at all, the declaration is the finding
+        let visibility = if in_code > 0 {
+            "package-internal"
+        } else if in_tests > 0 {
+            "test-only"
+        } else {
+            "unreferenced"
+        };
         let loc = Location {
             file: s.file.clone(),
             start_line: s.range.start_line,
@@ -840,10 +894,19 @@ fn syntax_exports(
         };
         let dir = dir_of(&s.file);
         let message = if go {
+            let pkg = if dir.is_empty() { ".".to_string() } else { dir };
+            let advice = match visibility {
+                "package-internal" => "its own package uses it: unexport it",
+                "test-only" => {
+                    "only its own package's tests use it: unexport it, or remove it if the tests are its only use"
+                }
+                _ => {
+                    "nothing in its package references it: remove it, or unexport it if it is reached in a way skim does not see"
+                }
+            };
             format!(
-                "{what} {} is exported from package {} but no other package uses it: unexport it, or remove it if nothing uses it",
-                s.name,
-                if dir.is_empty() { ".".to_string() } else { dir }
+                "{what} {} is exported from package {pkg} but no other package uses it; {advice}",
+                s.name
             )
         } else {
             format!(
@@ -857,14 +920,28 @@ fn syntax_exports(
             severity: severity.into(),
             message,
             location: loc,
-            evidence: obj(vec![
-                ("symbol", Value::str(display_target(&s.id))),
-                ("kind", Value::str(s.kind.clone())),
-                (
-                    "provenance",
-                    provenance("scope", 0.75, SYNTAX_EXPORT_CAVEAT),
-                ),
-            ]),
+            evidence: obj(if go {
+                vec![
+                    ("symbol", Value::str(display_target(&s.id))),
+                    ("kind", Value::str(s.kind.clone())),
+                    ("visibility", Value::str(visibility)),
+                    ("packageReferences", Value::Number(in_code as f64)),
+                    ("testReferences", Value::Number(in_tests as f64)),
+                    (
+                        "provenance",
+                        provenance("scope", 0.75, SYNTAX_EXPORT_CAVEAT),
+                    ),
+                ]
+            } else {
+                vec![
+                    ("symbol", Value::str(display_target(&s.id))),
+                    ("kind", Value::str(s.kind.clone())),
+                    (
+                        "provenance",
+                        provenance("scope", 0.75, SYNTAX_EXPORT_CAVEAT),
+                    ),
+                ]
+            }),
         });
     }
     out
@@ -979,6 +1056,38 @@ pub fn unused_findings(
         entries.extend(framework_entries(&m.dir, &deps, &all));
     }
     entries.extend(pyproject_entries(ws, &all, &known));
+    // files a Go package embeds are read by the program at run time, files a bundler call or a Worker names are
+    // loaded by their path: none is imported
+    for path in all.iter().filter(|f| f.ends_with(".go")) {
+        if let Some(text) = read_text(ws, path) {
+            entries.extend(embedded_files(path, &text, &known));
+        }
+    }
+    for f in &files {
+        if !is_ts_family(&f.language) {
+            continue;
+        }
+        let Some(text) = read_text(ws, &f.path) else {
+            continue;
+        };
+        if (text.contains("entrypoints") || text.contains("entryPoints") || text.contains("Worker"))
+            && let Some(b) = build_facts(&f.path, &text, &known)
+        {
+            entries.extend(b.built);
+            entries.extend(b.workers);
+        }
+    }
+    let mut locked = lockfile::Locked::default();
+    for path in all
+        .iter()
+        .filter(|f| f.ends_with("bun.lock") || f.ends_with("package-lock.json"))
+    {
+        let l = lockfile::read(path, &read_text(ws, path).unwrap_or_default());
+        locked.peers.extend(l.peers);
+        for (k, v) in l.bins {
+            locked.bins.entry(k).or_insert(v);
+        }
+    }
     for (_, c) in &configs {
         entries.extend(c.entries.iter().cloned());
     }
@@ -992,7 +1101,7 @@ pub fn unused_findings(
     let default_entries = JsRegex::new(&DEFAULT_ENTRY_PATTERNS.join("|"), "")?;
     for f in &files {
         let script = f.language == "python"
-            && crate::re!(r#"^if\s+__name__\s*==\s*["']__main__["']\s*:"#, "m")
+            && skim_core::re!(r#"^if\s+__name__\s*==\s*["']__main__["']\s*:"#, "m")
                 .test(&read_text(ws, &f.path).unwrap_or_default());
         if script
             || tests.test(&f.path)
@@ -1135,12 +1244,12 @@ pub fn unused_findings(
                     .filter(|(dir, _)| *dir == m.dir)
                     .map(|(_, name)| name.clone()),
             );
-            let style_import = crate::re!(
+            let style_import = skim_core::re!(
                 r#"@(?:import|plugin|use|forward)\s+(?:url\(\s*)?["']([^"'./][^"']*)["']"#
             );
             for f in all
                 .iter()
-                .filter(|f| crate::re!(r"\.(css|scss|sass|less|pcss)$").test(f) && owned(f))
+                .filter(|f| skim_core::re!(r"\.(css|scss|sass|less|pcss)$").test(f) && owned(f))
             {
                 let text = read_text(ws, f).unwrap_or_default();
                 let mut at = 0;
@@ -1156,7 +1265,7 @@ pub fn unused_findings(
             if matches!(jsx.as_deref(), Some("react-jsx" | "react-jsxdev"))
                 && all
                     .iter()
-                    .any(|f| crate::re!(r"\.[jt]sx$").test(f) && owned(f))
+                    .any(|f| skim_core::re!(r"\.[jt]sx$").test(f) && owned(f))
             {
                 imported.insert(
                     options
@@ -1176,7 +1285,7 @@ pub fn unused_findings(
                 if let Some(local) = workspace.by_name(pkg) {
                     return match local.json.get("bin") {
                         Some(Value::String(_)) => {
-                            vec![crate::re!(r"^@[^/]+/").replace_first(pkg, "")]
+                            vec![skim_core::re!(r"^@[^/]+/").replace_first(pkg, "")]
                         }
                         _ => keys_of(&local.json, "bin"),
                     };
@@ -1187,12 +1296,18 @@ pub fn unused_findings(
                     pkg,
                     "package.json",
                 ]));
-                // the unscoped name is the bin of most CLI packages, and the only one known when node_modules is not installed
+                if json.is_none()
+                    && let Some(b) = locked.bins.get(pkg)
+                {
+                    return b.clone();
+                }
+                // the unscoped name is the bin of most CLI packages, and the only one known when neither node_modules
+                // nor a lockfile says
                 match json {
                     Some(j) if !matches!(j.get("bin"), Some(Value::String(_))) => {
                         keys_of(&j, "bin")
                     }
-                    _ => vec![crate::re!(r"^@[^/]+\/").replace_first(pkg, "")],
+                    _ => vec![skim_core::re!(r"^@[^/]+\/").replace_first(pkg, "")],
                 }
             };
             fn is_used(
@@ -1202,11 +1317,16 @@ pub fn unused_findings(
                 words: &HashSet<String>,
                 named: &HashSet<&String>,
                 bins: &dyn Fn(&str) -> Vec<String>,
+                peers: &HashSet<String>,
             ) -> bool {
-                if imported.contains(pkg) || ts_types.iter().any(|t| t == pkg) {
+                // a package some locked dependency lists as a peer is one the project must install itself
+                if imported.contains(pkg)
+                    || ts_types.iter().any(|t| t == pkg)
+                    || peers.contains(pkg)
+                {
                     return true;
                 }
-                if let Some(typed) = crate::re!(r"^@types\/(.+)$")
+                if let Some(typed) = skim_core::re!(r"^@types\/(.+)$")
                     .exec(pkg)
                     .and_then(|m| m.get(1))
                 {
@@ -1215,7 +1335,7 @@ pub fn unused_findings(
                     } else {
                         typed.clone()
                     };
-                    if is_used(&of, imported, ts_types, words, named, bins)
+                    if is_used(&of, imported, ts_types, words, named, bins, peers)
                         || ts_types.contains(&typed)
                         || (typed == "node" && imported.iter().any(|p| p.starts_with("node:")))
                     {
@@ -1230,7 +1350,15 @@ pub fn unused_findings(
                 let mut pkgs_of = keys_of(&m.json, field);
                 js::sort_strings(&mut pkgs_of);
                 for pkg in pkgs_of {
-                    if is_used(&pkg, &imported, &ts_types, &words, &named, &bins) {
+                    if is_used(
+                        &pkg,
+                        &imported,
+                        &ts_types,
+                        &words,
+                        &named,
+                        &bins,
+                        &locked.peers,
+                    ) {
                         continue;
                     }
                     let line = line_of_key(&m.text, &pkg);

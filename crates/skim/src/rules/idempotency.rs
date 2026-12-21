@@ -3,15 +3,16 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::config::RulesConfig;
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
 use crate::lang::sql::{TableKey, table_keys};
-use crate::model::{EffectFact, EntryPointFact, FindingFact, Location, SymbolFact, finding_id};
+use crate::slice::deps::Delivery;
 use crate::slice::graph::{CallGraph, Direction, Reached};
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::source::SourceView;
 use crate::slice::stmt::{CallValue, CallValues, Condition, IntraSlice};
 use crate::slice::target::display_target;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{EffectFact, EntryPointFact, FindingFact, Location, SymbolFact, finding_id};
 
 const WRITE_KINDS: &[&str] = &["db-write", "queue-publish", "http-out"];
 /// Rejected guards a message names; the evidence lists all.
@@ -28,6 +29,8 @@ struct Hop {
     line: usize,
     /// Values of that call's arguments; None without statement analysis.
     values: Option<CallValues>,
+    /// What the delivery of the entry point reaches in this symbol, through the arguments of the calls before it.
+    delivery: Delivery,
 }
 
 struct Guard;
@@ -41,7 +44,8 @@ struct Rejected {
 }
 
 struct PathFacts {
-    conditions: Vec<(Condition, String)>,
+    /// Each condition with where it is and the index of the hop whose symbol holds it.
+    conditions: Vec<(Condition, String, usize)>,
     slices: Vec<(IntraSlice, String)>,
 }
 
@@ -67,8 +71,9 @@ fn names_table(id: &str, target: &str) -> bool {
             .is_some_and(|(_, last)| last == target)
 }
 
-fn inputs(vs: &[CallValue]) -> Vec<&CallValue> {
-    vs.iter().filter(|v| v.from_input).collect()
+/// The values that derive from the delivery.
+fn inputs<'a>(vs: &'a [CallValue], delivery: &Delivery) -> Vec<&'a CallValue> {
+    vs.iter().filter(|v| delivery.carries(&v.origin)).collect()
 }
 
 fn se(e: crate::error::Error) -> String {
@@ -117,6 +122,7 @@ impl Checker<'_, '_> {
         write: &EffectFact,
     ) -> Result<Vec<Hop>, String> {
         let mut out = Vec::new();
+        let mut delivery = Delivery::Entry;
         for (i, id) in r.path.iter().enumerate() {
             let next = r.path.get(i + 1);
             let symbol = self.symbol(id)?;
@@ -133,7 +139,13 @@ impl Checker<'_, '_> {
                 symbol_id: id.clone(),
                 line,
                 values: self.source.call_values(&symbol, line, col)?,
+                delivery: delivery.clone(),
             });
+            if let Some(n) = next {
+                delivery = self
+                    .source
+                    .deliver(&delivery, &symbol, line, &self.symbol(n)?)?;
+            }
         }
         Ok(out)
     }
@@ -143,12 +155,12 @@ impl Checker<'_, '_> {
             conditions: Vec::new(),
             slices: Vec::new(),
         };
-        for hop in hops {
+        for (i, hop) in hops.iter().enumerate() {
             let symbol = self.symbol(&hop.symbol_id)?;
             let at = format!("{}:{}", symbol.file, hop.line);
             for c in self.source.conditions(&symbol, hop.line)? {
                 let cat = format!("{}:{}", symbol.file, c.start_line);
-                facts.conditions.push((c, cat));
+                facts.conditions.push((c, cat, i));
             }
             for s in self.source.line_slices(&symbol, hop.line)? {
                 facts.slices.push((s, at.clone()));
@@ -288,16 +300,8 @@ impl Checker<'_, '_> {
         let mut guards: Vec<Guard> = Vec::new();
         let mut rejected: Vec<Rejected> = Vec::new();
         let last = hops.last().ok_or("empty path")?;
-        for (c, cat) in &facts.conditions {
-            let file = &cat[..cat.rfind(':').unwrap_or(cat.len())];
-            let mut hop = None;
-            for h in hops {
-                if self.symbol(&h.symbol_id)?.file == file && c.start_line <= h.line {
-                    hop = Some(h);
-                    break;
-                }
-            }
-            let hop = hop.ok_or("condition outside the path")?;
+        for (c, _, i) in &facts.conditions {
+            let hop = &hops[*i];
             for d in &c.deps {
                 let Some(found) = self.check_at(&hop.symbol_id, d.start_line)? else {
                     continue;
@@ -309,8 +313,14 @@ impl Checker<'_, '_> {
                 let symbol = self.symbol(&hop.symbol_id)?;
                 let at = format!("{}:{}", symbol.file, d.start_line);
                 let key_values = self.source.call_values(&symbol, d.start_line, None)?;
-                let keys = inputs(key_values.as_ref().map_or(&[][..], |v| &v.values));
-                let used = inputs(hop.values.as_ref().map_or(&[][..], |v| &v.values));
+                let keys = inputs(
+                    key_values.as_ref().map_or(&[][..], |v| &v.values),
+                    &hop.delivery,
+                );
+                let used = inputs(
+                    hop.values.as_ref().map_or(&[][..], |v| &v.values),
+                    &hop.delivery,
+                );
                 let shared: Vec<&&CallValue> = keys
                     .iter()
                     .filter(|k| used.iter().any(|u| same_value(&k.access, &u.access)))
@@ -383,32 +393,43 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        for hop in hops {
+        // a key from the delivery guards the write it reaches: named in the write's own values, or passed down the
+        // path in the parameter slots of each callee (keyed) until the write uses one of them
+        let key_re = skim_core::re!(
+            r"idempotency[-_ ]?key|x-request-id|dedupe?(lication)?[-_ ]?(id|key)",
+            "i"
+        );
+        let mut keyed: BTreeSet<usize> = BTreeSet::new();
+        let mut passed: Option<(String, String)> = None;
+        for (i, hop) in hops.iter().enumerate() {
             let symbol = self.symbol(&hop.symbol_id)?;
-            let key_re = crate::re!(
-                r"idempotency[-_ ]?key|x-request-id|dedupe?(lication)?[-_ ]?(id|key)",
-                "i"
-            );
-            let mut named: Vec<(String, bool)> = Vec::new();
-            if let Some(v) = &hop.values {
-                named.extend(
-                    v.values
-                        .iter()
-                        .filter(|x| key_re.test(&x.access))
-                        .map(|x| (x.access.clone(), x.from_input)),
-                );
-                named.extend(
+            let at = format!("{}:{}", symbol.file, hop.line);
+            let named = |v: &CallValues| -> Vec<(String, bool)> {
+                let mut out: Vec<(String, bool)> = v
+                    .values
+                    .iter()
+                    .filter(|x| key_re.test(&x.access))
+                    .map(|x| (x.access.clone(), hop.delivery.carries(&x.origin)))
+                    .collect();
+                out.extend(
                     v.definitions
                         .iter()
                         .filter(|d| key_re.test(&d.text))
-                        .map(|d| (d.text.clone(), d.from_input)),
+                        .map(|d| (d.text.clone(), hop.delivery.carries(&d.origin))),
                 );
-            }
-            if named.iter().any(|n| n.1) {
-                guards.push(Guard);
-            } else if let Some(first) = named.first() {
+                out
+            };
+            let carries = |v: &CallValues| {
+                named(v).iter().any(|n| n.1)
+                    || v.values.iter().any(|x| x.origin.from_slots(&keyed))
+                    || v.definitions.iter().any(|d| d.origin.from_slots(&keyed))
+            };
+            let here = hop.values.as_ref().map(named).unwrap_or_default();
+            if let Some((name, _)) = here.iter().find(|n| n.1) {
+                passed.get_or_insert((name.clone(), at.clone()));
+            } else if let Some(first) = here.first() {
                 rejected.push(Rejected {
-                    at: format!("{}:{}", symbol.file, hop.line),
+                    at: at.clone(),
                     reason: format!(
                         "{} is made per delivery, so a retry uses a new key",
                         first.0
@@ -416,13 +437,36 @@ impl Checker<'_, '_> {
                     window: false,
                 });
             }
+            match hops.get(i + 1) {
+                Some(next) => {
+                    keyed = self
+                        .source
+                        .arg_slots(&symbol, hop.line, &self.symbol(&next.symbol_id)?, &carries)
+                        .map_err(se)?
+                        .unwrap_or_default();
+                }
+                None => {
+                    if hop.values.as_ref().is_some_and(carries) {
+                        guards.push(Guard);
+                    } else if let Some((name, from)) = &passed {
+                        rejected.push(Rejected {
+                            at: from.clone(),
+                            reason: format!(
+                                "{name} from the delivery does not reach the {} {} at {at}: the call passes it nowhere the write uses",
+                                write.kind, write.operation
+                            ),
+                            window: false,
+                        });
+                    }
+                }
+            }
         }
         let mut lines: Vec<String> = facts
             .slices
             .iter()
             .flat_map(|(s, _)| s.lines.iter().map(|l| l.text.clone()))
             .collect();
-        lines.extend(facts.conditions.iter().map(|(c, _)| c.text.clone()));
+        lines.extend(facts.conditions.iter().map(|(c, _, _)| c.text.clone()));
         for pattern in &self.extra_guards {
             let re = JsRegex::new(pattern, "")?;
             if lines.iter().any(|l| re.test(l)) || hops.iter().any(|h| re.test(&h.symbol_id)) {
@@ -555,10 +599,10 @@ impl Checker<'_, '_> {
                 return Ok(None);
             };
             let (text, values) = &binds[i];
-            let unstable = |t: &str| crate::re!(UNSTABLE, "i").test(t);
+            let unstable = |t: &str| skim_core::re!(UNSTABLE, "i").test(t);
             let why = if unstable(text) || values.definitions.iter().any(|d| unstable(&d.text)) {
                 Some("is made per attempt")
-            } else if inputs(&values.values).is_empty() {
+            } else if inputs(&values.values, &last.delivery).is_empty() {
                 Some("takes no value of the delivery")
             } else {
                 None
@@ -591,6 +635,11 @@ impl Checker<'_, '_> {
             if h.values.is_none() {
                 out.push(format!(
                     "no statement analysis of {}: guards there are not visible",
+                    display_target(&h.symbol_id)
+                ));
+            } else if h.delivery == Delivery::Unknown {
+                out.push(format!(
+                    "the call into {} does not match its arguments to the parameters: which of its values come from the delivery is not shown",
                     display_target(&h.symbol_id)
                 ));
             }
@@ -693,7 +742,7 @@ impl Checker<'_, '_> {
                         ("signature", Value::str(s.signature.clone())),
                         (
                             "callLine",
-                            Value::str(js::trim(&self.source.line(&s.file, h.line))),
+                            Value::str(js::trim(&self.source.line(&s.file, h.line)?)),
                         ),
                     ]));
                 }
@@ -745,7 +794,7 @@ impl Checker<'_, '_> {
                                 facts
                                     .conditions
                                     .iter()
-                                    .map(|(c, at)| {
+                                    .map(|(c, at, _)| {
                                         obj(vec![
                                             ("kind", Value::str(c.kind.as_str())),
                                             ("at", Value::str(at.clone())),

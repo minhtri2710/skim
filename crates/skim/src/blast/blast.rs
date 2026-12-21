@@ -7,13 +7,13 @@ use indexmap::IndexMap;
 
 use super::git::{FileDiff, LineRange};
 use crate::error::Result;
-use crate::js::{self, Value};
 use crate::link::services::service_of;
-use crate::model::{EdgeFact, EffectFact, EntryPointFact, RouteFact, SymbolFact, route_key};
-use crate::output::packet::obj;
 use crate::slice::graph::{CallGraph, Direction};
 use crate::slice::target::{display_target, line_target};
 use crate::store::Store;
+use skim_core::js::{self, Value};
+use skim_core::model::{EdgeFact, EffectFact, EntryPointFact, RouteFact, SymbolFact, route_key};
+use skim_core::output::packet::obj;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Classification {

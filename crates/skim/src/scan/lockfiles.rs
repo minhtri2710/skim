@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::basename;
-use crate::js::{self, Value};
+use skim_core::js::{self, Value};
 
 /// OSV ecosystem names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,13 +60,13 @@ type Parser = fn(&str) -> Result<Vec<Row>, String>;
 /// Line (1-based) of the first occurrence of each JSON object key, for locating packages in JSON lockfiles.
 fn key_lines(text: &str) -> HashMap<String, i64> {
     let mut out = HashMap::new();
-    for (i, l) in crate::re!(r"\r?\n")
+    for (i, l) in skim_core::re!(r"\r?\n")
         .split(text)
         .into_iter()
         .map(Option::unwrap_or_default)
         .enumerate()
     {
-        if let Some(m) = crate::re!(r#"^\s*"((?:[^"\\]|\\.)*)"\s*:"#).exec(&l) {
+        if let Some(m) = skim_core::re!(r#"^\s*"((?:[^"\\]|\\.)*)"\s*:"#).exec(&l) {
             out.entry(m.get(1).unwrap_or_default())
                 .or_insert(i as i64 + 1);
         }
@@ -83,7 +83,7 @@ fn split_at(spec: &str) -> (String, String) {
 }
 
 fn semverish(v: &str) -> bool {
-    crate::re!(r"^\d+(\.\d+)*([-+.][\w.+-]*)?$").test(v)
+    skim_core::re!(r"^\d+(\.\d+)*([-+.][\w.+-]*)?$").test(v)
 }
 
 fn obj_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -247,10 +247,10 @@ fn yarn_lock(text: &str) -> Result<Vec<Row>, String> {
             continue;
         }
         let Some(c) = cur.as_mut() else { continue };
-        if crate::re!(r"^\s+resolution:.*@(workspace|link|portal|file):").test(l) {
+        if skim_core::re!(r"^\s+resolution:.*@(workspace|link|portal|file):").test(l) {
             c.local = true;
         }
-        if let Some(v) = crate::re!(r#"^\s+version:?\s+"?([^"\s]+)"?"#)
+        if let Some(v) = skim_core::re!(r#"^\s+version:?\s+"?([^"\s]+)"?"#)
             .exec(l)
             .and_then(|m| m.get(1))
             && !c.local
@@ -267,7 +267,7 @@ fn yarn_lock(text: &str) -> Result<Vec<Row>, String> {
 }
 
 fn split_lines_raw(text: &str) -> Vec<String> {
-    crate::re!(r"\r?\n")
+    skim_core::re!(r"\r?\n")
         .split(text)
         .into_iter()
         .map(Option::unwrap_or_default)
@@ -275,38 +275,24 @@ fn split_lines_raw(text: &str) -> Vec<String> {
 }
 
 fn pnpm_lock(text: &str) -> Result<Vec<Row>, String> {
-    let doc = crate::yaml::parse(text)?;
-    let keys: Vec<String> = obj_get(&doc, "packages")
-        .and_then(Value::as_object)
-        .map(|o| o.keys())
-        .unwrap_or_default();
-    let mut lines: HashMap<String, i64> = HashMap::new();
-    for (i, l) in split_lines_raw(text).iter().enumerate() {
-        if let Some(k) = crate::re!(r#"^ {2}['"]?([^'"\s][^'"]*?)['"]?:\s*$"#)
-            .exec(l)
-            .and_then(|m| m.get(1))
-        {
-            lines.entry(k).or_insert(i as i64 + 1);
-        }
-    }
+    let doc = skim_core::yaml::document(text)?;
     let mut out = Vec::new();
-    for key in keys {
-        let k = crate::re!(r"\(.*$").replace_first(&key, "");
+    let Some(packages) = doc.get("packages") else {
+        return Ok(out);
+    };
+    for (node, _) in packages.entries() {
+        let Some(key) = node.scalar().and_then(Value::as_str) else {
+            continue;
+        };
+        let k = skim_core::re!(r"\(.*$").replace_first(key, "");
         let mut k = k.strip_prefix('/').map(str::to_string).unwrap_or(k);
         let (name, version);
         if !k.char_indices().skip(1).any(|(_, c)| c == '@') {
             // lockfile v5: name/version, peer suffix after "_"
-            let i = k.rfind('/').map_or(-1, |i| i as i64);
-            name = if i < 0 {
-                k[..k.len().saturating_sub(1)].to_string()
-            } else {
-                k[..i as usize].to_string()
+            let Some((package, tail)) = k.rsplit_once('/') else {
+                continue;
             };
-            let tail = if i < 0 {
-                k.as_str()
-            } else {
-                &k[i as usize + 1..]
-            };
+            name = package.to_string();
             version = tail.split('_').next().unwrap_or("").to_string();
         } else {
             k = k.split('_').next().unwrap_or("").to_string();
@@ -316,7 +302,7 @@ fn pnpm_lock(text: &str) -> Result<Vec<Row>, String> {
             out.push(Row {
                 name,
                 version,
-                line: lines.get(&key).copied().unwrap_or(1),
+                line: node.line as i64,
             });
         }
     }
@@ -328,9 +314,10 @@ fn requirements(text: &str) -> Result<Vec<Row>, String> {
         .iter()
         .enumerate()
         .filter_map(|(i, l)| {
-            let m =
-                crate::re!(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*===?\s*([^\s;#\\,]+)")
-                    .exec(l)?;
+            let m = skim_core::re!(
+                r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*===?\s*([^\s;#\\,]+)"
+            )
+            .exec(l)?;
             Some(Row {
                 name: m.get(1)?,
                 version: m.get(3)?,
@@ -369,7 +356,7 @@ fn toml_packages(text: &str, require_source: bool) -> Vec<Row> {
     let mut out = Vec::new();
     let mut cur: Option<Cur> = None;
     for (i, l) in split_lines_raw(text).iter().enumerate() {
-        if crate::re!(r"^\[\[package\]\]\s*$").test(l) {
+        if skim_core::re!(r"^\[\[package\]\]\s*$").test(l) {
             flush(&cur, require_source, &mut out);
             cur = Some(Cur {
                 name: None,
@@ -385,7 +372,7 @@ fn toml_packages(text: &str, require_source: bool) -> Vec<Row> {
             continue;
         }
         let Some(c) = cur.as_mut() else { continue };
-        if let Some(m) = crate::re!(r#"^(name|version|source)\s*=\s*"([^"]*)""#).exec(l) {
+        if let Some(m) = skim_core::re!(r#"^(name|version|source)\s*=\s*"([^"]*)""#).exec(l) {
             let val = m.get(2).unwrap_or_default();
             match m.get(1).as_deref() {
                 Some("name") => {
@@ -405,7 +392,7 @@ fn go_sum(text: &str) -> Result<Vec<Row>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (i, l) in split_lines_raw(text).iter().enumerate() {
-        let Some(m) = crate::re!(r"^(\S+)\s+(v[^\s/]+)(\/go\.mod)?\s+h1:").exec(l) else {
+        let Some(m) = skim_core::re!(r"^(\S+)\s+(v[^\s/]+)(\/go\.mod)?\s+h1:").exec(l) else {
             continue;
         };
         let (name, version) = (m.get(1).unwrap_or_default(), m.get(2).unwrap_or_default());
@@ -439,13 +426,13 @@ fn gemfile_lock(text: &str) -> Result<Vec<Row>, String> {
         }
         if l.starts_with("  specs:") {
             in_specs = true;
-        } else if crate::re!(r"^ {2}\S").test(l) {
+        } else if skim_core::re!(r"^ {2}\S").test(l) {
             in_specs = false;
         }
         if !in_specs {
             continue;
         }
-        if let Some(m) = crate::re!(r"^ {4}([\w.-]+) \(([^)]+)\)\s*$").exec(l) {
+        if let Some(m) = skim_core::re!(r"^ {4}([\w.-]+) \(([^)]+)\)\s*$").exec(l) {
             let v = m.get(2).unwrap_or_default();
             out.push(Row {
                 name: m.get(1).unwrap_or_default(),
@@ -467,7 +454,9 @@ fn lockfile_kind(name: &str) -> Option<(Ecosystem, Parser)> {
         "go.sum" => (Ecosystem::Go, go_sum),
         "Cargo.lock" => (Ecosystem::Crates, |t| Ok(toml_packages(t, true))),
         "Gemfile.lock" => (Ecosystem::RubyGems, gemfile_lock),
-        n if crate::re!(r"^requirements([\w.-]*)\.txt$").test(n) => (Ecosystem::PyPi, requirements),
+        n if skim_core::re!(r"^requirements([\w.-]*)\.txt$").test(n) => {
+            (Ecosystem::PyPi, requirements)
+        }
         _ => return None,
     })
 }
@@ -547,6 +536,13 @@ mod tests {
                 .unwrap_err()
                 .starts_with("cannot parse package-lock.json: ")
         );
+    }
+
+    #[test]
+    fn pnpm_uses_the_package_key_not_similarly_named_snapshots() {
+        let src =
+            "snapshots:\n  foo@1.2.3:\npackages:\n    'foo@1.2.3': {resolution: {}}\n    🦀: {}\n";
+        assert_eq!(names("pnpm-lock.yaml", src), ["foo@1.2.3:4"]);
     }
 
     #[test]

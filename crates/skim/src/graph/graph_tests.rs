@@ -9,11 +9,7 @@ macro_rules! app {
     ($ctx:ident) => {
         let (ws, store) = indexed(&fixture("app"));
         let graph = CallGraph::new(&store);
-        let $ctx = NavContext {
-            store: &store,
-            workspace: &ws,
-            graph: &graph,
-        };
+        let $ctx = NavContext::new(&store, &ws, &graph);
     };
 }
 
@@ -31,7 +27,7 @@ fn dot_output_is_deterministic_has_balanced_braces_and_quoted_ids() {
         .filter(|l| l.contains("->") || l.contains("[label="))
     {
         assert!(
-            crate::re!(r#"^ {2}"[^"]+"( -> "[^"]+")?"#).test(line),
+            skim_core::re!(r#"^ {2}"[^"]+"( -> "[^"]+")?"#).test(line),
             "{line}"
         );
     }

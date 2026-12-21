@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-use crate::js;
-use crate::jsre::JsRegex;
-use crate::re;
+use skim_core::js;
+use skim_core::jsre::JsRegex;
+use skim_core::re;
 
 /// How tainted data reached a point: the source expression and the assignments it went through.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +202,62 @@ pub struct Val {
     pub fields: Rc<IndexMap<String, Taint>>,
 }
 
+/// Result of a function summary, including mutations visible to the caller.
+#[derive(Clone)]
+pub struct Run {
+    pub(super) ret: Val,
+    pub(super) slf: Val,
+}
+
+impl<K> super::stmt::Access<K> {
+    pub(super) fn read(&self, root: Val) -> Val {
+        if self.path.is_empty() {
+            root
+        } else {
+            at(&root, &self.path.join("."))
+        }
+    }
+
+    pub(super) fn write(&self, root: &Val, value: &Val, merge: bool) -> Val {
+        if self.path.is_empty() {
+            return if merge {
+                join_vals(&[root, value])
+            } else {
+                value.clone()
+            };
+        }
+        let path = self.path.join(".");
+        if merge {
+            put(root, &path, &join_vals(&[&at(root, &path), value]))
+        } else {
+            put(root, &path, value)
+        }
+    }
+}
+
+/// Merge bindings in branch order so each rule retains its first reaching trace.
+pub(super) fn join_bindings<'a, K: 'a + Clone + Eq + std::hash::Hash>(
+    branches: impl IntoIterator<Item = impl IntoIterator<Item = (&'a K, &'a Val)>>,
+) -> IndexMap<K, Val> {
+    let mut env: IndexMap<K, Val> = IndexMap::new();
+    for branch in branches {
+        for (key, value) in branch {
+            if let Some(current) = env.get_mut(key) {
+                if !same(current, value) {
+                    *current = join_vals(&[current, value]);
+                }
+            } else {
+                env.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    env
+}
+
+fn same(a: &Val, b: &Val) -> bool {
+    Rc::ptr_eq(&a.taint, &b.taint) && Rc::ptr_eq(&a.fields, &b.fields)
+}
+
 /// Deepest property path kept apart.
 const MAX_PATH: usize = 4;
 
@@ -299,6 +355,9 @@ pub fn join_vals(vs: &[&Val]) -> Val {
         1 => return vs[0].clone(),
         _ => {}
     }
+    if vs[1..].iter().all(|v| same(vs[0], v)) {
+        return vs[0].clone();
+    }
     let mut keys: Vec<&String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for v in vs {
@@ -331,6 +390,27 @@ pub fn map_val(v: &Val, f: impl Fn(&Taint) -> Taint) -> Val {
         taint: f(&v.taint),
         fields: Rc::new(v.fields.iter().map(|(k, t)| (k.clone(), f(t))).collect()),
     }
+}
+
+/// Everything a value says: val_key plus each trace's text and steps. Two runs of a function with equal identities
+/// walk the same code on the same inputs and give the same results.
+pub fn val_ident(v: Option<&Val>) -> String {
+    let Some(v) = v else { return "-".into() };
+    let one = |t: &Taint| {
+        let mut parts: Vec<String> = t
+            .iter()
+            .map(|(r, tr)| format!("{r}@{}#{}#{}", tr.at, tr.text, tr.steps.join("\u{1}")))
+            .collect();
+        js::sort_strings(&mut parts);
+        parts.join("\u{2}")
+    };
+    let mut fields: Vec<String> = v
+        .fields
+        .iter()
+        .map(|(k, t)| format!("{k}={}", one(t)))
+        .collect();
+    js::sort_strings(&mut fields);
+    format!("{}{{{}}}", one(&v.taint), fields.join("\u{3}"))
 }
 
 pub fn val_key(v: Option<&Val>) -> String {

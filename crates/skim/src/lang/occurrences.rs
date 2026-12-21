@@ -6,9 +6,9 @@ use std::collections::HashSet;
 
 use super::scope::{Expr, TypeRef, expr_of, field, named, type_ref};
 use super::tree::Node;
-use crate::js;
-use crate::model::Range;
-use crate::re;
+use skim_core::js;
+use skim_core::model::Range;
+use skim_core::re;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Occurrence {

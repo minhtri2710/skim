@@ -1635,14 +1635,14 @@
     "catalog: orders/catalog-info.yaml: API num definition is neither text nor a $text/$yaml/$json file reference",
     "catalog: orders/catalog-info.yaml: API missing definition $json ../nope.json names no indexed file (nope.json)",
     "catalog: orders/catalog-info.yaml: API dflt definition $text ./ignored names no indexed file (orders/ignored)",
-    "catalog: cannot parse payments/catalog-info.yaml: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:",
+    "catalog: cannot parse payments/catalog-info.yaml: while parsing a node, did not find expected node content at line 2, column 1",
     "catalog: orders/catalog-info.yaml:4: Component dup skipped; orders/catalog-info.yaml:1 already describes this directory",
     "catalog: orders/catalog-info.yaml:1: Component name payments is already a service name; the service keeps the name orders",
     "catalog: orders/lib/catalog-info.yml:1: Component name orders is already a service name; the service keeps the name orders/lib",
     "catalog: orders/sub/catalog-info.yaml: Component newsvc names API x, which no catalog-info.yaml declares",
     "catalog: orders/lib/catalog-info.yml: Component orders/lib names API x, which no catalog-info.yaml declares",
-    "API document skipped: null is not an object (evaluating 'op.parameters')",
-    "API document skipped: cannot parse payments/openapi-broken.yaml: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\nopenapi: [\n\n^\n"
+    "API document skipped: payments/OpenAPI.v2.YML:4: OpenAPI GET /w operation must be a mapping",
+    "API document skipped: cannot parse payments/openapi-broken.yaml: while parsing a node, did not find expected node content at line 2, column 1"
    ]
   }
  },

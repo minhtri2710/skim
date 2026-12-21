@@ -63,36 +63,45 @@ fn write_facts(store: &Store) {
                     merkle_hash: m.into(),
                 })?;
             }
-            store.upsert_symbol(&sym(
-                &module_id("src/db.ts"),
-                "module",
-                "<module>",
-                "src/db.ts",
-                false,
+            store.upsert_symbols(&[(
+                &sym(
+                    &module_id("src/db.ts"),
+                    "module",
+                    "<module>",
+                    "src/db.ts",
+                    false,
+                    "",
+                    "h0",
+                    &[],
+                ),
                 "",
-                "h0",
-                &[],
-            ))?;
-            store.upsert_symbol(&sym(
-                SAVE,
-                "function",
-                "saveOrder",
-                "src/db.ts",
-                true,
-                "(o: Order) => Promise<void>",
-                "h1",
-                &[],
-            ))?;
-            store.upsert_symbol(&sym(
-                ROUTE,
-                "route-handler",
-                "createOrder",
-                "src/routes/orders.ts",
-                false,
+            )])?;
+            store.upsert_symbols(&[(
+                &sym(
+                    SAVE,
+                    "function",
+                    "saveOrder",
+                    "src/db.ts",
+                    true,
+                    "(o: Order) => Promise<void>",
+                    "h1",
+                    &[],
+                ),
                 "",
-                "h2",
-                &[],
-            ))?;
+            )])?;
+            store.upsert_symbols(&[(
+                &sym(
+                    ROUTE,
+                    "route-handler",
+                    "createOrder",
+                    "src/routes/orders.ts",
+                    false,
+                    "",
+                    "h2",
+                    &[],
+                ),
+                "",
+            )])?;
             store.upsert_edge(&EdgeFact {
                 from_id: ROUTE.into(),
                 to_id: SAVE.into(),
@@ -285,7 +294,14 @@ fn mismatched_user_version_fails_fast() {
         .unwrap()
         .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
         .unwrap();
-    assert!(mismatch(&path).contains("delete the .skim directory"));
+    let m = mismatch(&path);
+    assert!(
+        m.contains(&format!(
+            "remove {path} with its {path}-wal and {path}-shm files"
+        )),
+        "{m}"
+    );
+    assert!(!m.contains("delete the .skim directory"), "{m}");
     let older = Connection::open(&path).unwrap();
     older
         .execute_batch(&format!(
@@ -346,36 +362,45 @@ fn dump_and_reads_match_reference() {
                     merkle_hash: m.into(),
                 })?;
             }
-            store.upsert_symbol(&sym(
-                &module_id("src/db.ts"),
-                "module",
-                "<module>",
-                "src/db.ts",
-                false,
+            store.upsert_symbols(&[(
+                &sym(
+                    &module_id("src/db.ts"),
+                    "module",
+                    "<module>",
+                    "src/db.ts",
+                    false,
+                    "",
+                    "h0",
+                    &[],
+                ),
                 "",
-                "h0",
-                &[],
-            ))?;
-            store.upsert_symbol(&sym(
-                SAVE,
-                "function",
-                "saveOrder",
-                "src/db.ts",
-                true,
-                "(o: Order) => Promise<void>",
-                "h1",
-                &["A", "b.c"],
-            ))?;
-            store.upsert_symbol(&sym(
-                ROUTE,
-                "route-handler",
-                "createOrder",
-                "src/routes/orders.ts",
-                false,
+            )])?;
+            store.upsert_symbols(&[(
+                &sym(
+                    SAVE,
+                    "function",
+                    "saveOrder",
+                    "src/db.ts",
+                    true,
+                    "(o: Order) => Promise<void>",
+                    "h1",
+                    &["A", "b.c"],
+                ),
                 "",
-                "h2",
-                &[],
-            ))?;
+            )])?;
+            store.upsert_symbols(&[(
+                &sym(
+                    ROUTE,
+                    "route-handler",
+                    "createOrder",
+                    "src/routes/orders.ts",
+                    false,
+                    "",
+                    "h2",
+                    &[],
+                ),
+                "",
+            )])?;
             store.upsert_edge(&EdgeFact {
                 from_id: ROUTE.into(),
                 to_id: SAVE.into(),
@@ -566,4 +591,95 @@ fn dump_and_reads_match_reference() {
             .collect(),
     );
     assert_eq!(counts.to_json(), want.get("counts").unwrap().to_json());
+}
+
+#[test]
+fn an_index_without_the_search_tables_fails_closed() {
+    let dir = TmpDir::new("store-search-schema");
+    for table in ["symbol_text", "symbol_rank"] {
+        let path = dir
+            .join(format!("{table}.db"))
+            .to_string_lossy()
+            .into_owned();
+        drop(open_database(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("DROP TABLE {table}"))
+            .unwrap();
+        let m = mismatch(&path);
+        assert!(
+            m.contains(&format!("lacks table(s) {table}"))
+                && m.contains(&format!("remove {path} with its {path}-wal")),
+            "{m}"
+        );
+    }
+}
+
+#[test]
+fn foreign_view_only_and_extra_table_databases_fail_closed() {
+    let dir = TmpDir::new("store-foreign");
+    let view_only = dir.join("view-only.db").to_string_lossy().into_owned();
+    Connection::open(&view_only)
+        .unwrap()
+        .execute_batch("CREATE VIEW foreign_v AS SELECT 1 AS x;")
+        .unwrap();
+    assert!(mismatch(&view_only).contains("does not match skim schema version"));
+    // A view-only foreign DB must not have skim's tables injected into it.
+    let tables: i64 = Connection::open(&view_only)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
+
+    let extra = dir.join("extra-table.db").to_string_lossy().into_owned();
+    drop(open_database(&extra).unwrap());
+    Connection::open(&extra)
+        .unwrap()
+        .execute_batch("CREATE TABLE stray (id TEXT);")
+        .unwrap();
+    assert!(mismatch(&extra).contains("schema differs"));
+}
+
+#[test]
+fn open_database_and_open_readonly_set_busy_timeout_and_reject_symlinks() {
+    let dir = TmpDir::new("store-open-flags");
+    let real = dir.join("real.db");
+    let real_s = real.to_string_lossy().into_owned();
+    let store = open_database(&real_s).unwrap();
+    let rw_timeout: i64 = store
+        .db
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rw_timeout, 5000);
+    let ro = open_readonly(&real_s).unwrap().unwrap();
+    let ro_timeout: i64 = ro
+        .db
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ro_timeout, 5000);
+    let reader = store.reader().unwrap().unwrap();
+    let reader_timeout: i64 = reader
+        .db
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(reader_timeout, 5000);
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.db");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let link_s = link.to_string_lossy().into_owned();
+        assert!(
+            open_database(&link_s).is_err(),
+            "open_database must reject symlink"
+        );
+        assert!(
+            open_readonly(&link_s).is_err(),
+            "open_readonly must reject symlink"
+        );
+    }
 }

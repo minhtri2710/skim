@@ -6,9 +6,9 @@
 use std::cmp::Ordering;
 
 use super::syntax_lang::{conditionals, is_id, named};
-use crate::js;
 use crate::lang::tree::Node;
-use crate::re;
+use skim_core::js;
+use skim_core::re;
 
 #[derive(Clone, Debug)]
 pub enum Prim {

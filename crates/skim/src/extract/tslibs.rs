@@ -1,5 +1,6 @@
 //! TypeScript 5.9.3's default library files (crates/skim/tslibs, Apache-2.0: tslibs/LICENSE.txt), as the reference
-//! embeds them: every lib.*.d.ts of the package and no lib.d.ts.
+//! embeds them, and lib.d.ts: the default library of a program whose target maps to no lib.<target>.full.d.ts (ES5
+//! and unset targets), as TypeScript 5.9 loads it.
 
 /// The directory the programs see the library files in.
 pub const LIB_DIR: &str = "skim:///tslibs";
@@ -12,14 +13,6 @@ pub static TSRS_NAMES: &[(&str, &str)] = &[
     ("lib.esnext.error.d.ts", "lib.es2026.error.d.ts"),
     ("lib.esnext.float16.d.ts", "lib.es2025.float16.d.ts"),
 ];
-
-/// The tsrs name of a TypeScript 5.9 library file name.
-pub fn tsrs_name(name: &str) -> &str {
-    TSRS_NAMES
-        .iter()
-        .find(|(ts5, _)| *ts5 == name)
-        .map_or(name, |(_, tsrs)| tsrs)
-}
 
 /// The TypeScript 5.9 name of a library file name the programs use.
 pub fn ts5_name(name: &str) -> &str {
@@ -40,6 +33,7 @@ pub fn lib_text(name: &str) -> Option<&'static str> {
 
 /// (file name, text), sorted by name.
 pub static TS_LIBS: &[(&str, &str)] = &[
+    ("lib.d.ts", include_str!("../../tslibs/lib.d.ts")),
     (
         "lib.decorators.d.ts",
         include_str!("../../tslibs/lib.decorators.d.ts"),

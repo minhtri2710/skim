@@ -4,9 +4,9 @@
 use super::args::{Arg, Decorator};
 use super::sql::{SinkMatch, classify_sql};
 use crate::config::RulesConfig;
-use crate::js::{self, Value};
-use crate::jsre::JsRegex;
-use crate::re;
+use skim_core::js::{self, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::re;
 
 /// A call as the matcher sees it, in any language.
 pub struct CallView<'a> {
@@ -270,6 +270,44 @@ fn py_http(c: &CallView) -> Option<Vec<SinkMatch>> {
     ))
 }
 
+/// urllib.request.urlopen(url, data): a POST with data, a GET without or with None, and an unknown method when the
+/// data is a name that may hold None; the method of a Request object is not read.
+fn urlopen(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let pos = positional(c.args);
+    let url = pos.first().copied().or_else(|| named(c.args, &["url"]));
+    let data = pos.get(1).copied().or_else(|| named(c.args, &["data"]));
+    let method = match (url.and_then(|u| u.str.as_ref()), data) {
+        (None, _) => None,
+        (Some(_), None) => Some("get"),
+        (Some(_), Some(d)) if d.text == "None" => Some("get"),
+        (Some(_), Some(d)) if d.reference.is_some() => None,
+        (Some(_), Some(_)) => Some("post"),
+    };
+    one(http_match(method, arg_value(url)))
+}
+
+/// http.client connection.request(method, url).
+fn http_client(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let pos = positional(c.args);
+    let method = pos.first().copied().or_else(|| named(c.args, &["method"]));
+    let url = pos.get(1).copied().or_else(|| named(c.args, &["url"]));
+    one(http_match(
+        method.and_then(|m| m.str.as_deref()),
+        arg_value(url),
+    ))
+}
+
+/// smtplib sendmail(from, to, msg) and send_message(msg, from, to): mail to the recipients the call names.
+fn smtp(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let pos = positional(c.args);
+    let to = match c.callee {
+        "sendmail" => pos.get(1).copied(),
+        _ => pos.get(2).copied(),
+    }
+    .or_else(|| named(c.args, &["to_addrs"]));
+    one(op("mail-send", "send", false, arg_value(to)))
+}
+
 fn django(c: &CallView) -> Option<Vec<SinkMatch>> {
     let (kind, operation, idempotent) = match c.callee {
         "create" | "bulk_create" => ("db-write", "insert", false),
@@ -442,6 +480,89 @@ fn go_http(c: &CallView) -> Option<Vec<SinkMatch>> {
     one(http_match(
         Some(&method),
         arg_value(positional(c.args).first().copied()),
+    ))
+}
+
+/// The os/flag names in an OpenFile flags argument; None when it is not made of static flag names.
+fn go_open_flags(text: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = text
+        .split('|')
+        .map(|s| {
+            s.trim()
+                .trim_start_matches("os.")
+                .trim_start_matches("syscall.")
+                .to_string()
+        })
+        .collect();
+    names
+        .iter()
+        .all(|n| re!(r"^O_[A-Z]+$").test(n))
+        .then_some(names)
+}
+
+/// os file changes by their package-qualified name, with what the call itself proves: OpenFile alone gives a writable
+/// handle, so it is reported only when its flags create, truncate or append; Rename names its destination (second
+/// argument) and Link and Symlink the link they create (second argument); metadata changes (Chmod, Chtimes) are not
+/// reported.
+fn go_fs_write(c: &CallView) -> Option<Vec<SinkMatch>> {
+    let pos = positional(c.args);
+    let at = |i: usize| arg_value(pos.get(i).copied());
+    let (operation, idempotent, target) = match c.callee {
+        "WriteFile" | "Create" => ("put", true, at(0)),
+        "Truncate" => ("truncate", true, at(0)),
+        "CreateTemp" | "MkdirTemp" => ("create", false, at(0)),
+        "Mkdir" => ("create", false, at(0)),
+        "MkdirAll" => ("create", true, at(0)),
+        "Remove" | "RemoveAll" => ("delete", true, at(0)),
+        "Rename" => ("move", false, at(1)),
+        "Link" | "Symlink" => ("create", false, at(1)),
+        "OpenFile" => {
+            let flags = go_open_flags(&pos.get(1)?.text)?;
+            let has = |n: &str| flags.iter().any(|f| f == n);
+            let writable = has("O_WRONLY") || has("O_RDWR");
+            if has("O_CREATE") && has("O_EXCL") {
+                ("create", false, at(0))
+            } else if writable && has("O_APPEND") {
+                ("append", false, at(0))
+            } else if writable && has("O_TRUNC") {
+                ("put", true, at(0))
+            } else if has("O_CREATE") {
+                ("create", true, at(0))
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    one(op("fs-write", operation, idempotent, target))
+}
+
+/// The program of an exec.Command(...) or exec.CommandContext(ctx, ...) call text, when the receiver is one.
+fn go_command_program(receiver: &str) -> String {
+    let Some(m) = re!(r"^(?:\w+\.)?Command(Context)?\(\s*(.*)$").exec(receiver) else {
+        return "?".into();
+    };
+    let rest = m.get(2).unwrap_or_default();
+    let rest = if m.get(1).is_some() {
+        rest.split_once(',')
+            .map_or("", |(_, r)| r.trim_start())
+            .to_string()
+    } else {
+        rest
+    };
+    re!(r#"^"([^"]*)""#)
+        .exec(&rest)
+        .and_then(|m| m.get(1))
+        .unwrap_or_else(|| "?".into())
+}
+
+/// A process run on a command the file built by os/exec: the program is known when the receiver is the construction.
+fn go_process(c: &CallView) -> Option<Vec<SinkMatch>> {
+    one(op(
+        "process",
+        "exec",
+        false,
+        go_command_program(c.receiver.unwrap_or_default()),
     ))
 }
 
@@ -651,6 +772,30 @@ fn builtin_effects() -> Vec<EffectRule> {
         ),
         effect_rule(
             py,
+            Some(r"^urllib\.request$"),
+            true,
+            None,
+            "^urlopen$",
+            Box::new(urlopen),
+        ),
+        effect_rule(
+            py,
+            Some(r"^http\.client$"),
+            true,
+            None,
+            "^request$",
+            Box::new(http_client),
+        ),
+        effect_rule(
+            py,
+            Some("^smtplib$"),
+            true,
+            None,
+            "^(sendmail|send_message)$",
+            Box::new(smtp),
+        ),
+        effect_rule(
+            py,
             Some(r"^(sqlite3|psycopg2?|pymysql|MySQLdb|mysql\.connector|asyncpg|aiosqlite)\b"),
             false,
             None,
@@ -726,6 +871,23 @@ fn builtin_effects() -> Vec<EffectRule> {
             None,
             "^(Get|Head|Post|PostForm|NewRequest|NewRequestWithContext)$",
             Box::new(go_http),
+        ),
+        effect_rule(
+            go,
+            Some("^os$"),
+            true,
+            None,
+            "^(WriteFile|Create|CreateTemp|OpenFile|Mkdir|MkdirAll|MkdirTemp|Remove|RemoveAll|Rename|Link|Symlink|Truncate)$",
+            Box::new(go_fs_write),
+        ),
+        // exec.Command only builds a *exec.Cmd: the process runs at Run, Start, Output or CombinedOutput on one
+        effect_rule(
+            go,
+            Some(r"^os\/exec$"),
+            true,
+            None,
+            "^(Run|Start|Output|CombinedOutput)$",
+            Box::new(go_process),
         ),
         effect_rule(
             go,

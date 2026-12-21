@@ -17,7 +17,7 @@ struct Line {
 fn normalize_key(raw: &str) -> String {
     raw.split('.')
         .map(|s| {
-            let s = crate::js::trim(s);
+            let s = skim_core::js::trim(s);
             for q in ['"', '\''] {
                 if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
                     return s[1..s.len() - 1].to_string();
@@ -45,8 +45,10 @@ fn scan(text: &str) -> Vec<Line> {
             quoted: in_string.is_some(),
         };
         if in_string.is_none() {
-            let body = crate::re!(r"\r?\n$").replace_first(line, "");
-            if let Some(h) = crate::re!(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(#.*)?$").exec(&body) {
+            let body = skim_core::re!(r"\r?\n$").replace_first(line, "");
+            if let Some(h) =
+                skim_core::re!(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(#.*)?$").exec(&body)
+            {
                 entry.header = Some(format!(
                     "{}{}",
                     if h.get(1).as_deref() == Some("[[") {
@@ -58,22 +60,63 @@ fn scan(text: &str) -> Vec<Line> {
                 ));
             }
         }
-        for delim in ["\"\"\"", "'''"] {
-            if in_string.is_some_and(|d| d != delim) {
-                continue;
-            }
-            if line.matches(delim).count() % 2 == 1 {
-                in_string = if in_string.is_none() {
-                    Some(delim)
-                } else {
-                    None
-                };
-            }
-        }
+        advance_string_state(line, &mut in_string);
         lines.push(entry);
         pos = end;
     }
     lines
+}
+
+/// Updates multi-line string state across one line, respecting `#` comments, single-line strings,
+/// and backslash escapes in basic strings.
+fn advance_string_state(line: &str, in_string: &mut Option<&'static str>) {
+    let bytes = line.as_bytes();
+    let mut single: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(delim) = *in_string {
+            if delim == "\"\"\"" {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    let run = bytes[i..].iter().take_while(|&&b| b == b'"').count();
+                    i += run.min(5);
+                    *in_string = None;
+                    continue;
+                }
+            } else if bytes[i..].starts_with(b"'''") {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'\'').count();
+                i += run.min(5);
+                *in_string = None;
+                continue;
+            }
+            i += 1;
+        } else if let Some(q) = single {
+            if q == b'"' && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                single = None;
+            }
+            i += 1;
+        } else if bytes[i] == b'#' {
+            break;
+        } else if bytes[i..].starts_with(b"\"\"\"") {
+            *in_string = Some("\"\"\"");
+            i += 3;
+        } else if bytes[i..].starts_with(b"'''") {
+            *in_string = Some("'''");
+            i += 3;
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            single = Some(bytes[i]);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
 }
 
 fn belongs(header: &str, name: &str) -> bool {
@@ -104,7 +147,7 @@ fn assert_editable(lines: &[Line], name: &str) -> Result<(), EditError> {
         if belongs(&table, name) {
             continue;
         }
-        let Some(key) = crate::re!(r#"^\s*([A-Za-z0-9_\-."' ]+?)\s*="#).exec(&l.text) else {
+        let Some(key) = skim_core::re!(r#"^\s*([A-Za-z0-9_\-."' ]+?)\s*="#).exec(&l.text) else {
             continue;
         };
         let k = key.get(1).unwrap_or_default();
@@ -160,7 +203,7 @@ pub fn set_table(text: &str, name: &str, body: &str) -> Result<String, EditError
         let start = lines[*b0].start;
         let end = lines[b1 - 1].end;
         // keep the blank lines that separate the block from the next table
-        let trailing = crate::re!(r"\n((?:[ \t]*\r?\n)*)$")
+        let trailing = skim_core::re!(r"\n((?:[ \t]*\r?\n)*)$")
             .exec(&text[start..end])
             .and_then(|m| m.get(1))
             .unwrap_or_default();
@@ -200,4 +243,46 @@ pub fn has_table(text: &str, name: &str) -> bool {
     scan(text)
         .iter()
         .any(|l| l.header.as_deref().is_some_and(|h| belongs(h, name)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn triple_quotes_in_comments_and_single_strings_do_not_desync_scanner() {
+        let doc = concat!(
+            "# note: \"\"\" not a multiline string\n",
+            "a = '\"\"\"'\n",
+            "b = \"'''\"\n",
+            "c = \"escaped \\\" quote\" # '''\n",
+            "[mcp_servers.skim]\n",
+            "command = \"skim\"\n",
+        );
+        assert!(has_table(doc, "mcp_servers.skim"));
+        let updated = set_table(doc, "mcp_servers.skim", "command = \"new\"\n").unwrap();
+        assert!(updated.contains("command = \"new\""));
+        assert!(!updated.contains("command = \"skim\""));
+        let removed = remove_table(doc, "mcp_servers.skim").unwrap();
+        assert!(!has_table(&removed, "mcp_servers.skim"));
+    }
+
+    #[test]
+    fn real_multiline_strings_still_hide_fake_table_headers() {
+        let doc = concat!(
+            "desc = \"\"\"\n",
+            "[mcp_servers.skim]\n",
+            "\"\"\"\n",
+            "lit = '''\n",
+            "[mcp_servers.skim]\n",
+            "'''\n",
+            "[other]\n",
+            "x = 1\n",
+        );
+        assert!(!has_table(doc, "mcp_servers.skim"));
+        assert!(has_table(doc, "other"));
+        let updated = set_table(doc, "mcp_servers.skim", "command = \"skim\"\n").unwrap();
+        assert!(has_table(&updated, "mcp_servers.skim"));
+        assert_eq!(updated.matches("[mcp_servers.skim]").count(), 3);
+    }
 }

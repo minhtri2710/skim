@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skim", "crates/skim-grammars"]
+members = ["crates/skim", "crates/skim-core", "crates/skim-grammars"]
 
 [workspace.package]
 version = "0.1.0"

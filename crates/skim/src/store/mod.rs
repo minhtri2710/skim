@@ -3,14 +3,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::js::{self, Value};
-use crate::model::*;
 use crate::{fsx, npath};
+use skim_core::js::{self, Value};
+use skim_core::model::*;
 
 pub const SKIM_DIR: &str = ".skim";
 pub const SCHEMA_VERSION: i64 = 1;
@@ -31,7 +32,7 @@ pub const TABLES: &[&str] = &[
     "findings",
     "verdicts",
 ];
-/// Every table of the schema: the fact tables, the stat cache, the check cache and the symbol search index.
+/// Every table of the schema: the fact tables, the stat cache, the check cache and the symbol search indexes.
 pub const SCHEMA_TABLES: &[&str] = &[
     "projects",
     "files",
@@ -45,10 +46,18 @@ pub const SCHEMA_TABLES: &[&str] = &[
     "routes",
     "findings",
     "verdicts",
+    "meta",
     "file_stats",
     "check_cache",
     "symbol_search",
+    "symbol_text",
+    "symbol_rank",
 ];
+
+/// How many of the best text matches a ranked search orders by relevance and prior.
+const TEXT_CANDIDATES: i64 = 200;
+/// BM25 weights of the symbol_text columns: name, scope, signature, doc.
+const TEXT_WEIGHTS: &str = "10.0, 1.0, 1.0, 5.0";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -77,6 +86,8 @@ pub struct FileStat {
     pub path: String,
     pub size: f64,
     pub mtime_ms: f64,
+    pub ctime_ms: f64,
+    pub ino: i64,
     pub checked_ms: f64,
     pub deps_key: String,
     pub deps: Vec<String>,
@@ -136,6 +147,8 @@ fn dump_order(table: &str) -> String {
 }
 
 const SCOPE_FILTER: &str = "(:scope = '' OR s.file = :scope OR s.file GLOB :scopeGlob)";
+/// Rows of symbol_search whose name starts with :prefix or whose id contains :infix (trigram GLOBs).
+const LEXICAL_ROWIDS: &str = "SELECT rowid FROM symbol_search WHERE name GLOB :prefix UNION SELECT rowid FROM symbol_search WHERE id GLOB :infix";
 
 /// text as a literal inside a GLOB pattern.
 pub fn glob_literal(text: &str) -> String {
@@ -341,12 +354,16 @@ struct Shared {
     imports: Option<Arc<Vec<EdgeFact>>>,
 }
 
+/// How long a connection waits on a locked database before failing with SQLITE_BUSY.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Store {
-    fn new(db: Connection) -> Result<Store> {
+    fn new(db: Connection, path: &str) -> Result<Store> {
+        db.busy_timeout(BUSY_TIMEOUT)?;
         db.execute_batch("PRAGMA foreign_keys = ON")?;
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
-        init_schema(&db)?;
+        init_schema(&db, path)?;
         Ok(Store {
             db,
             tx_depth: Cell::new(0),
@@ -362,8 +379,11 @@ impl Store {
         };
         let db = Connection::open_with_flags(
             path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         db.execute_batch("PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
         Ok(Some(Store {
             db,
@@ -372,17 +392,24 @@ impl Store {
         }))
     }
 
+    /// Drops the whole-table reads kept for the readers of an unchanged index; the next read makes them again.
+    pub fn release_caches(&self) {
+        *self.shared.borrow_mut() = Shared::default();
+    }
+
+    /// Ends a transaction a panic left open, so the connection serves the next request from a clean state.
+    pub fn abandon_transaction(&self) {
+        self.tx_depth.set(0);
+        let _ = self.db.execute_batch("ROLLBACK");
+    }
+
     /// Runs read for the shared table of pick, or returns what it read since the last change.
     fn shared_read<T>(
         &self,
         pick: impl Fn(&mut Shared) -> &mut Option<Arc<Vec<T>>>,
         read: impl FnOnce() -> Result<Vec<T>>,
     ) -> Result<Arc<Vec<T>>> {
-        let changes = (
-            self.db.total_changes(),
-            self.db
-                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))?,
-        );
+        let changes = (self.db.total_changes(), self.data_version()?);
         let mut shared = self.shared.borrow_mut();
         if shared.changes != changes {
             *shared = Shared {
@@ -413,15 +440,33 @@ impl Store {
         self.shared_read(|s| &mut s.imports, || self.list_edges(Some("imports")))
     }
 
-    /// Runs f in one transaction (a savepoint when nested); rolls back when it fails.
+    /// Runs f in one transaction (a savepoint when nested); rolls back when it fails. The write lock is taken at the
+    /// first write, so a transaction that only reads never takes it: a consistent snapshot of the index.
     pub fn transaction<T, E: From<StoreError>>(
         &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.run_transaction("BEGIN", f)
+    }
+
+    /// Like transaction, taking the write lock at once: what f reads is what no other connection can change before
+    /// it commits.
+    pub fn write_transaction<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.run_transaction("BEGIN IMMEDIATE", f)
+    }
+
+    fn run_transaction<T, E: From<StoreError>>(
+        &self,
+        begin_outer: &str,
         f: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         let depth = self.tx_depth.get();
         let name = format!("skim_{depth}");
         let begin = if depth == 0 {
-            "BEGIN".to_string()
+            begin_outer.to_string()
         } else {
             format!("SAVEPOINT {name}")
         };
@@ -456,6 +501,13 @@ impl Store {
                 Err(e)
             }
         }
+    }
+
+    /// Changes whenever another connection commits to the index file: a plan made at one value is stale at another.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))?)
     }
 
     /// Checks foreign keys when the current transaction commits instead of at each statement.
@@ -528,19 +580,22 @@ impl Store {
         Ok(())
     }
 
-    pub fn upsert_symbol(&self, s: &SymbolFact) -> Result<()> {
-        let rowid: i64 = self
-            .db
-            .prepare_cached(
-                "INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators)
+    /// Writes symbols, each with the doc comment its search row indexes (search::doc_comment; never stored readably).
+    /// The search rows follow all the symbols: an FTS5 table flushes its pending terms at every statement journal,
+    /// which interleaving them with the symbols' upserts would open once per symbol.
+    pub fn upsert_symbols(&self, symbols: &[(&SymbolFact, &str)]) -> Result<()> {
+        let mut rowids = Vec::with_capacity(symbols.len());
+        let mut st = self.db.prepare_cached(
+            "INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, file = excluded.file,
            start_line = excluded.start_line, start_col = excluded.start_col, end_line = excluded.end_line,
            end_col = excluded.end_col, exported = excluded.exported, signature = excluded.signature,
            body_hash = excluded.body_hash, decorators = excluded.decorators
          RETURNING rowid",
-            )?
-            .query_row(
+        )?;
+        for (s, _) in symbols {
+            rowids.push(st.query_row(
                 params![
                     s.id,
                     s.kind,
@@ -555,13 +610,61 @@ impl Store {
                     s.body_hash,
                     s.decorators.join(",")
                 ],
-                |r| r.get(0),
-            )?;
-        self.db
-            .prepare_cached(
-                "INSERT OR REPLACE INTO symbol_search (rowid, name, id) VALUES (?1, ?2, ?3)",
-            )?
-            .execute(params![rowid, js::to_lower(&s.name), js::to_lower(&s.id)])?;
+                |r| r.get::<_, i64>(0),
+            )?);
+        }
+        let mut st = self.db.prepare_cached(
+            "INSERT OR REPLACE INTO symbol_search (rowid, name, id) VALUES (?1, ?2, ?3)",
+        )?;
+        for ((s, _), rowid) in symbols.iter().zip(&rowids) {
+            st.execute(params![rowid, js::to_lower(&s.name), js::to_lower(&s.id)])?;
+        }
+        let mut st = self.db.prepare_cached(
+            "INSERT OR REPLACE INTO symbol_text (rowid, name, scope, signature, doc) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for ((s, doc), rowid) in symbols.iter().zip(&rowids) {
+            let [name, scope, signature, doc] =
+                search::text_row(&s.id, &s.name, &s.file, &s.signature, doc);
+            st.execute(params![rowid, name, scope, signature, doc])?;
+        }
+        Ok(())
+    }
+
+    /// Rewrites the prior of every symbol other than modules that differs from search::priors over the stored calls and
+    /// instantiates edges (inside the caller's transaction); rows of deleted symbols cascade away with them.
+    pub fn rank_symbols(&self) -> Result<()> {
+        let stored: Vec<(String, Option<f64>)> = self
+            .db
+            .prepare_cached("SELECT s.id, r.prior FROM symbols s LEFT JOIN symbol_rank r ON r.id = s.id WHERE s.kind <> 'module' ORDER BY s.id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let index: std::collections::HashMap<&str, usize> = stored
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), i))
+            .collect();
+        let mut edges = Vec::new();
+        // +kind: calls are most edges, so scanning the primary key beats looking each one up through edges_kind;
+        // search::priors drops duplicates and self-loops, which keeps SQLite from sorting every edge for DISTINCT
+        let mut st = self.db.prepare_cached(
+            "SELECT from_id, to_id FROM edges WHERE +kind IN ('calls', 'instantiates')",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let text = |i| r.get_ref(i).map(|v| v.as_str().unwrap_or_default());
+            if let (Some(&f), Some(&t)) = (index.get(text(0)?), index.get(text(1)?)) {
+                edges.push((f, t));
+            }
+        }
+        let priors = search::priors(stored.len(), &edges);
+        let mut write = self.db.prepare_cached(
+            "INSERT INTO symbol_rank (id, prior) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET prior = excluded.prior",
+        )?;
+        for ((id, old), prior) in stored.iter().zip(priors) {
+            if *old != Some(prior) {
+                write.execute(params![id, prior])?;
+            }
+        }
         Ok(())
     }
 
@@ -599,7 +702,7 @@ impl Store {
         self.limited(
             &format!(
                 "SELECT s.*, count(*) OVER () AS total FROM symbols s JOIN symbol_search ss ON ss.rowid = s.rowid
-           WHERE s.rowid IN (SELECT rowid FROM symbol_search WHERE name GLOB :prefix UNION SELECT rowid FROM symbol_search WHERE id GLOB :infix)
+           WHERE s.rowid IN ({LEXICAL_ROWIDS})
              AND s.kind <> 'module' AND {SCOPE_FILTER}
            ORDER BY CASE WHEN ss.name = :q THEN 0 WHEN ss.name GLOB :prefix THEN 1 ELSE 2 END, s.id LIMIT :limit"
             ),
@@ -607,7 +710,135 @@ impl Store {
         )
     }
 
-    /// Symbols other than modules under scope whose name or qualified name is exactly name.
+    /// Ranked search of the symbols other than modules under scope: the search_symbols matches of the lowercased query
+    /// first, in their tiers by prior (highest first), then the symbols any word of the query matches by name, scope,
+    /// signature or doc, the TEXT_CANDIDATES most relevant by BM25 ordered by relevance plus prior; ties by id. The
+    /// best limit and how many match in all. Each match is read once by rowid; only the shown symbols are read whole.
+    pub fn ranked_symbols(
+        &self,
+        query: &str,
+        scope: &str,
+        limit: i64,
+    ) -> Result<(Vec<SymbolFact>, i64)> {
+        let limit = limit.max(1) as usize;
+        let q = js::to_lower(query);
+        let prefix = format!("{}*", glob_literal(&q));
+        let infix = format!("*{}*", glob_literal(&q));
+        let sg = scope_glob(scope);
+        // tier of each name-prefix match: 0 exact, 1 prefix; an id-substring-only match is tier 2
+        let mut tiers = std::collections::HashMap::new();
+        let mut st = self
+            .db
+            .prepare_cached("SELECT rowid, name = ?2 FROM symbol_search WHERE name GLOB ?1")?;
+        let mut rows = st.query(params![prefix, q])?;
+        while let Some(r) = rows.next()? {
+            tiers.insert(
+                r.get::<_, i64>(0)?,
+                if r.get::<_, bool>(1)? { 0u8 } else { 1 },
+            );
+        }
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT s.rowid, s.id, coalesce(r.prior, 0) FROM symbols s LEFT JOIN symbol_rank r ON r.id = s.id
+           WHERE s.rowid IN ({LEXICAL_ROWIDS}) AND s.kind <> 'module' AND {SCOPE_FILTER}"
+        ))?;
+        let mut lexical: Vec<(u8, f64, String, i64)> = st
+            .query_map(
+                &[
+                    (":prefix", &prefix as &dyn rusqlite::ToSql),
+                    (":infix", &infix),
+                    (":scope", &scope),
+                    (":scopeGlob", &sg),
+                ],
+                |r| {
+                    let rowid: i64 = r.get(0)?;
+                    Ok((
+                        *tiers.get(&rowid).unwrap_or(&2),
+                        r.get(2)?,
+                        r.get(1)?,
+                        rowid,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let lexical_total = lexical.len() as i64;
+        let lexical_rows: std::collections::HashSet<i64> = lexical.iter().map(|l| l.3).collect();
+        let order = |a: &(u8, f64, String, i64), b: &(u8, f64, String, i64)| {
+            a.0.cmp(&b.0)
+                .then(b.1.total_cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        };
+        if lexical.len() > limit {
+            lexical.select_nth_unstable_by(limit, order);
+            lexical.truncate(limit);
+        }
+        lexical.sort_by(order);
+        let mut found = self.ranked_rows(lexical.iter().map(|l| l.3))?;
+        let mut out: Vec<SymbolFact> = lexical
+            .iter()
+            .filter_map(|l| found.remove(&l.3).map(|(s, _)| s))
+            .collect();
+        let Some(expression) = search::match_expression(query) else {
+            return Ok((out, lexical_total));
+        };
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT symbol_text.rowid, s.id, bm25(symbol_text, {TEXT_WEIGHTS}) FROM symbol_text JOIN symbols s ON s.rowid = symbol_text.rowid
+           WHERE symbol_text MATCH :expression AND s.kind <> 'module' AND {SCOPE_FILTER}"
+        ))?;
+        let mut text: Vec<(f64, String, i64)> = Vec::new();
+        let mut rows = st.query(&[
+            (":expression", &expression as &dyn rusqlite::ToSql),
+            (":scope", &scope),
+            (":scopeGlob", &sg),
+        ])?;
+        while let Some(r) = rows.next()? {
+            let rowid: i64 = r.get(0)?;
+            if !lexical_rows.contains(&rowid) {
+                text.push((r.get(2)?, r.get(1)?, rowid));
+            }
+        }
+        let text_total = text.len() as i64;
+        let room = limit.saturating_sub(out.len());
+        if room > 0 && !text.is_empty() {
+            let relevance = |a: &(f64, String, i64), b: &(f64, String, i64)| {
+                a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+            };
+            let candidates = TEXT_CANDIDATES as usize;
+            if text.len() > candidates {
+                text.select_nth_unstable_by(candidates, relevance);
+                text.truncate(candidates);
+            }
+            let mut found = self.ranked_rows(text.iter().map(|t| t.2))?;
+            let mut scored: Vec<(SymbolFact, f64)> = text
+                .iter()
+                .filter_map(|t| found.remove(&t.2).map(|(s, prior)| (s, -t.0 + prior)))
+                .collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+            out.extend(scored.into_iter().take(room).map(|(s, _)| s));
+        }
+        Ok((out, lexical_total + text_total))
+    }
+
+    /// The symbols with rowids, each with its prior, by rowid.
+    fn ranked_rows(
+        &self,
+        rowids: impl Iterator<Item = i64>,
+    ) -> Result<std::collections::HashMap<i64, (SymbolFact, f64)>> {
+        let list = format!(
+            "[{}]",
+            rowids.map(|r| r.to_string()).collect::<Vec<_>>().join(",")
+        );
+        let mut st = self.db.prepare_cached(
+            "SELECT s.*, s.rowid AS rid, coalesce(r.prior, 0) AS prior FROM symbols s LEFT JOIN symbol_rank r ON r.id = s.id
+           WHERE s.rowid IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = st.query_map([list], |r| {
+            Ok((r.get("rid")?, (to_symbol(r)?, r.get("prior")?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Symbols other than modules under scope whose name or qualified name is exactly name, by prior (highest first)
+    /// then id.
     pub fn symbols_named(
         &self,
         name: &str,
@@ -620,12 +851,48 @@ impl Store {
         self.limited(
             &format!(
                 "SELECT s.*, count(*) OVER () AS total FROM symbols s
+           LEFT JOIN symbol_rank r ON r.id = s.id
            WHERE s.rowid IN (SELECT rowid FROM symbols WHERE name = :name UNION SELECT rowid FROM symbol_search WHERE id GLOB :qualified)
              AND (s.name = :name OR substr(s.id, instr(s.id, '#') + 1) = :name) AND s.kind <> 'module' AND {SCOPE_FILTER}
-           ORDER BY s.id LIMIT :limit"
+           ORDER BY coalesce(r.prior, 0) DESC, s.id LIMIT :limit"
             ),
             &[(":name", &name), (":qualified", &qualified), (":scope", &scope), (":scopeGlob", &sg), (":limit", &limit)],
         )
+    }
+
+    /// Symbols other than modules under scope whose name or qualified name equals name once both drop their diacritics
+    /// (search::fold, case kept), by prior (highest first) then id: the symbols with a non-ASCII id and those named the
+    /// folded name exactly. Every match, for the caller to take only when there is one.
+    pub fn symbols_folded(&self, name: &str, scope: &str) -> Result<Vec<SymbolFact>> {
+        // no name holds whitespace: a description is never read against every symbol
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Ok(Vec::new());
+        }
+        let want = search::fold(name);
+        let sg = scope_glob(scope);
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT s.* FROM symbols s LEFT JOIN symbol_rank r ON r.id = s.id
+           WHERE (s.id GLOB '*[^ -~]*' OR s.name = :folded OR substr(s.id, instr(s.id, '#') + 1) = :folded)
+             AND s.kind <> 'module' AND {SCOPE_FILTER}
+           ORDER BY coalesce(r.prior, 0) DESC, s.id"
+        ))?;
+        let rows = st.query_map(
+            &[
+                (":folded", &want.as_ref() as &dyn rusqlite::ToSql),
+                (":scope", &scope),
+                (":scopeGlob", &sg),
+            ],
+            to_symbol,
+        )?;
+        let mut out = Vec::new();
+        for s in rows {
+            let s = s?;
+            let qualified = s.id.split_once('#').map_or("", |(_, q)| q);
+            if search::fold(&s.name) == want || search::fold(qualified) == want {
+                out.push(s);
+            }
+        }
+        Ok(out)
     }
 
     /// The innermost symbol of file containing lines start..end.
@@ -887,6 +1154,23 @@ impl Store {
         Ok(())
     }
 
+    /// A fact about the index as a whole (see the meta table).
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([key], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Records a fact about the index as a whole (inside the caller's transaction when it writes others).
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")?
+            .execute([key, value])?;
+        Ok(())
+    }
+
     pub fn list_services(&self) -> Result<Vec<ServiceFact>> {
         let mut comps = std::collections::HashMap::new();
         {
@@ -965,6 +1249,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The facts key of every indexed file: what its facts and everything an analysis of it can see were made from.
+    pub fn facts_keys(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut st = self
+            .db
+            .prepare_cached("SELECT path, facts_key FROM file_stats")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn list_file_stats(&self) -> Result<Vec<FileStat>> {
         let mut st = self
             .db
@@ -975,6 +1268,8 @@ impl Store {
                 path: r.get("path")?,
                 size: r.get::<_, f64>("size")?,
                 mtime_ms: r.get("mtime_ms")?,
+                ctime_ms: r.get("ctime_ms")?,
+                ino: r.get("ino")?,
                 checked_ms: r.get("checked_ms")?,
                 deps_key: r.get("deps_key")?,
                 deps: json_strings(&deps),
@@ -988,11 +1283,11 @@ impl Store {
     pub fn upsert_file_stat(&self, s: &FileStat) -> Result<()> {
         self.db
             .prepare_cached(
-                "INSERT INTO file_stats (path, size, mtime_ms, checked_ms, deps_key, deps, interface_hash, facts_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, checked_ms = excluded.checked_ms,
+                "INSERT INTO file_stats (path, size, mtime_ms, ctime_ms, ino, checked_ms, deps_key, deps, interface_hash, facts_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, ctime_ms = excluded.ctime_ms, ino = excluded.ino, checked_ms = excluded.checked_ms,
            deps_key = excluded.deps_key, deps = excluded.deps, interface_hash = excluded.interface_hash, facts_key = excluded.facts_key",
             )?
-            .execute(params![s.path, s.size as i64, s.mtime_ms, s.checked_ms, s.deps_key, json_array(&s.deps), s.interface_hash, s.facts_key])?;
+            .execute(params![s.path, s.size as i64, s.mtime_ms, s.ctime_ms, s.ino, s.checked_ms, s.deps_key, json_array(&s.deps), s.interface_hash, s.facts_key])?;
         Ok(())
     }
 
@@ -1039,6 +1334,29 @@ impl Store {
             .prepare_cached("SELECT * FROM symbols WHERE id = ?1")?
             .query_row([id], to_symbol)
             .optional()?)
+    }
+
+    /// The search words of a symbol (store::search::text_row: name, scope, signature, doc) and its prior.
+    pub fn symbol_words(&self, id: &str) -> Result<Option<([String; 4], f64)>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT t.name, t.scope, t.signature, t.doc, coalesce(r.prior, 0) FROM symbols s
+                 JOIN symbol_text t ON t.rowid = s.rowid LEFT JOIN symbol_rank r ON r.id = s.id WHERE s.id = ?1",
+            )?
+            .query_row([id], |r| {
+                Ok(([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?], r.get(4)?))
+            })
+            .optional()?)
+    }
+
+    /// The call-graph prior of each of ids that has one (symbol_rank).
+    pub fn symbol_priors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, f64>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT id, prior FROM symbol_rank WHERE id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = st.query_map([json_array(ids)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The symbols among ids that exist, unordered.
@@ -1144,6 +1462,21 @@ impl Store {
         Ok(rows)
     }
 
+    /// The distinct (file of the call, file of the callee) pairs of the calls and instantiates edges made in TS/JS
+    /// files: all the file-level call graph of those files needs, reading only their edges through the provenance
+    /// index and not each edge's provenance. The callee's file is its symbol's; a callee the index
+    /// has no symbol for (an unresolved declaration) is in the file before its id's "#", and an id without one names
+    /// no file, so it links nothing.
+    pub fn call_file_links(&self) -> Result<Vec<(String, String)>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT DISTINCT e.prov_file, COALESCE(s.file, CASE WHEN instr(e.to_id, '#') > 0 THEN substr(e.to_id, 1, instr(e.to_id, '#') - 1) END) AS callee
+             FROM files f CROSS JOIN edges e ON e.prov_file = f.path LEFT JOIN symbols s ON s.id = e.to_id
+             WHERE f.language IN ('typescript', 'javascript') AND e.kind IN ('calls', 'instantiates') AND callee IS NOT NULL",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn effects_of(&self, symbol_id: &str) -> Result<Vec<EffectFact>> {
         let mut st = self.db.prepare_cached(&format!(
             "SELECT * FROM effects WHERE symbol_id = ?1 {EFFECT_ORDER}"
@@ -1246,6 +1579,14 @@ impl Store {
     }
 }
 
+fn master_of(db: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut st = db.prepare(
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn columns_of(db: &Connection) -> Result<Vec<(String, String)>> {
     SCHEMA_TABLES
         .iter()
@@ -1265,17 +1606,36 @@ fn indexes_of(db: &Connection) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn init_schema(db: &Connection) -> Result<()> {
+fn expected_master() -> &'static [(String, String, String)] {
+    static EXPECTED: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
+    EXPECTED
+        .get_or_init(|| {
+            let scratch = Connection::open_in_memory().expect("open in-memory scratch DB");
+            scratch.execute_batch(DDL).expect("apply schema DDL");
+            master_of(&scratch).expect("read scratch sqlite_master")
+        })
+        .as_slice()
+}
+
+/// Creates schema v1 in an empty database, else checks the database has it. A mismatch names only the index file at
+/// path: its facts are rebuilt by indexing, and the other files under .skim are not the index.
+fn init_schema(db: &Connection, path: &str) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // Fast path for a matching v1 database: one sqlite_master query instead of creating a scratch DB and running
+    // PRAGMA table_info on every table.
+    if version == SCHEMA_VERSION && master_of(db)? == expected_master() {
+        return Ok(());
+    }
+    let objects: i64 = db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+    if version == 0 && objects == 0 {
+        db.execute_batch(&format!("BEGIN;{DDL}COMMIT;"))?;
+        return Ok(());
+    }
     let present: Vec<String> = {
         let mut st = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
         st.query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
-    if version == 0 && present.is_empty() {
-        db.execute_batch(&format!("BEGIN;{DDL}COMMIT;"))?;
-        return Ok(());
-    }
     let missing: Vec<&str> = SCHEMA_TABLES
         .iter()
         .copied()
@@ -1291,6 +1651,7 @@ fn init_schema(db: &Connection) -> Result<()> {
             missing.join(", ")
         ))
     } else {
+        // Mismatch diagnosis only: build a scratch DB lazily to pinpoint changed columns or indexes.
         let scratch = Connection::open_in_memory()?;
         scratch.execute_batch(DDL)?;
         let want = columns_of(&scratch)?;
@@ -1309,25 +1670,73 @@ fn init_schema(db: &Connection) -> Result<()> {
         } else if indexes_of(db)? != indexes_of(&scratch)? {
             Some("index has other SQLite indexes or triggers than this skim build".to_string())
         } else {
-            None
+            Some("index schema differs from this skim build".to_string())
         }
     };
     match why {
         None => Ok(()),
         Some(w) => Err(StoreError::SchemaMismatch(format!(
-            "{w}; delete the {SKIM_DIR} directory and re-run skim index"
+            "{w}; the index is a cache: remove {path} with its {path}-wal and {path}-shm files (nothing else under \
+             {SKIM_DIR}) and re-run skim index, which rebuilds it from the sources (cached decision verdicts are asked \
+             again only with --system1)"
         ))),
     }
 }
 
-/// Opens a database file (or ":memory:") and creates schema v1 when it is empty.
+/// Resolves parent-directory symlinks (such as /var -> /private/var on macOS) while preserving the final path
+/// component so SQLITE_OPEN_NOFOLLOW still rejects a database file that is itself a symbolic link.
+fn resolve_db_parent(path: &str) -> std::path::PathBuf {
+    let p = Path::new(path);
+    if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+        let parent_dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(real_parent) = std::fs::canonicalize(parent_dir) {
+            return real_parent.join(name);
+        }
+    }
+    p.to_path_buf()
+}
+
+/// Opens a database file (or ":memory:") and creates schema v1 when it is empty; never follows a symbolic link.
 pub fn open_database(path: &str) -> Result<Store> {
     let db = if path == ":memory:" {
         Connection::open_in_memory()?
     } else {
-        Connection::open(path)?
+        Connection::open_with_flags(
+            resolve_db_parent(path),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?
     };
-    Store::new(db)
+    Store::new(db, path)
+}
+
+/// Opens a published index file read-only, as it is: None when the file does not exist (it is never created); never
+/// follows a symbolic link.
+pub fn open_readonly(path: &str) -> Result<Option<Store>> {
+    let resolved = resolve_db_parent(path);
+    if std::fs::symlink_metadata(&resolved).is_err() {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(
+        &resolved,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(BUSY_TIMEOUT)?;
+    db.execute_batch("PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
+    init_schema(&db, path)?;
+    Ok(Some(Store {
+        db,
+        tx_depth: Cell::new(0),
+        shared: RefCell::new(Shared::default()),
+    }))
 }
 
 /// Opens <root>/.skim/skim.db, the one index of the workspace at root.
@@ -1339,6 +1748,8 @@ pub fn open(root: &str) -> Result<Store> {
 
 #[allow(dead_code)]
 fn _unused(_: Sql) {}
+
+pub mod search;
 
 #[cfg(test)]
 mod tests;

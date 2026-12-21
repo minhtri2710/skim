@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 
 use super::tree::Node;
-use crate::js;
-use crate::re;
+use skim_core::js;
+use skim_core::re;
 
 /// A type as written: its last name and the qualifier before it.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,11 +36,12 @@ pub enum Expr {
         pos: usize,
     },
     /// recv is None for a plain call by name.
+    /// args: one operand per argument (see operands); None where it is not modeled.
     Call {
         recv: Option<Box<Expr>>,
         name: String,
         pos: usize,
-        args: usize,
+        args: Vec<Option<Expr>>,
     },
     New {
         ty: TypeRef,
@@ -48,6 +49,12 @@ pub enum Expr {
     },
     Typed {
         ty: TypeRef,
+        pos: usize,
+    },
+    /// A Java operator applied to its operands (scope::operands), typed by the operator's rules.
+    Op {
+        op: String,
+        of: Vec<Option<Expr>>,
         pos: usize,
     },
 }
@@ -61,7 +68,8 @@ impl Expr {
             | Expr::Field { pos, .. }
             | Expr::Call { pos, .. }
             | Expr::New { pos, .. }
-            | Expr::Typed { pos, .. } => *pos,
+            | Expr::Typed { pos, .. }
+            | Expr::Op { pos, .. } => *pos,
         }
     }
 }
@@ -89,8 +97,11 @@ pub struct DefScope {
     /// Returned expressions, for functions without a declared return type.
     pub return_exprs: Vec<Expr>,
     pub is_abstract: bool,
-    /// Declared parameter count (without self/cls), for picking among overloads.
-    pub params: usize,
+    /// Declared parameter types in order (without self/cls; None when not written or not modeled), for picking
+    /// among overloads.
+    pub params: Vec<Option<TypeRef>>,
+    /// The last parameter takes any number of arguments (a Java varargs parameter).
+    pub variadic: bool,
     pub cls: Option<ClassInfo>,
 }
 
@@ -242,7 +253,7 @@ pub fn field<'t>(n: Option<Node<'t>>, f: &str) -> Option<Node<'t>> {
     n.and_then(|n| n.field(f))
 }
 
-fn split_qualified(text: &str, sep: &crate::jsre::JsRegex) -> Option<TypeRef> {
+fn split_qualified(text: &str, sep: &skim_core::jsre::JsRegex) -> Option<TypeRef> {
     let segs: Vec<String> = sep
         .split(text)
         .into_iter()
@@ -295,6 +306,11 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
             })
         }
         "stable_type_identifier" => split_qualified(&n.text(), re!(r"\.")),
+        // Java primitive types: no class, but overload selection compares them
+        "integral_type" | "floating_point_type" | "boolean_type" => Some(TypeRef {
+            name: n.text(),
+            qualifier: None,
+        }),
         "reference_type" | "nullable_type" | "dynamic_type" | "abstract_type" => type_ref(
             n.field("type")
                 .or_else(|| n.field("trait"))
@@ -576,8 +592,68 @@ fn member_parts<'t>(lang: &str, n: Node<'t>) -> Option<(Node<'t>, String)> {
     Some((of?, name?.text()))
 }
 
-fn arg_count(args: Option<Node>) -> usize {
-    named(args).len()
+/// One operand per argument of a call. Java ones are typed for overload selection: a literal is a value of its type
+/// (Expr::Typed; "null" for null), an operator its operands (Expr::Op), anything else the expression; other languages
+/// keep only the count.
+pub fn operands(lang: &str, args: Option<Node>, self_names: &[&str]) -> Vec<Option<Expr>> {
+    let list = named(args);
+    if lang != "java" {
+        return vec![None; list.len()];
+    }
+    list.into_iter()
+        .map(|a| java_operand(a, self_names))
+        .collect()
+}
+
+fn java_operand(n: Node, self_names: &[&str]) -> Option<Expr> {
+    let text = n.text();
+    let ty = match n.kind() {
+        "decimal_integer_literal"
+        | "hex_integer_literal"
+        | "octal_integer_literal"
+        | "binary_integer_literal" => {
+            if text.ends_with(['l', 'L']) {
+                "long"
+            } else {
+                "int"
+            }
+        }
+        "decimal_floating_point_literal" | "hex_floating_point_literal" => {
+            if text.ends_with(['f', 'F']) {
+                "float"
+            } else {
+                "double"
+            }
+        }
+        "true" | "false" => "boolean",
+        "character_literal" => "char",
+        "string_literal" => "String",
+        "null_literal" => "null",
+        "parenthesized_expression" => return java_operand(*named(Some(n)).first()?, self_names),
+        "binary_expression" | "unary_expression" => {
+            let of = if n.kind() == "unary_expression" {
+                vec![n.field("operand")]
+            } else {
+                vec![n.field("left"), n.field("right")]
+            };
+            return Some(Expr::Op {
+                op: n.field("operator")?.text(),
+                of: of
+                    .into_iter()
+                    .map(|o| o.and_then(|o| java_operand(o, self_names)))
+                    .collect(),
+                pos: n.start(),
+            });
+        }
+        _ => return expr_of("java", Some(n), self_names),
+    };
+    Some(Expr::Typed {
+        ty: TypeRef {
+            name: ty.into(),
+            qualifier: None,
+        },
+        pos: n.start(),
+    })
 }
 
 pub fn expr_of(lang: &str, n: Option<Node>, self_names: &[&str]) -> Option<Expr> {
@@ -701,7 +777,7 @@ pub fn expr_of(lang: &str, n: Option<Node>, self_names: &[&str]) -> Option<Expr>
         recv,
         name: call.name,
         pos,
-        args: arg_count(call.args),
+        args: operands(lang, call.args, self_names),
     })
 }
 
@@ -835,6 +911,24 @@ fn parameters_of<'t>(lang: &str, node: Node<'t>) -> Option<Node<'t>> {
 }
 
 /// The identifier a C/C++ declarator declares, through pointer, reference and init declarators.
+/// Type variables in scope at a Java declaration: its own and those of the classes around it.
+fn java_type_variables(n: Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = Some(n);
+    while let Some(x) = at {
+        for p in named(x.field("type_parameters")) {
+            if let Some(id) = named(Some(p))
+                .into_iter()
+                .find(|c| c.kind() == "type_identifier")
+            {
+                out.push(id.text());
+            }
+        }
+        at = x.parent();
+    }
+    out
+}
+
 fn declarator_name(n: Option<Node>) -> Option<Node> {
     let mut d = n;
     while let Some(x) = d {
@@ -1112,10 +1206,18 @@ impl<D: DefView> Analyzer<'_, D> {
         list: Option<Node>,
         owner: Option<usize>,
         end: usize,
-    ) -> usize {
+    ) -> (Vec<Option<TypeRef>>, bool) {
         let lang = self.lang;
         let self_names = self.self_names;
-        let mut count = 0;
+        let mut types: Vec<Option<TypeRef>> = Vec::new();
+        let mut variadic = false;
+        let generic = if lang == "java" {
+            java_type_variables(fn_node)
+        } else {
+            Vec::new()
+        };
+        // the element type of a Java varargs parameter: what each of its arguments is checked against
+        let mut element: Option<TypeRef> = None;
         let start = fn_node.start();
         let mut items = named(list);
         if lang == "dart" {
@@ -1158,7 +1260,7 @@ impl<D: DefView> Analyzer<'_, D> {
                         let t = type_ref(p.field("type"));
                         for nm in p.fields("name") {
                             self.local(nm.text(), nm.start(), start, end, t.clone(), None, false);
-                            count += 1;
+                            types.push(t.clone());
                         }
                         continue;
                     }
@@ -1203,9 +1305,31 @@ impl<D: DefView> Analyzer<'_, D> {
                     }
                 }
                 "self_parameter" => continue,
+                "receiver_parameter" if lang == "java" => continue,
+                // String... rest: its element type, taken by each argument from its position on
+                "spread_parameter" if lang == "java" => {
+                    variadic = true;
+                    let kids = named(Some(p));
+                    element = type_ref(
+                        kids.iter()
+                            .find(|c| {
+                                !matches!(
+                                    c.kind(),
+                                    "modifiers" | "annotation" | "marker_annotation"
+                                ) && c.kind() != "variable_declarator"
+                            })
+                            .copied(),
+                    );
+                    name = kids
+                        .iter()
+                        .find(|c| c.kind() == "variable_declarator")
+                        .and_then(|d| d.field("name"));
+                }
                 _ => name = p.descendants_of_type(&["identifier"]).first().copied(),
             }
-            count += 1;
+            let declared = if variadic { element.take() } else { ty.clone() };
+            // a type variable stands for a type the declaration does not name
+            types.push(declared.filter(|t| t.qualifier.is_some() || !generic.contains(&t.name)));
             if let Some(nm) = name
                 && (nm.kind().contains("identifier") || nm.kind().contains("variable_name"))
             {
@@ -1214,14 +1338,14 @@ impl<D: DefView> Analyzer<'_, D> {
         }
         if lang == "python"
             && owner.is_some()
-            && count > 0
+            && !types.is_empty()
             && let Some(first) = named(list).first()
             && first.kind() == "identifier"
             && self_names.contains(&first.text().as_str())
         {
-            count -= 1;
+            types.remove(0);
         }
-        count
+        (types, variadic)
     }
 
     fn is_self(&self, n: Option<Node>) -> bool {
@@ -1873,8 +1997,9 @@ pub fn analyze_scopes<D: DefView>(
         a.defs[i].scope_mut().returns = returns;
         a.defs[i].scope_mut().is_abstract = abs;
         let end = a.defs[i].end();
-        let params = a.params(node, parameters_of(lang, node), owner, end);
+        let (params, variadic) = a.params(node, parameters_of(lang, node), owner, end);
         a.defs[i].scope_mut().params = params;
+        a.defs[i].scope_mut().variadic = variadic;
         if lang == "go" && node.kind() == "method_declaration" {
             a.params(node, node.field("receiver"), owner, node.end());
         }

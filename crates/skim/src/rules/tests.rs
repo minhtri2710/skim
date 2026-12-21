@@ -5,9 +5,9 @@
 use std::path::Path;
 
 use super::taint::taint_findings;
-use crate::js::{self, Value};
 use crate::slice::source::SourceView;
 use crate::tmpdir::TmpDir;
+use skim_core::js::{self, Value};
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -75,7 +75,7 @@ fn taint_findings_match_reference() {
             }
             let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
             crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
-            let source = SourceView::new(&ws);
+            let source = SourceView::new(&ws, &store);
             let got = taint_findings(&ws, &store, &source, &ws.config).unwrap();
             let cached: Vec<Value> = store
                 .list_check_cache("taint")
@@ -188,7 +188,7 @@ fn pattern_run(root: &Path, store: &crate::store::Store) -> Result<(Value, usize
     let ws = crate::workspace::load_workspace(root.to_str().unwrap())?;
     crate::index::index_workspace(&ws, store, &crate::index::frontend::Native)
         .map_err(|e| e.to_string())?;
-    let source = SourceView::new(&ws);
+    let source = SourceView::new(&ws, store);
     let got = super::pattern::pattern_findings(&ws, store, &source, &ws.config)?;
     let v = Value::Object(
         [
@@ -353,7 +353,7 @@ fn pattern_required_words() {
             o.insert("severity".into(), Value::str("error"));
             o.insert("message".into(), Value::str("m"));
         }
-        let r = crate::zod::safe_parse(&crate::config::builtin_pattern_rule(), Some(r)).unwrap();
+        let r = crate::config::builtin_pattern(&r).unwrap();
         show(&compile_pattern_rule(&r).unwrap().need)
     };
     assert_eq!(
@@ -522,6 +522,17 @@ fn scan_findings_match_reference() {
                     .success();
                 assert!(ok, "git {args:?}");
             }
+            // skim's git calls inherit the environment: the scenario repository ignores only what its own files say
+            // (a developer's global excludes would hide the untracked .env.local the scan must read)
+            let ok = std::process::Command::new("git")
+                .args(["config", "core.excludesFile", "/dev/null"])
+                .current_dir(&tmp)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git config core.excludesFile");
             put(&tmp, &unmask(get(get(sc, "git"), "after")));
         }
         let tmp = std::fs::canonicalize(&tmp).unwrap();
@@ -598,6 +609,46 @@ fn scan_findings_match_reference() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The scan reads the untracked files git does not ignore and none of those the repository's .gitignore names.
+#[test]
+fn scan_reads_untracked_files_and_skips_ignored_ones() {
+    let tmp = TmpDir::canonical("scan-ignored");
+    std::fs::create_dir_all(&*tmp).unwrap();
+    let local = fake_secrets()
+        .into_iter()
+        .find(|(k, _)| *k == "localEnv")
+        .unwrap()
+        .1;
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&*tmp)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.excludesFile", "/dev/null"]);
+    std::fs::write(tmp.join(".gitignore"), ".env.production.local\n").unwrap();
+    for f in [".env.local", ".env.production.local"] {
+        std::fs::write(tmp.join(f), format!("SESSION_SECRET={local}\n")).unwrap();
+    }
+    let ws = crate::workspace::load_workspace(tmp.str()).unwrap();
+    let store = crate::store::open_database(":memory:").unwrap();
+    crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
+    let got = crate::scan::run::scan_findings(&ws, &store).unwrap();
+    assert_eq!(got.analyzed, [".env.local", ".gitignore"]);
+    let found: Vec<(&str, &str)> = got
+        .findings
+        .iter()
+        .map(|f| (f.rule_id.as_str(), f.location.file.as_str()))
+        .collect();
+    assert_eq!(found, [("secrets:generic", ".env.local")]);
 }
 
 #[test]

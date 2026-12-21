@@ -12,12 +12,12 @@ use super::overview::overview;
 use super::regions::{RegionKind, regions_of};
 use super::show::{parse_show_targets, show};
 use crate::error::Error;
-use crate::js::Value;
-use crate::output::packet::{Packet, Surface, estimate_tokens, render_text};
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
 use crate::tmpdir::TmpDir;
 use crate::workspace::Workspace;
+use skim_core::js::Value;
+use skim_core::output::packet::{Packet, Surface, estimate_tokens, render_text};
 
 pub(crate) fn fixture(name: &str) -> String {
     std::fs::canonicalize(
@@ -75,11 +75,7 @@ macro_rules! fixture_ctx {
     ($name:expr, $ctx:ident) => {
         let (ws, store) = indexed(&fixture($name));
         let graph = CallGraph::new(&store);
-        let $ctx = NavContext {
-            store: &store,
-            workspace: &ws,
-            graph: &graph,
-        };
+        let $ctx = NavContext::new(&store, &ws, &graph);
     };
 }
 
@@ -249,7 +245,7 @@ fn a_budget_compacts_long_output_and_keeps_header_and_next_lines() {
     let text = render_text(&p, Surface::Cli, Some(80));
     assert!(estimate_tokens(&text) <= 80);
     assert!(text.contains("caveat: output compacted to fit a budget of 80 tokens"));
-    assert!(crate::re!(r"\.\.\. \d+ lines omitted").test(&text));
+    assert!(skim_core::re!(r"\.\.\. \d+ lines omitted").test(&text));
     assert!(text.contains("skim outline docs/guide.md"));
 }
 
@@ -258,6 +254,7 @@ fn opts(within: DiscoverIn, scope: &str) -> DiscoverOptions<'_> {
         within,
         regex: false,
         scope,
+        embed: None,
     }
 }
 
@@ -278,12 +275,16 @@ fn hits(p: &Packet) -> Vec<(String, String)> {
 #[test]
 fn discover_classifies_text_hits() {
     fixture_ctx!("poly", ctx);
-    let comments = discover(&ctx, "reconcile", &opts(DiscoverIn::Comments, "")).unwrap();
+    let comments = discover(&ctx, "reconcile", &opts(DiscoverIn::Comments, ""))
+        .unwrap()
+        .packet;
     assert_eq!(
         hits(&comments),
         [("py/app/ledger.py:1".to_string(), "comment".to_string())]
     );
-    let all = discover(&ctx, "reconcile", &opts(DiscoverIn::All, "")).unwrap();
+    let all = discover(&ctx, "reconcile", &opts(DiscoverIn::All, ""))
+        .unwrap()
+        .packet;
     assert_eq!(
         hits(&all),
         [
@@ -291,7 +292,9 @@ fn discover_classifies_text_hits() {
             ("py/app/ledger.py:1".to_string(), "comment".to_string())
         ]
     );
-    let strings = discover(&ctx, "ledger", &opts(DiscoverIn::Strings, "py")).unwrap();
+    let strings = discover(&ctx, "ledger", &opts(DiscoverIn::Strings, "py"))
+        .unwrap()
+        .packet;
     assert_eq!(
         hits(&strings).into_iter().map(|h| h.0).collect::<Vec<_>>(),
         ["py/app/ledger.py:2"]
@@ -302,7 +305,9 @@ fn discover_classifies_text_hits() {
 #[test]
 fn discover_orders_symbols_paths_text_and_scope_narrows() {
     fixture_ctx!("poly", ctx);
-    let p = discover(&ctx, "store", &opts(DiscoverIn::All, "go")).unwrap();
+    let p = discover(&ctx, "store", &opts(DiscoverIn::All, "go"))
+        .unwrap()
+        .packet;
     assert_eq!(
         titles(&p)
             .iter()
@@ -325,7 +330,9 @@ fn discover_orders_symbols_paths_text_and_scope_narrows() {
 #[test]
 fn discover_zero_matches_print_try_hints() {
     fixture_ctx!("poly", ctx);
-    let p = discover(&ctx, "normalise", &opts(DiscoverIn::Code, "")).unwrap();
+    let p = discover(&ctx, "normalise", &opts(DiscoverIn::Code, ""))
+        .unwrap()
+        .packet;
     assert!(p.sections[0].lines.contains(&"Try:".to_string()));
     assert!(
         p.sections[0]
@@ -338,7 +345,8 @@ fn discover_zero_matches_print_try_hints() {
         &DiscoverOptions {
             within: DiscoverIn::All,
             regex: true,
-            scope: ""
+            scope: "",
+            embed: None,
         }
     )));
 }
@@ -348,7 +356,7 @@ fn ts_scanner_separates_template_text_substitutions_regexes_and_comments() {
     // a template literal with a substitution, spelled with escapes: backtick \u{60}, dollar \u{24}
     let src = "const a = \u{60}x\u{24}{b}y\u{60}; // note\nconst r = /\\/x/; n = a / 2;";
     let r = regions_of("a.ts", src);
-    let at = |s: &str| r.kind_at(crate::js::utf16_len(&src[..src.find(s).unwrap()]));
+    let at = |s: &str| r.kind_at(skim_core::js::utf16_len(&src[..src.find(s).unwrap()]));
     assert_eq!(
         [
             at("x\u{24}{"),
@@ -581,11 +589,7 @@ fn map_without_a_focus_follows_working_tree_changes() {
     {
         let (ws, store) = indexed(&r);
         let graph = CallGraph::new(&store);
-        let ctx = NavContext {
-            store: &store,
-            workspace: &ws,
-            graph: &graph,
-        };
+        let ctx = NavContext::new(&store, &ws, &graph);
         assert_eq!(
             at(
                 &repo_map(&ctx, None, 4000).unwrap().data,
@@ -600,11 +604,7 @@ fn map_without_a_focus_follows_working_tree_changes() {
     std::fs::write(&f, format!("// edited\n{text}")).unwrap();
     let (ws, store) = indexed(&r);
     let graph = CallGraph::new(&store);
-    let ctx = NavContext {
-        store: &store,
-        workspace: &ws,
-        graph: &graph,
-    };
+    let ctx = NavContext::new(&store, &ws, &graph);
     let changed = repo_map(&ctx, None, 4000).unwrap();
     assert_eq!(
         at(&changed.data, &["personalization"]).as_str(),
@@ -620,4 +620,124 @@ fn map_unknown_focus_file_is_a_target_error() {
         Err(Error::Target(m)) => assert!(m.contains("not an indexed source file"), "{m}"),
         _ => panic!("expected a target error"),
     }
+}
+
+/// A small polyglot workspace for ranked search: doc comments in several languages, a duplicate name, a call cycle
+/// and FTS5 syntax in a comment.
+const SEARCH_FILES: &[(&str, &str)] = &[
+    (
+        "py/storage.py",
+        "class BlobStore:\n    def remove_blob(self, key: str) -> None:\n        \"\"\"Delete an object from the bucket by its key.\"\"\"\n        self._client.delete(key)\n\n\ndef tính_tổng(values):\n    \"\"\"Tính tổng các khoản thanh toán.\"\"\"\n    return sum(values)\n",
+    ),
+    (
+        "go/queue.go",
+        "package queue\n\n// Enqueue schedules a job to run later, retrying on failure.\nfunc Enqueue(name string) error {\n\treturn nil\n}\n",
+    ),
+    (
+        "java/Invoice.java",
+        "public class Invoice {\n    // 請求書をPDFに変換する\n    public byte[] renderPdf() {\n        return new byte[0];\n    }\n}\n",
+    ),
+    (
+        "ts/cycle.ts",
+        "/** Ping half of a mutual recursion. */\nexport function ping(n: number): number {\n  return n > 0 ? pong(n - 1) : 0;\n}\n\n/** Pong half of a mutual recursion. */\nexport function pong(n: number): number {\n  return n > 0 ? ping(n - 1) : 0;\n}\n\nexport function dup(): void {}\n",
+    ),
+    (
+        "ts/dup.ts",
+        "export function dup(): void {}\n\nexport function callsDup(): void {\n  dup();\n}\n",
+    ),
+    (
+        "ts/xoa.ts",
+        "/** Xóa tệp khỏi kho lưu trữ. */\nexport function xóaTệp(path: string): void {}\n\n// SECRET_TOKEN=abc123 stays out of symbol answers\nexport function tokenHolder(): string {\n  return \"\";\n}\n\n/** Parses \"quoted\" (FTS) syntax: AND OR NOT * ^ - : NEAR/2 without failing. */\nexport function parseQuery(q: string): string[] {\n  return q.split(\" \");\n}\n",
+    ),
+    (
+        "ts/tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": true, \"target\": \"es2022\" }, \"include\": [\".\"] }\n",
+    ),
+];
+
+fn ranked(ctx: &NavContext, query: &str, scope: &str) -> (Vec<String>, f64) {
+    let p = discover(ctx, query, &opts(DiscoverIn::All, scope))
+        .unwrap()
+        .packet;
+    (
+        pluck(at(&p.data, &["symbols"]), "target"),
+        at(&p.data, &["symbolTotal"]).as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn discover_ranks_symbols_by_their_words_docs_and_callers() {
+    let root = TmpDir::canonical("nav-ranked");
+    for (path, text) in SEARCH_FILES {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let (ws, store) = indexed(root.str());
+    let graph = CallGraph::new(&store);
+    let ctx = NavContext::new(&store, &ws, &graph);
+    let first = |q: &str| ranked(&ctx, q, "").0.first().cloned();
+    // doc comments, split identifiers and diacritics, in any language
+    for (q, want) in [
+        (
+            "delete object from bucket",
+            "py/storage.py:BlobStore.remove_blob",
+        ),
+        ("removeBlob", "py/storage.py:BlobStore.remove_blob"),
+        ("schedule job with retry", "go/queue.go:Enqueue"),
+        ("tinh tong thanh toan", "py/storage.py:tính_tổng"),
+        ("xoa tep", "ts/xoa.ts:xóaTệp"),
+        ("PDFに変換", "java/Invoice.java:Invoice.renderPdf"),
+        (
+            "\"quoted\" AND OR NOT * ^ - : NEAR/2",
+            "ts/xoa.ts:parseQuery",
+        ),
+    ] {
+        assert_eq!(first(q).as_deref(), Some(want), "{q}");
+    }
+    // an exact name stays first; of two, the one with a caller ranks first
+    assert_eq!(
+        ranked(&ctx, "dup", "").0[..2],
+        ["ts/dup.ts:dup", "ts/cycle.ts:dup"]
+    );
+    assert_eq!(
+        store.symbols_named("dup", "", 10).unwrap().0[0].id,
+        "ts/dup.ts#dup"
+    );
+    // a cycle ties: by target
+    assert_eq!(
+        ranked(&ctx, "mutual recursion", "").0,
+        ["ts/cycle.ts:ping", "ts/cycle.ts:pong"]
+    );
+    // the scope applies before the limit, and totals count each symbol once
+    assert_eq!(
+        ranked(&ctx, "dup", "ts/cycle.ts"),
+        (vec!["ts/cycle.ts:dup".to_string()], 1.0)
+    );
+    let (all, total) = ranked(&ctx, "dup ping", "");
+    assert_eq!(total as usize, all.len());
+    let mut distinct = all.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), all.len());
+    // words without letters or digits match no text, and FTS5 syntax alone is no error
+    assert_eq!(ranked(&ctx, "*", "").1, 0.0);
+    for q in ["NEAR(\"a\" b", "col:x", "\"", "a*", "^b -c"] {
+        assert!(discover(&ctx, q, &opts(DiscoverIn::All, "")).is_ok(), "{q}");
+    }
+    // comment text ranks a symbol but is never part of a symbol answer
+    let p = discover(&ctx, "secret token", &opts(DiscoverIn::Code, ""))
+        .unwrap()
+        .packet;
+    assert_eq!(
+        pluck(at(&p.data, &["symbols"]), "target"),
+        ["ts/xoa.ts:tokenHolder"]
+    );
+    assert!(!at(&p.data, &["symbols"]).to_json().contains("abc123"));
+    assert!(!render_text(&p, Surface::Cli, None).contains("abc123"));
+    // the same query, the same answer
+    assert_eq!(
+        ranked(&ctx, "mutual recursion dup", ""),
+        ranked(&ctx, "mutual recursion dup", "")
+    );
 }

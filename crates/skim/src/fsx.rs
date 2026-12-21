@@ -1,7 +1,8 @@
 //! File system calls with the error text the reference runtime printed: `CODE: description, syscall 'path'`.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn describe(errno: i32) -> Option<(&'static str, &'static str)> {
     Some(match errno {
@@ -82,4 +83,134 @@ pub fn stat(path: &Path) -> Result<std::fs::Metadata, String> {
 pub fn mtime_ms(m: &std::fs::Metadata) -> f64 {
     use std::os::unix::fs::MetadataExt;
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
+}
+
+/// ctimeMs: the last change of the file's content or status, which no user call can set back.
+pub fn ctime_ms(m: &std::fs::Metadata) -> f64 {
+    use std::os::unix::fs::MetadataExt;
+    m.ctime() as f64 * 1000.0 + m.ctime_nsec() as f64 / 1e6
+}
+
+/// A name no other call of this process (or, with the pid, another process) gets again.
+pub fn unique_suffix() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Replaces the file at path with what fill writes: into a new file of the same directory, which is renamed over the
+/// path only when fill and the sync succeed, so a reader sees the old file or the whole new one, and a failure leaves
+/// the old file untouched and no temporary file behind. A symbolic link at path is replaced, not followed; the mode
+/// of an existing file is kept.
+pub fn replace_with(
+    path: &Path,
+    fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        unique_suffix()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let done = fill(&mut file).and_then(|()| {
+        file.sync_all()?;
+        if let Ok(old) = std::fs::symlink_metadata(path)
+            && old.is_file()
+        {
+            file.set_permissions(old.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    });
+    drop(file);
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// replace_with a byte string.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(path, |f| f.write_all(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tmpdir::TmpDir;
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_replacement_is_whole_or_absent_and_a_failure_keeps_the_old_file() {
+        let dir = TmpDir::new("atomic");
+        let out = dir.join("out.sarif");
+        write_atomic(&out, b"first").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"first");
+        write_atomic(&out, b"second").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"second");
+
+        let failed = replace_with(&out, |f| {
+            f.write_all(b"partial new conte")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"second");
+        assert_eq!(
+            files(&dir),
+            ["out.sarif"],
+            "a failed write left a temporary file"
+        );
+
+        assert!(write_atomic(&dir.join("missing/out.html"), b"x").is_err());
+        assert_eq!(files(&dir), ["out.sarif"]);
+    }
+
+    #[test]
+    fn a_link_is_replaced_not_followed_and_the_mode_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TmpDir::new("atomic-link");
+        let target = dir.join("target.txt");
+        std::fs::write(&target, "keep").unwrap();
+        let link = dir.join("report.html");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_atomic(&link, b"page").unwrap();
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"keep",
+            "the link target was written through"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&link, b"page2").unwrap();
+        assert_eq!(
+            std::fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
 }

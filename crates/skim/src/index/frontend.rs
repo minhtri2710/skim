@@ -18,13 +18,11 @@ use crate::lang::sql::sql_file_facts;
 use crate::lang::syntax::SyntaxProject;
 use crate::lang::{self, Lang};
 use crate::manifests::ManifestIndex;
-use crate::sort::sort_by;
 use crate::store::Store;
 use crate::workspace::{Workspace, WorkspaceProject};
 use crate::{fsx, lsp, npath};
-
-/// What the store reported for an effect without a kind (a catalog method table matched an Object.prototype member).
-pub const KINDLESS_EFFECT_ERROR: &str = "NOT NULL constraint failed: effects.kind";
+use skim_core::model::sha256;
+use skim_core::sort::sort_by;
 
 pub struct Native;
 
@@ -67,6 +65,10 @@ impl ProjectFrontend for NativeProject<'_> {
 
     fn ambient_files(&self) -> Vec<String> {
         self.project.ambient_files.clone()
+    }
+
+    fn outer_files(&self) -> Vec<String> {
+        self.project.outer_files.clone()
     }
 
     fn imported_files(
@@ -120,11 +122,12 @@ impl ProjectFrontend for NativeProject<'_> {
                 -1.0
             }
         };
-        let order = sort_by(changed.to_vec(), |f| crate::keys![program(f), f]);
+        let order = sort_by(changed.to_vec(), |f| skim_core::keys![program(f), f]);
         for (i, file) in order.iter().enumerate() {
             let l = languages[file];
             if lang::is_syntax_language(Some(l)) {
-                let f = self.syntax.as_ref().unwrap().facts(file);
+                let syntax = self.syntax.as_ref().unwrap();
+                let f = syntax.facts(file);
                 emit(
                     file,
                     FileFacts {
@@ -134,19 +137,21 @@ impl ProjectFrontend for NativeProject<'_> {
                         effects: f.effects,
                         entry_points: f.entry_points,
                         lsp_sites: f.lsp_sites,
-                        kindless_effect: false,
-                        interface_hash: None,
+                        source_hash: Some(syntax.source_hash(file)),
+                        interface_hash: Some(syntax.interface_hash(file)),
                     },
                 )?;
                 continue;
             }
-            if l == Lang::Known("sql") {
-                let f = sql_file_facts(file, &self.read(file)?);
+            if l == "sql" {
+                let text = self.read(file)?;
+                let f = sql_file_facts(file, &text);
                 emit(
                     file,
                     FileFacts {
                         symbols: f.symbols,
                         effects: f.effects,
+                        source_hash: Some(sha256(&text)),
                         ..FileFacts::default()
                     },
                 )?;
@@ -175,12 +180,16 @@ impl ProjectFrontend for NativeProject<'_> {
                 symbols: own_symbols.clone(),
                 edges,
                 refs: refs.for_file(file)?,
-                effects: effects.effects,
+                effects,
                 entry_points: entry.entry_points,
                 lsp_sites: Vec::new(),
-                kindless_effect: effects.kindless,
+                source_hash: Some(
+                    project
+                        .source_hash(file)?
+                        .ok_or_else(|| format!("the program of {file} did not read it"))?,
+                ),
                 // JSDoc types are comments, which the token fingerprint skips: a JavaScript file shows all of it
-                interface_hash: (l == Lang::Known("typescript")).then(|| {
+                interface_hash: (l == "typescript").then(|| {
                     interface_hash(
                         project.source_file(file).expect("indexed file"),
                         &own_symbols,
@@ -240,7 +249,7 @@ impl Frontends for Native {
             None => store.list_symbols(Some(f)).map_err(|e| e.to_string()),
         };
         let content_hash = |f: &str| ctx.content_hashes.get(f).cloned();
-        let language = |f: &str| ctx.languages.get(f).and_then(|l| l.name());
+        let language = |f: &str| ctx.languages.get(f).copied();
         let project = lsp::LspProject {
             root: &wp.root,
             abs_path: &abs_path,
@@ -255,6 +264,7 @@ impl Frontends for Native {
             superseded: r.superseded,
             caveats: r.caveats,
             requests: r.requests,
+            changed: r.changed,
         })
     }
 }
@@ -263,9 +273,9 @@ impl Frontends for Native {
 mod tests {
     use super::*;
     use crate::index::index_workspace;
-    use crate::js::{self, Value};
     use crate::tmpdir::TmpDir;
     use crate::workspace::load_workspace;
+    use skim_core::js::{self, Value};
 
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -641,6 +651,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_registered_extensions_and_explicit_methods_are_indexed() {
+        let tmp = TmpDir::new("idx-catalog");
+        std::fs::write(
+            tmp.join("tsconfig.json"),
+            r#"{"compilerOptions":{"types":[]}}"#,
+        )
+        .unwrap();
+        for name in ["x.constructor", "y.toString", "z.__proto__"] {
+            std::fs::write(tmp.join(name), "ignored").unwrap();
+        }
+        std::fs::write(
+            tmp.join("client.ts"),
+            r#"import { client } from "redis";
+export function run() {
+    client.constructor("audit");
+    client.toString("not an effect");
+    client.SET("user", 1);
+}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("redis.d.ts"),
+            r#"declare module "redis" {
+    export const client: {
+        constructor(key: string): void;
+        toString(key: string): string;
+        SET(key: string, v: number): void;
+    };
+}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join(".skim-rules.yaml"),
+            "effects:
+  - language: typescript
+    module: ^redis$
+    member: ^constructor$
+    kind: db-read
+    operation: audit
+",
+        )
+        .unwrap();
+        let store = crate::store::open_database(":memory:").unwrap();
+        let ws = load_workspace(tmp.str()).unwrap();
+        let report = index_workspace(&ws, &store, &Native).unwrap();
+        assert_eq!(report.scanned, 1);
+        assert_eq!(report.reextracted, ["client.ts"]);
+        let effects = store.list_effects().unwrap();
+        assert_eq!(
+            effects
+                .iter()
+                .map(|e| (e.kind.as_str(), e.operation.as_str(), e.target.as_str()))
+                .collect::<Vec<_>>(),
+            [("db-read", "audit", "audit"), ("db-write", "set", "user")]
+        );
+    }
+
     /// Scenarios of tests/fixtures/index-scenarios.json (from $S/yp/idxscen.ts) indexed natively; the differences from
     /// the reference.
     fn scenario_differences(selected: &dyn Fn(&str) -> bool) -> Vec<String> {
@@ -671,7 +739,7 @@ mod tests {
                 .output()
                 .unwrap();
             let store = crate::store::open_database(":memory:").unwrap();
-            let rel = crate::jsre::JsRegex::new(r"(\.\.\/)*\.\.<ROOT>", "g").unwrap();
+            let rel = npath::relative(&npath::cwd(), &root);
             let run = || {
                 let got = match load_workspace(&root)
                     .and_then(|ws| index_workspace(&ws, &store, &Native))
@@ -683,10 +751,7 @@ mod tests {
                     ),
                     Err(e) => format!("{{\"error\":{}}}", js::quote(&e)),
                 };
-                js::parse_json(
-                    &rel.replace_with(&got.replace(&root, "<ROOT>"), |_| "<RELROOT>".into()),
-                )
-                .unwrap()
+                js::parse_json(&got.replace(&rel, "<RELROOT>").replace(&root, "<ROOT>")).unwrap()
             };
             let mut deltas = std::collections::BTreeMap::new();
             let mut check = |phase: &str, got: Value, want: &Value| {
@@ -755,7 +820,7 @@ mod tests {
     ];
 
     /// Malformed sources of every language index without failing and an edit then re-extracts; a malformed tsconfig
-    /// fails the index with the compiler's diagnostic; a kindless catalog effect fails it with the store's error.
+    /// fails the index with the compiler's diagnostic; unlisted methods contribute no effects.
     #[test]
     fn index_scenarios_match_reference() {
         let failures = scenario_differences(&|n| !COMMONJS.contains(&n));
@@ -790,9 +855,9 @@ mod tests {
             *counts.entry(format!("{name} {phase} {table}")).or_default() += 1;
         }
         let want: std::collections::BTreeMap<String, usize> = [
-            ("bundler-js-require cold edges", 2),
+            ("bundler-js-require cold edges", 1),
             ("bundler-js-require cold refs", 14),
-            ("bundler-js-require cold symbols", 3),
+            ("bundler-js-require cold symbols", 2),
             ("cjs-forms cold edges", 5),
             ("cjs-forms cold refs", 24),
             ("cjs-forms cold report", 1),
@@ -800,9 +865,9 @@ mod tests {
             ("classic-js-require cold edges", 1),
             ("classic-js-require cold refs", 2),
             ("classic-js-require cold symbols", 2),
-            ("node10-js-require cold edges", 2),
+            ("node10-js-require cold edges", 1),
             ("node10-js-require cold refs", 14),
-            ("node10-js-require cold symbols", 3),
+            ("node10-js-require cold symbols", 2),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))

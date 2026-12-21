@@ -3,8 +3,8 @@
 use indexmap::IndexMap;
 
 use super::tree::Node;
-use crate::js;
-use crate::re;
+use skim_core::js;
+use skim_core::re;
 
 /// One argument of a call or decorator as written.
 #[derive(Clone, Debug, PartialEq)]
@@ -199,14 +199,6 @@ fn strings(n: Node) -> Vec<String> {
     n.named_children().into_iter().flat_map(strings).collect()
 }
 
-/// Names an object literal answers to through its prototype (`key in out` is true for them).
-pub(crate) fn on_object_prototype(key: &str) -> bool {
-    crate::jsprops::PROPS
-        .iter()
-        .find(|(p, _)| *p == "objproto")
-        .is_some_and(|(_, props)| props.iter().any(|(k, _)| *k == key))
-}
-
 fn keys(n: Node, out: &mut IndexMap<String, String>) {
     let t = n.kind();
     let (key, value) = if t == "keyed_element" {
@@ -225,10 +217,8 @@ fn keys(n: Node, out: &mut IndexMap<String, String>) {
         (None, None)
     };
     if let (Some(k), Some(v)) = (key, value) {
-        let k = k.text();
-        if !out.contains_key(&k) && !on_object_prototype(&k) {
-            out.insert(k, static_string(Some(v)).unwrap_or_else(|| v.text()));
-        }
+        out.entry(k.text())
+            .or_insert_with(|| static_string(Some(v)).unwrap_or_else(|| v.text()));
     }
     for c in n.named_children() {
         keys(c, out);
@@ -420,4 +410,25 @@ pub fn decorator_of(n: Node) -> Option<Decorator> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_keys_keep_the_first_declared_value() {
+        let tree = crate::lang::tree::parse(
+            "python",
+            "f({__proto__: 'p', constructor: {toString: 's'}, nested: {__proto__: 'later'}})",
+        )
+        .unwrap();
+        let list = tree.root().descendants_of_type(&["argument_list"])[0];
+        let args = args_of(Some(list));
+        let keys = &args[0].keys;
+        assert_eq!(keys["__proto__"], "p");
+        assert_eq!(keys["constructor"], "{toString: 's'}");
+        assert_eq!(keys["toString"], "s");
+        assert!(!keys.contains_key("valueOf"));
+    }
 }

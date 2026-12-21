@@ -1,5 +1,5 @@
 //! Small AST helpers shared by the TypeScript extractors.
-use crate::model::Range;
+use skim_core::model::Range;
 use tsrs_ast::{self as ast, Kind, Node, NodeFlags, SourceFile};
 use tsrs_core::P;
 use tsrs_scanner::{

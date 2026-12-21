@@ -6,11 +6,11 @@ use indexmap::IndexMap;
 
 use crate::error::Result;
 use crate::git::{Repo, try_git};
-use crate::js::{self, Value};
 use crate::link::services::service_of;
-use crate::output::packet::obj;
 use crate::rules::imports::import_edges;
 use crate::store::Store;
+use skim_core::js::{self, Value};
+use skim_core::output::packet::obj;
 
 /// Commits of history read for co-change evidence, and the largest commit counted (bulk changes say nothing).
 const COMMITS: usize = 300;

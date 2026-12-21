@@ -7,18 +7,18 @@ use std::rc::Rc;
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::{SignatureKind, TypeFormatFlags};
-use tsrs_compiler::{Checker, CheckerHandle};
+use tsrs_compiler::Checker;
 use tsrs_core::{P, ScriptTarget};
 use tsrs_scanner::Scanner;
 
-use super::program::Project;
+use super::program::{Project, ProjectChecker};
 use super::util::{
     children, decl_name, decorators, end, expression, has_modifier, initializer, is_reparsed,
     line_of, name_text, parent, range_of, skip_cast, start, text_of,
 };
-use crate::js;
-use crate::model::{MODULE_NAME, SymbolFact, module_id, sha256, symbol_id};
-use crate::sort::sort_by;
+use skim_core::js;
+use skim_core::model::{MODULE_NAME, SymbolFact, module_id, sha256, symbol_id};
+use skim_core::sort::sort_by;
 
 /// Types are printed in full and then bounded: the checker's own truncation ("... n more ...") depends on what it has
 /// already resolved, so the same declaration would print differently in an incremental and a full index.
@@ -40,19 +40,21 @@ pub const SIGNATURE_LIMIT: usize = 300;
 /// not reentrant, so everything that needs the checker of a file goes through one Checkers.
 pub struct Checkers<'p> {
     project: &'p Project,
-    held: RefCell<HashMap<usize, Box<CheckerHandle>>>,
+    held: RefCell<HashMap<usize, Box<ProjectChecker<'p>>>>,
 }
 
-/// A checker held by a Checkers. Each use borrows it for that use only (ck.c().method(...)), so two Ck of one
-/// program never hand out overlapping borrows.
+/// A checker held by a Checkers, for as long as the Checkers is borrowed. Each use borrows it for that use only
+/// (ck.c().method(...)), so two Ck of one program never hand out overlapping borrows; each use goes through the
+/// ProjectChecker, which makes its project's region the allocation target.
 #[derive(Clone, Copy)]
-pub struct Ck(NonNull<Checker>);
+pub struct Ck<'c>(NonNull<ProjectChecker<'c>>);
 
-impl Ck {
+impl Ck<'_> {
     #[allow(clippy::mut_from_ref)]
     pub fn c(&self) -> &mut Checker {
-        // SAFETY: the handle lives in a Box of its Checkers until release, which no caller does while a Ck is in use;
-        // each borrow ends before the next one of the same checker starts (single-threaded, one use at a time).
+        // SAFETY: the checker lives in a Box of its Checkers, which outlives the Ck, until release, which no caller
+        // does while a Ck is in use; each borrow ends before the next one of the same checker starts (single-threaded,
+        // one use at a time).
         unsafe { &mut *self.0.as_ptr() }
     }
 }
@@ -65,14 +67,14 @@ impl<'p> Checkers<'p> {
         }
     }
 
-    pub fn of(&self, file: &str) -> Result<Ck, String> {
+    pub fn of(&self, file: &str) -> Result<Ck<'_>, String> {
         let i = self.project.program_index(file)?;
         let mut held = self.held.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(e) = held.entry(i) {
             e.insert(Box::new(self.project.checker(file)?));
         }
-        let h: &mut CheckerHandle = held.get_mut(&i).unwrap();
-        Ok(Ck(NonNull::from(&mut **h)))
+        let h: &mut ProjectChecker<'p> = held.get_mut(&i).unwrap();
+        Ok(Ck(NonNull::from(h)))
     }
 
     /// Gives back the checker of a file's program (before the program is released); no Ck of it may be in use.
@@ -122,7 +124,6 @@ pub fn file_name_of(n: P<Node>) -> String {
 }
 
 pub struct FileSymbols {
-    pub file: String,
     /// Sorted by range, then id. The module symbol comes first.
     pub symbols: Vec<SymbolFact>,
     /// [start, end) of each symbol, in the order of symbols.
@@ -180,13 +181,12 @@ impl<'p> SymbolTable<'p> {
             }
         }
         let mut sorted = sort_by(collected, |c| {
-            crate::keys![c.start as i64, -(c.end as i64), &c.fact.id]
+            skim_core::keys![c.start as i64, -(c.end as i64), &c.fact.id]
         });
         hash_bodies(sf, &mut sorted);
         let spans = sorted.iter().map(|c| (c.start, c.end)).collect();
         let symbols = sorted.into_iter().map(|c| c.fact).collect();
         let result = Rc::new(FileSymbols {
-            file: file.to_string(),
             symbols,
             spans,
             by_start,
@@ -936,8 +936,8 @@ impl<'a> Collector<'a> {
 mod tests {
     use super::*;
     use crate::extract::testkit::{Scenario, diff_symbols};
-    use crate::js::{self, Value};
     use crate::workspace::{discover_files, load_workspace};
+    use skim_core::js::{self, Value};
 
     /// The raw token scan TypeScript 5 hashes (no template rescans), from ts.createScanner over the same text.
     #[test]

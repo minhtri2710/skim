@@ -1,6 +1,6 @@
 //! Rule families (src/rules/rule.ts): the title and description every rule id of a family shares.
 
-use crate::model::FindingFact;
+use skim_core::model::FindingFact;
 
 pub struct Family {
     pub id: &'static str,

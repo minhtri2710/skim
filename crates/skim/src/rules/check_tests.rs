@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use super::check::run_checks;
 use super::sarif::{SarifFinding, to_sarif};
-use crate::js::{self, Value};
-use crate::model::FindingFact;
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
 use crate::tmpdir::TmpDir;
+use skim_core::js::{self, Value};
+use skim_core::model::FindingFact;
 
 fn copy_dir(from: &Path, to: &Path, skip: &[&str]) {
     std::fs::create_dir_all(to).unwrap();
@@ -399,6 +399,84 @@ fn idempotency_guards() {
             ),
             ("src/db.ts:saveOrder".to_string(), "src/db.ts:8".to_string())
         ]
+    );
+}
+
+/// One helper reached by routes passing it different actuals: the guard inside it counts for the route whose argument
+/// derives from the delivery, not for the ones that pass a value made on the spot or cannot be matched.
+#[test]
+fn a_guard_in_a_helper_counts_only_for_the_delivery_passed_to_it() {
+    let helper = "declare function randomUUID(): string;
+async function processEvent(eventId: string, amount: number) {
+  const seen = await prisma.payment.findUnique({ where: { eventId } });
+  if (seen) return;
+  await prisma.payment.create({ data: { id: eventId, eventId, amountCents: amount } });
+}
+webhooksRouter.post(\"/webhooks/stable\", async (req: Request, res: Response) => {
+  const event = req.body as StripeEvent;
+  const key = event.id;
+  await processEvent(key, event.data.amount);
+  return res.status(200).send();
+});
+webhooksRouter.post(\"/webhooks/fresh\", async (req: Request, res: Response) => {
+  const event = req.body as StripeEvent;
+  const key = randomUUID();
+  await processEvent(key, event.data.amount);
+  return res.status(200).send();
+});
+webhooksRouter.post(\"/webhooks/shadowed\", async (req: Request, res: Response) => {
+  const event = req.body as StripeEvent;
+  {
+    const event = { id: randomUUID(), data: { amount: 1 } };
+    await processEvent(event.id, event.data.amount);
+  }
+  return res.status(200).send();
+});
+webhooksRouter.post(\"/webhooks/spread\", async (req: Request, res: Response) => {
+  const event = req.body as StripeEvent;
+  await processEvent(...([event.id, event.data.amount] as [string, number]));
+  return res.status(200).send();
+});
+";
+    let root = copy_fixture("helper-actuals");
+    let p = root.join("src/routes/webhooks.ts");
+    let text = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, format!("{text}{helper}")).unwrap();
+    let all = check(&root);
+    let route = |f: &&FindingFact| {
+        field(field(&f.evidence, "entryPoint"), "detail")
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // the write inside the helper, not the fixture's own handlers the routes also reach
+    let write_line = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("data: { id: eventId"))
+        .unwrap()
+        + 1;
+    let by_route = |name: &str| {
+        webhook(&all)
+            .into_iter()
+            .find(|f| route(f).ends_with(name) && f.location.start_line as usize == write_line)
+    };
+    assert!(by_route("/webhooks/stable").is_none());
+    let fresh = by_route("/webhooks/fresh").expect("fresh");
+    assert!(
+        rejected(fresh)
+            .iter()
+            .any(|r| r.1.contains("keyed by no value of the delivery")),
+        "{:?}",
+        rejected(fresh)
+    );
+    assert!(by_route("/webhooks/shadowed").is_some());
+    // a call that cannot be matched to the parameters is named as uncertain, not trusted
+    let spread = by_route("/webhooks/spread").expect("spread");
+    let uncertainty = field(&spread.evidence, "uncertainty").to_json();
+    assert!(
+        uncertainty.contains("does not match its arguments"),
+        "{uncertainty}"
     );
 }
 

@@ -15,8 +15,9 @@ CREATE TABLE files (
 ) STRICT;
 CREATE INDEX files_project ON files(project);
 
--- Stat cache of the indexed files: machine-local, not facts, so left out of dumps. A file whose size and mtime
--- match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
+-- Stat cache of the indexed files: machine-local, not facts, so left out of dumps. A file whose size, mtime, ctime and
+-- inode match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
+-- ctime and inode catch what size and mtime cannot: a rewrite that restores the mtime, a rename over the file.
 -- deps (a JSON array) are the project files it depends on (resolved imports, and same-package files for the
 -- tree-sitter languages), valid while deps_key (salt and file listing) is unchanged.
 -- interface_hash is what other files can see of this one (its content for languages whose files see each other's
@@ -26,6 +27,8 @@ CREATE TABLE file_stats (
   path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
   size INTEGER NOT NULL,
   mtime_ms REAL NOT NULL,
+  ctime_ms REAL NOT NULL,
+  ino INTEGER NOT NULL,
   checked_ms REAL NOT NULL,
   deps_key TEXT NOT NULL,
   deps TEXT NOT NULL,
@@ -70,7 +73,21 @@ CREATE INDEX symbols_tables ON symbols(id) WHERE kind IN ('table', 'view');
 CREATE VIRTUAL TABLE symbol_search USING fts5(name, id, tokenize = 'trigram case_sensitive 1');
 CREATE TRIGGER symbols_search_delete AFTER DELETE ON symbols BEGIN
   DELETE FROM symbol_search WHERE rowid = old.rowid;
+  DELETE FROM symbol_text WHERE rowid = old.rowid;
 END;
+
+-- Ranked symbol search: the words (store::search::words) of every symbol's name, of its container and path, of its
+-- signature and of the doc comment above it, rowid = symbols.rowid, written with the symbol and deleted with it.
+-- Derived, never shown: answers rank by BM25 over it. A table that keeps its content, as deleting from a contentless
+-- one (contentless_delete) leaves other BM25 statistics than a fresh index.
+CREATE VIRTUAL TABLE symbol_text USING fts5(name, scope, signature, doc, tokenize = 'porter unicode61 remove_diacritics 2');
+
+-- Prior of every symbol other than modules: round(ln(PageRank * N), 3) over the distinct calls and instantiates edges
+-- between them (store::search::rank). Derived from the stored facts in the transaction that changes them.
+CREATE TABLE symbol_rank (
+  id TEXT PRIMARY KEY REFERENCES symbols(id) ON DELETE CASCADE,
+  prior REAL NOT NULL
+) STRICT, WITHOUT ROWID;
 
 -- to_id is deliberately not a foreign key: targets may be ext: ids or symbols of other files.
 CREATE TABLE edges (
@@ -189,6 +206,12 @@ CREATE TABLE routes (
   prov_confidence REAL NOT NULL CHECK (prov_confidence BETWEEN 0 AND 1),
   prov_detail TEXT NOT NULL,
   PRIMARY KEY (service, method, path, prov_file, prov_start_line)
+) STRICT;
+
+-- Facts about the index as a whole: the digest of the links the last index wrote (see link::Links::key).
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE findings (

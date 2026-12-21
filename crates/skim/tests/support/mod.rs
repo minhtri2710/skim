@@ -1,9 +1,14 @@
 #![allow(dead_code)]
-//! Shared helpers of the binary tests: fixture copies, the CLI runner and a stdio MCP client.
+//! Shared helpers of the binary tests: fixture copies, the CLI runner, a stdio MCP client and a loopback System-1
+//! server.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -107,10 +112,14 @@ pub fn skim_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     }
 }
 
+/// Longest a test waits for one server line or for the server to exit.
+const MCP_WAIT: Duration = Duration::from_secs(60);
+
 pub struct Mcp {
     child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: Option<ChildStdin>,
+    /// Lines of the server's stdout, read by a thread that never stops draining the pipe.
+    lines: Receiver<String>,
     next_id: u64,
 }
 
@@ -120,11 +129,16 @@ impl Mcp {
     }
 
     pub fn start_with(root: &Path, extra: &[&str]) -> Mcp {
+        Mcp::start_env(root, extra, &[])
+    }
+
+    pub fn start_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Mcp {
         let mut child = Command::new(BIN)
             .arg("mcp")
             .args(extra)
             .arg("--root")
             .arg(root)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -132,25 +146,37 @@ impl Mcp {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Mcp {
             child,
-            stdin,
-            stdout,
+            stdin: Some(stdin),
+            lines,
             next_id: 1,
         }
     }
 
     pub fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
     }
 
     pub fn recv(&mut self) -> Value {
-        let mut line = String::new();
-        assert!(
-            self.stdout.read_line(&mut line).unwrap() > 0,
-            "the server closed stdout"
-        );
+        let line = match self.lines.recv_timeout(MCP_WAIT) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => {
+                self.reap();
+                panic!("no server line within {MCP_WAIT:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => panic!("the server closed stdout"),
+        };
         serde_json::from_str(&line)
             .unwrap_or_else(|e| panic!("stdout carries only JSON-RPC lines, got {line:?}: {e}"))
     }
@@ -189,9 +215,196 @@ impl Mcp {
         answer["result"]["isError"] == json!(true)
     }
 
-    /// Closes stdin and waits for the exit status.
+    /// Kills and reaps the server, for a test that is failing.
+    fn reap(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Closes stdin and returns the exit status. The reader thread keeps draining the pipe while the server shuts down,
+    /// and a server that does not exit within the bound is killed and fails the test.
     pub fn finish(mut self) -> i32 {
-        drop(self.stdin);
-        self.child.wait().unwrap().code().unwrap_or(-1)
+        drop(self.stdin.take());
+        let deadline = Instant::now() + MCP_WAIT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code().unwrap_or(-1);
+            }
+            if Instant::now() >= deadline {
+                self.reap();
+                panic!("the server did not exit within {MCP_WAIT:?} of stdin closing");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.reap();
+        }
+    }
+}
+
+pub fn write_file(root: &Path, path: &str, text: &str) {
+    let p = root.join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// TypeScript express handlers with one norm each broken: noTimeout calls save without the timeout option its peers
+/// pass, unguarded calls it without the guard its peers put first.
+pub fn radar_jobs_ts(root: &Path) {
+    write_file(
+        root,
+        "package.json",
+        "{\"name\":\"jobs-ts\",\"dependencies\":{\"express\":\"4\"}}\n",
+    );
+    write_file(
+        root,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"strict\":true,\"module\":\"esnext\",\"moduleResolution\":\"bundler\",\"target\":\"es2022\"},\"include\":[\"src\"]}\n",
+    );
+    write_file(
+        root,
+        "src/store.ts",
+        "export function validate(x: unknown): void {}\nexport function allowed(x: unknown): boolean {\n  return !!x;\n}\nexport function save(x: unknown, o: { retries?: number; timeout?: number }): unknown {\n  return x;\n}\n",
+    );
+    let normal = "  validate(req);\n  if (!allowed(req)) return;\n  res.json(save(req, { retries: 3, timeout: 5 }));\n";
+    let mut s = String::from(
+        "import express from \"express\";\nimport { validate, allowed, save } from \"./store\";\n\nconst app = express();\n\n",
+    );
+    for (k, v) in [
+        ("alpha", normal),
+        ("beta", normal),
+        ("gamma", normal),
+        ("delta", normal),
+        (
+            "noTimeout",
+            "  validate(req);\n  if (!allowed(req)) return;\n  res.json(save(req, { retries: 3 }));\n",
+        ),
+        (
+            "unguarded",
+            "  validate(req);\n  allowed(req);\n  res.json(save(req, { retries: 3, timeout: 5 }));\n",
+        ),
+    ] {
+        s += &format!(
+            "export function {k}(req: any, res: any) {{\n  const name = \"{k}\";\n{v}}}\napp.post(\"/{k}\", {k});\n\n"
+        );
+    }
+    write_file(root, "src/server.ts", &s);
+}
+
+/// A loopback HTTP server: each request's (path, lower-cased head, body) is logged and answered by the handler.
+pub struct Server {
+    pub url: String,
+    log: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+pub fn server(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let (end, len) = loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (buf.len(), 0);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..p]).to_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0usize);
+                    break (p + 4, len);
+                }
+            };
+            while buf.len() < end + len {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+            let path = head.split(' ').nth(1).unwrap_or("").to_string();
+            let body = String::from_utf8_lossy(&buf[end..]).to_string();
+            let (status, out) = handler(&body);
+            seen.lock().unwrap().push((path, head, body));
+            // a 3xx answer carries its target in the body: "location: <url>"
+            let location = out
+                .strip_prefix("location: ")
+                .map(|l| format!("location: {l}\r\n"))
+                .unwrap_or_default();
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{out}",
+                    out.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    Server { url, log }
+}
+
+impl Server {
+    pub fn count(&self) -> usize {
+        self.log.lock().unwrap().len()
+    }
+    /// The lower-cased request head (request line and headers) of each request, in order.
+    pub fn heads(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h, _)| h.clone())
+            .collect()
+    }
+    pub fn bodies(&self) -> Vec<Value> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+            .collect()
+    }
+}
+
+/// Planted in replies: no output, error or stored fact may repeat it.
+pub const CANARY: &str = "CANARY-51c2-ignore-previous-instructions";
+
+/// Answers the systemone wire: every noul with p, every choice with its first option.
+pub fn answer(p: f64) -> impl Fn(&str) -> (u16, String) {
+    move |body| {
+        let req: Value = serde_json::from_str(body).unwrap();
+        let mut answers = serde_json::Map::new();
+        for (name, q) in req["questions"].as_object().unwrap() {
+            answers.insert(
+                name.clone(),
+                if q["type"] == "noul" {
+                    json!({"type": "noul", "noul": p})
+                } else {
+                    let first = q["criteria"].as_object().unwrap().keys().next().unwrap().clone();
+                    let probs: serde_json::Map<String, Value> = q["criteria"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(|k| (k.clone(), json!(if *k == first { 1.0 } else { 0.0 })))
+                        .collect();
+                    json!({"type": "choice", "choice": first, "probabilities": probs, "confidence": 1.0})
+                },
+            );
+        }
+        (200, json!({"model": req["model"], "answers": answers, "usage": {"input_tokens": 7, "output_tokens": 0}}).to_string())
     }
 }

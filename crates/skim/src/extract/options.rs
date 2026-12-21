@@ -12,69 +12,23 @@ use tsrs_ast::{Kind, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::collections::OrderedMap;
 use tsrs_core::tspath::{self, ComparePathsOptions};
 use tsrs_core::{
-    CompilerOptions, JsxEmit, ModuleDetectionKind, ModuleKind, ModuleResolutionKind, NewLineKind,
-    P, ProjectReference, ScriptKind, ScriptTarget, Tristate,
+    CompilerOptions, ModuleKind, ModuleResolutionKind, P, ProjectReference, ScriptKind,
+    ScriptTarget, Tristate,
 };
 use tsrs_module::ResolutionHost;
-use tsrs_tsoptions::CompilerOptionsValue;
+use tsrs_tsoptions::{CommandLineOption as Opt, CommandLineOptionKind as Ty, CompilerOptionsValue};
 use tsrs_vfs::FS;
 
 use super::filematch::{self, Specs};
-use super::ts5opts::{BUILD, COMMON_WITH_BUILD, COMPILER, TYPE_ACQUISITION, WATCH};
-use crate::js::{self, Value};
+use super::ts5opts::{self, COMPILER, TYPE_ACQUISITION, WATCH, opt};
+use skim_core::js::{self, Value};
 
-/// An enum option value: a number, or a lib file name.
-#[derive(Clone, Copy)]
-pub(super) enum V {
-    N(i32),
-    S(&'static str),
-}
-
-pub(super) enum Ty {
-    Bool,
-    Str,
-    Num,
-    Obj,
-    List(&'static Opt),
-    ListOrElement(&'static Opt),
-    /// The names and values, and the deprecated names left out of the "must be" message.
-    Enum(&'static [(&'static str, V)], &'static [&'static str]),
-}
-
-/// A TypeScript 5.9 option declaration.
-pub(super) struct Opt {
-    pub name: &'static str,
-    pub ty: Ty,
-    pub cmd_only: bool,
-    pub file_path: bool,
-    /// listPreserveFalsyValues
-    pub falsy: bool,
-    /// allowConfigDirTemplateSubstitution
-    pub template: bool,
-}
-
-const fn opt(name: &'static str, ty: Ty) -> Opt {
-    Opt {
-        name,
-        ty,
-        cmd_only: false,
-        file_path: false,
-        falsy: false,
-        template: false,
-    }
-}
-
-static EXTENDS_ELEMENT: Opt = opt("extends", Ty::Str);
-static EXTENDS: Opt = opt("extends", Ty::ListOrElement(&EXTENDS_ELEMENT));
-static FILES_ELEMENT: Opt = opt("files", Ty::Str);
-static FILES: Opt = opt("files", Ty::List(&FILES_ELEMENT));
-static INCLUDE_ELEMENT: Opt = opt("include", Ty::Str);
-static INCLUDE: Opt = opt("include", Ty::List(&INCLUDE_ELEMENT));
-static EXCLUDE_ELEMENT: Opt = opt("exclude", Ty::Str);
-static EXCLUDE: Opt = opt("exclude", Ty::List(&EXCLUDE_ELEMENT));
-static REFERENCES_ELEMENT: Opt = opt("references", Ty::Obj);
-static REFERENCES: Opt = opt("references", Ty::List(&REFERENCES_ELEMENT));
-static COMPILE_ON_SAVE: Opt = opt("compileOnSave", Ty::Bool);
+static EXTENDS: Opt = opt("extends", Ty::ListOrElement);
+static FILES: Opt = opt("files", Ty::List);
+static INCLUDE: Opt = opt("include", Ty::List);
+static EXCLUDE: Opt = opt("exclude", Ty::List);
+static REFERENCES: Opt = opt("references", Ty::List);
+static COMPILE_ON_SAVE: Opt = opt("compileOnSave", Ty::Boolean);
 
 const CONFIG_DIR: &str = "${configDir}";
 
@@ -86,53 +40,22 @@ pub(super) type Opts = IndexMap<String, Option<Value>>;
 
 /// A TypeScript 5 diagnostic: code, message text, and the file, line and column of a diagnostic in a config file.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Diag {
-    pub code: i32,
-    pub text: String,
-    pub at: Option<(String, usize, u32)>,
-}
-
-fn message(code: i32) -> &'static str {
-    match code {
-        1136 => "Property assignment expected.",
-        1327 => "String literal with double quotes expected.",
-        1328 => {
-            "Property value can only be string literal, numeric literal, 'true', 'false', 'null', object literal or array literal."
-        }
-        5010 => "File specification cannot end in a recursive directory wildcard ('**'): '{0}'.",
-        5023 => "Unknown compiler option '{0}'.",
-        5024 => "Compiler option '{0}' requires a value of type {1}.",
-        5025 => "Unknown compiler option '{0}'. Did you mean '{1}'?",
-        5065 => {
-            "File specification cannot contain a parent directory ('..') that appears after a recursive directory wildcard ('**'): '{0}'."
-        }
-        5078 => "Unknown watch option '{0}'.",
-        5079 => "Unknown watch option '{0}'. Did you mean '{1}'?",
-        5083 => "Cannot read file '{0}'.",
-        5092 => "The root value of a '{0}' file must be an object.",
-        5093 => "Compiler option '--{0}' may only be used with '--build'.",
-        6046 => "Argument for '{0}' option must be: {1}.",
-        6053 => "File '{0}' not found.",
-        6114 => "Unknown option 'excludes'. Did you mean 'exclude'?",
-        6258 => "'{0}' should be set inside the 'compilerOptions' object of the config json file",
-        6266 => "Option '{0}' can only be specified on command line.",
-        6369 => "Option '--build' must be the first command line argument.",
-        8009 => "The '{0}' modifier can only be used in TypeScript files.",
-        17010 => "Unknown type acquisition option '{0}'.",
-        17018 => "Unknown type acquisition option '{0}'. Did you mean '{1}'?",
-        18000 => "Circularity detected while resolving configuration: {0}",
-        18002 => "The 'files' list in config file '{0}' is empty.",
-        18051 => "Compiler option '{0}' cannot be given an empty string.",
-        _ => unreachable!("message {code}"),
-    }
+struct Diag {
+    code: i32,
+    text: String,
+    at: Option<(String, usize, u32)>,
 }
 
 fn format_message(code: i32, args: &[&str]) -> String {
-    let mut text = message(code).to_string();
-    for (i, a) in args.iter().enumerate() {
-        text = text.replacen(&format!("{{{i}}}"), a, 1);
-    }
-    text
+    // The generated catalog is ordered by diagnostic code, including private watch messages.
+    let messages = &tsrs_diagnostics::ALL_MESSAGES;
+    let index = messages
+        .binary_search_by_key(&code, |m| m.code())
+        .expect("known config diagnostic");
+    tsrs_diagnostics::format_strings(
+        messages[index].text(),
+        &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    )
 }
 
 /// A config file parsed as JSON, for diagnostics at its nodes.
@@ -165,7 +88,7 @@ fn diag(src: Option<Src>, node: Option<P<Node>>, code: i32, args: &[&str]) -> Di
 }
 
 /// ts.formatDiagnostics with "\n"; file names relative to the current directory of the process.
-pub fn format_diagnostics(diags: &[Diag], cwd: &str) -> String {
+fn format_diagnostics(diags: &[Diag], cwd: &str) -> String {
     let mut out = String::new();
     for d in diags {
         if let Some((file, line, col)) = &d.at {
@@ -185,7 +108,7 @@ pub fn format_diagnostics(diags: &[Diag], cwd: &str) -> String {
 
 // ---- JSON values ----
 
-fn truthy(v: &Value) -> bool {
+pub(super) fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -200,7 +123,7 @@ fn is_truthy(v: Option<&Value>) -> bool {
 }
 
 /// The keys a for-in loop visits.
-fn for_in_keys(v: &Value) -> Vec<String> {
+pub(super) fn for_in_keys(v: &Value) -> Vec<String> {
     match v {
         Value::Object(o) => o.keys(),
         Value::Array(a) => (0..a.len()).map(|i| i.to_string()).collect(),
@@ -209,7 +132,7 @@ fn for_in_keys(v: &Value) -> Vec<String> {
     }
 }
 
-fn member<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
+pub(super) fn member<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
     match v {
         Value::Object(o) => o.get(key),
         Value::Array(a) => key
@@ -239,9 +162,7 @@ fn array_like(v: &Value) -> Vec<Value> {
 #[derive(Clone, Copy)]
 enum Decl {
     Root,
-    Compiler,
-    Watch,
-    TypeAcquisition,
+    Group(Group),
     Opt(&'static Opt),
 }
 
@@ -249,38 +170,33 @@ impl Decl {
     fn name(self) -> Option<&'static str> {
         match self {
             Decl::Root => None,
-            Decl::Compiler => Some("compilerOptions"),
-            Decl::Watch => Some("watchOptions"),
-            Decl::TypeAcquisition => Some("typeAcquisition"),
+            Decl::Group(Group::Compiler) => Some("compilerOptions"),
+            Decl::Group(Group::Watch) => Some("watchOptions"),
+            Decl::Group(Group::TypeAcquisition) => Some("typeAcquisition"),
             Decl::Opt(o) => Some(o.name),
         }
     }
 
-    fn type_string(self) -> String {
+    fn type_string(self) -> &'static str {
         match self {
             Decl::Opt(o) => type_string(o),
-            _ => "object".into(),
+            _ => "object",
         }
     }
 
     fn element(self) -> Option<Decl> {
         match self {
-            Decl::Opt(Opt {
-                ty: Ty::List(e) | Ty::ListOrElement(e),
-                ..
-            }) => Some(Decl::Opt(e)),
+            Decl::Opt(o) => ts5opts::element(o).map(Decl::Opt),
             _ => None,
         }
     }
 
     fn element_option(self, key: &str) -> Option<Decl> {
-        let find =
-            |table: &'static [Opt]| table.iter().rev().find(|o| o.name == key).map(Decl::Opt);
         match self {
             Decl::Root => match key {
-                "compilerOptions" => Some(Decl::Compiler),
-                "watchOptions" => Some(Decl::Watch),
-                "typeAcquisition" => Some(Decl::TypeAcquisition),
+                "compilerOptions" => Some(Decl::Group(Group::Compiler)),
+                "watchOptions" => Some(Decl::Group(Group::Watch)),
+                "typeAcquisition" => Some(Decl::Group(Group::TypeAcquisition)),
                 "extends" => Some(Decl::Opt(&EXTENDS)),
                 "references" => Some(Decl::Opt(&REFERENCES)),
                 "files" => Some(Decl::Opt(&FILES)),
@@ -289,36 +205,27 @@ impl Decl {
                 "compileOnSave" => Some(Decl::Opt(&COMPILE_ON_SAVE)),
                 _ => None,
             },
-            Decl::Compiler => find(COMPILER),
-            Decl::Watch => find(WATCH),
-            Decl::TypeAcquisition => find(TYPE_ACQUISITION),
+            Decl::Group(group) => group.find(key).map(Decl::Opt),
             Decl::Opt(_) => None,
         }
     }
 }
 
-/// Receives each property set while converting a config file (onPropertySet).
-trait Notifier {
-    /// The one list every diagnostic of the conversion goes to, in order.
-    fn errors(&mut self) -> &mut Vec<Diag>;
-    fn on_property_set(
-        &mut self,
-        key: &str,
-        value: Option<Value>,
-        prop: P<Node>,
-        parent: Option<Decl>,
-        option: Option<Decl>,
-    );
-}
-
-struct Converter<'n> {
+struct Converter<'n, 'c, 'h> {
     src: Src,
     errors: Vec<Diag>,
-    notifier: Option<&'n mut dyn Notifier>,
-    root: Option<Decl>,
+    notifier: Option<&'n mut SourceNotifier<'c, 'h>>,
 }
 
-impl Converter<'_> {
+impl Converter<'_, '_, '_> {
+    fn plain(src: Src) -> Self {
+        Self {
+            src,
+            errors: Vec::new(),
+            notifier: None,
+        }
+    }
+
     fn is_double_quoted(&self, node: P<Node>) -> bool {
         if node.kind() != Kind::StringLiteral {
             return false;
@@ -331,7 +238,7 @@ impl Converter<'_> {
     fn error(&mut self, node: P<Node>, code: i32, args: &[&str]) {
         let d = diag(Some(self.src), Some(node), code, args);
         match self.notifier.as_deref_mut() {
-            Some(n) => n.errors().push(d),
+            Some(n) => n.ctx.errors.push(d),
             None => self.errors.push(d),
         }
     }
@@ -412,7 +319,7 @@ impl Converter<'_> {
         match option {
             Some(o) => {
                 let ty = o.type_string();
-                self.error(node, 5024, &[o.name().unwrap_or_default(), &ty]);
+                self.error(node, 5024, &[o.name().unwrap_or_default(), ty]);
             }
             None => self.error(node, 1328, &[]),
         }
@@ -421,6 +328,7 @@ impl Converter<'_> {
 
     /// convertConfigFileToObject.
     fn config_file_to_object(&mut self) -> Value {
+        let declaration = self.notifier.as_ref().map(|_| Decl::Root);
         let root = self
             .src
             .sf
@@ -444,11 +352,11 @@ impl Converter<'_> {
                     .iter()
                     .find(|e| e.kind() == Kind::ObjectLiteralExpression)
             {
-                return self.value(first, self.root).unwrap_or(Value::Null);
+                return self.value(first, declaration).unwrap_or(Value::Null);
             }
             return Value::Object(js::Object::new());
         }
-        self.value(root, self.root).unwrap_or(Value::Null)
+        self.value(root, declaration).unwrap_or(Value::Null)
     }
 }
 
@@ -516,7 +424,10 @@ fn json_validation(sf: P<SourceFile>, node: Option<P<Node>>, out: &mut Vec<(i32,
 /// The parse diagnostics TypeScript 5's JSON parser reports: the tsrs ones without its trailing value checks.
 fn parse_diagnostics(sf: P<SourceFile>) -> Vec<Diag> {
     let src = Src { sf };
-    let mut all: Vec<_> = sf.diagnostics().to_vec();
+    let mut all = sf.diagnostics();
+    if all.is_empty() {
+        return Vec::new();
+    }
     let mut checks = Vec::new();
     json_validation(
         sf,
@@ -533,7 +444,7 @@ fn parse_diagnostics(sf: P<SourceFile>) -> Vec<Diag> {
             .zip(&checks)
             .all(|(d, (code, pos))| d.code() == *code && d.pos() == Some(*pos))
         {
-            all.truncate(all.len() - checks.len());
+            all = &all[..all.len() - checks.len()];
         }
     }
     all.iter()
@@ -547,28 +458,28 @@ fn parse_diagnostics(sf: P<SourceFile>) -> Vec<Diag> {
 
 // ---- option values (convertJsonOption) ----
 
-fn type_string(o: &Opt) -> String {
-    match &o.ty {
-        Ty::ListOrElement(e) => format!("{} or Array", type_string(e)),
-        Ty::List(_) => "Array".into(),
-        Ty::Bool => "boolean".into(),
-        Ty::Num => "number".into(),
-        Ty::Obj => "object".into(),
-        Ty::Str | Ty::Enum(..) => "string".into(),
+fn type_string(o: &Opt) -> &'static str {
+    match o.kind {
+        Ty::ListOrElement => "string or Array",
+        Ty::List => "Array",
+        Ty::Boolean => "boolean",
+        Ty::Number => "number",
+        Ty::Object => "object",
+        Ty::String | Ty::Enum => "string",
     }
 }
 
-fn is_options_value(o: &'static Opt, v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => !std::ptr::eq(o, &EXTENDS),
-        Some(v) => match &o.ty {
-            Ty::List(_) => matches!(v, Value::Array(_)),
-            Ty::ListOrElement(e) => matches!(v, Value::Array(_)) || is_options_value(e, Some(v)),
-            Ty::Bool => matches!(v, Value::Bool(_)),
-            Ty::Num => matches!(v, Value::Number(_)),
-            Ty::Str | Ty::Enum(..) => matches!(v, Value::String(_)),
-            Ty::Obj => !matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_)),
-        },
+fn is_options_value(o: &Opt, v: Option<&Value>) -> bool {
+    let Some(v) = v.filter(|v| **v != Value::Null) else {
+        return o.kind != Ty::ListOrElement;
+    };
+    match o.kind {
+        Ty::List => matches!(v, Value::Array(_)),
+        Ty::ListOrElement => matches!(v, Value::Array(_) | Value::String(_)),
+        Ty::Boolean => matches!(v, Value::Bool(_)),
+        Ty::Number => matches!(v, Value::Number(_)),
+        Ty::String | Ty::Enum => matches!(v, Value::String(_)),
+        Ty::Object => matches!(v, Value::Array(_) | Value::Object(_)),
     }
 }
 
@@ -625,43 +536,35 @@ fn convert_option(
     errors: &mut Vec<Diag>,
     at: At,
 ) -> Option<Value> {
-    if o.cmd_only {
+    if o.is_command_line_only {
         errors.push(diag(at.src, at.name(), 6266, &[o.name]));
         return None;
     }
     if !is_options_value(o, value) {
-        errors.push(diag(at.src, at.value, 5024, &[o.name, &type_string(o)]));
+        errors.push(diag(at.src, at.value, 5024, &[o.name, type_string(o)]));
         return None;
     }
-    match (&o.ty, value) {
-        (Ty::List(e), Some(Value::Array(items))) => {
-            Some(convert_list(o, e, items, base, errors, at))
-        }
-        (Ty::ListOrElement(e), Some(Value::Array(items))) => {
-            Some(convert_list(o, e, items, base, errors, at))
-        }
-        (Ty::ListOrElement(e), v) => convert_option(e, v, base, errors, at),
+    match (o.kind, value) {
+        (Ty::List | Ty::ListOrElement, Some(Value::Array(items))) => Some(convert_list(
+            o,
+            ts5opts::element(o).unwrap(),
+            items,
+            base,
+            errors,
+            at,
+        )),
         (_, None | Some(Value::Null)) => None,
-        (Ty::Enum(map, deprecated), Some(Value::String(s))) => {
-            let key = js::to_lower(s);
-            match map.iter().find(|(k, _)| *k == key) {
-                Some((_, V::N(n))) => Some(Value::Number(f64::from(*n))),
-                Some((_, V::S(s))) => Some(Value::String((*s).to_string())),
-                None => {
-                    let names: Vec<String> = map
-                        .iter()
-                        .filter(|(k, _)| !deprecated.contains(k))
-                        .map(|(k, _)| format!("'{k}'"))
-                        .collect();
-                    errors.push(diag(
-                        at.src,
-                        at.value,
-                        6046,
-                        &[&format!("--{}", o.name), &names.join(", ")],
-                    ));
-                    None
-                }
+        (Ty::Enum, Some(Value::String(s))) => {
+            let converted = ts5opts::enum_value(o, &js::to_lower(s));
+            if converted.is_none() {
+                errors.push(diag(
+                    at.src,
+                    at.value,
+                    6046,
+                    &[&format!("--{}", o.name), &ts5opts::enum_names(o)],
+                ));
             }
+            converted
         }
         (_, Some(v)) => {
             if o.name == "excludeDirectory" || o.name == "excludeFile" {
@@ -672,7 +575,7 @@ fn convert_option(
                 }
             }
             match v {
-                Value::String(s) if o.file_path => {
+                Value::String(s) if o.is_file_path => {
                     let s = tspath::normalize_slashes(s);
                     let s = if starts_with_config_dir(&s) {
                         s
@@ -702,7 +605,7 @@ fn convert_list(
     Value::Array(
         converted
             .filter_map(|v| {
-                if o.falsy {
+                if o.list_preserve_falsy_values {
                     Some(v.unwrap_or(Value::Null))
                 } else {
                     v.filter(truthy)
@@ -714,61 +617,14 @@ fn convert_list(
 
 // ---- unknown options ----
 
-/// levenshteinWithMax over UTF-16 code units.
-fn levenshtein_with_max(s1: &[u16], s2: &[u16], max: f64) -> Option<f64> {
-    let lower = |u: u16| -> String { js::to_lower(&String::from_utf16_lossy(&[u])) };
-    let mut previous: Vec<f64> = (0..=s2.len()).map(|i| i as f64).collect();
-    let mut current = vec![0.0; s2.len() + 1];
-    let big = max + 0.01;
-    for i in 1..=s1.len() {
-        let c1 = s1[i - 1];
-        let min_j = (if i as f64 > max { i as f64 - max } else { 1.0 }).ceil() as usize;
-        let max_j = (if s2.len() as f64 > max + i as f64 {
-            max + i as f64
-        } else {
-            s2.len() as f64
-        })
-        .floor() as usize;
-        current[0] = i as f64;
-        let mut col_min = i as f64;
-        for c in current.iter_mut().take(min_j).skip(1) {
-            *c = big;
-        }
-        for j in min_j..=max_j {
-            let substitution = if lower(c1) == lower(s2[j - 1]) {
-                previous[j - 1] + 0.1
-            } else {
-                previous[j - 1] + 2.0
-            };
-            let dist = if c1 == s2[j - 1] {
-                previous[j - 1]
-            } else {
-                (previous[j] + 1.0)
-                    .min(current[j - 1] + 1.0)
-                    .min(substitution)
-            };
-            current[j] = dist;
-            col_min = col_min.min(dist);
-        }
-        for c in current.iter_mut().skip(max_j + 1) {
-            *c = big;
-        }
-        if col_min > max {
-            return None;
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    let res = previous[s2.len()];
-    (res <= max).then_some(res)
-}
-
 /// getSpellingSuggestion over option names.
-fn spelling_suggestion(name: &str, candidates: &'static [Opt]) -> Option<&'static str> {
+fn spelling_suggestion(name: &str, candidates: &'static [&'static Opt]) -> Option<&'static str> {
     let units: Vec<u16> = name.encode_utf16().collect();
     let len = units.len() as f64;
     let max_length_difference = 2f64.max((len * 0.34).floor());
     let mut best_distance = (len * 0.4).floor() + 1.0;
     let mut best = None;
+    let mut buffers = tsrs_core::LevenshteinBuffers::default();
     for c in candidates {
         let c_units: Vec<u16> = c.name.encode_utf16().collect();
         if (c_units.len() as f64 - len).abs() > max_length_difference || c.name == name {
@@ -777,7 +633,22 @@ fn spelling_suggestion(name: &str, candidates: &'static [Opt]) -> Option<&'stati
         if c_units.len() < 3 && js::to_lower(c.name) != js::to_lower(name) {
             continue;
         }
-        if let Some(d) = levenshtein_with_max(&units, &c_units, best_distance - 0.1) {
+        if let Some(d) = tsrs_core::levenshtein_with_max(
+            &mut buffers,
+            &units,
+            &c_units,
+            best_distance - 0.1,
+            |u| {
+                // Option names are ASCII. Only simple one-unit folds can match them.
+                char::from_u32(u.into())
+                    .and_then(|c| {
+                        let mut lower = c.to_lowercase();
+                        let first = lower.next()?;
+                        lower.next().is_none().then_some(first as u16)
+                    })
+                    .unwrap_or(u)
+            },
+        ) {
             best_distance = d;
             best = Some(c.name);
         }
@@ -792,26 +663,40 @@ enum Group {
     TypeAcquisition,
 }
 
+impl Group {
+    fn declarations(self) -> &'static [&'static Opt] {
+        match self {
+            Group::Compiler => &COMPILER,
+            Group::Watch => WATCH,
+            Group::TypeAcquisition => TYPE_ACQUISITION,
+        }
+    }
+
+    fn find(self, key: &str) -> Option<&'static Opt> {
+        self.declarations().iter().copied().find(|o| o.name == key)
+    }
+}
+
 /// createUnknownOptionError.
 fn unknown_option(key: &str, group: Group, at: At) -> Diag {
     let node = at.name();
     if let Group::Compiler = group {
         let lower = js::to_lower(key);
-        if let Some(other) = BUILD.iter().rev().find(|o| js::to_lower(o.name) == lower) {
+        if ts5opts::build_option(&lower) {
             return diag(
                 at.src,
                 node,
-                if other.name == "build" { 6369 } else { 5093 },
+                if lower == "build" { 6369 } else { 5093 },
                 &[key],
             );
         }
     }
-    let (table, unknown, did_you_mean) = match group {
-        Group::Compiler => (COMPILER, 5023, 5025),
-        Group::Watch => (WATCH, 5078, 5079),
-        Group::TypeAcquisition => (TYPE_ACQUISITION, 17010, 17018),
+    let (unknown, did_you_mean) = match group {
+        Group::Compiler => (5023, 5025),
+        Group::Watch => (5078, 5079),
+        Group::TypeAcquisition => (17010, 17018),
     };
-    match spelling_suggestion(key, table) {
+    match spelling_suggestion(key, group.declarations()) {
         Some(s) => diag(at.src, node, did_you_mean, &[key, s]),
         None => diag(at.src, node, unknown, &[key]),
     }
@@ -828,16 +713,13 @@ fn convert_options(
     let Some(json) = json.filter(|v| truthy(v)) else {
         return;
     };
-    let table = match group {
-        Group::Compiler => COMPILER,
-        Group::Watch => WATCH,
-        Group::TypeAcquisition => TYPE_ACQUISITION,
-    };
     for id in for_in_keys(json) {
-        match table.iter().rev().find(|o| o.name == id) {
+        match group.find(&id) {
             Some(o) => {
                 let v = convert_option(o, member(json, &id), base, errors, At::default());
-                into.insert(o.name.to_string(), v);
+                if matches!(group, Group::Compiler) {
+                    into.insert(o.name.to_string(), v);
+                }
             }
             None => errors.push(unknown_option(&id, group, At::default())),
         }
@@ -876,12 +758,6 @@ impl ResolutionHost for Host<'_> {
     fn get_current_directory(&self) -> &str {
         &self.cwd
     }
-}
-
-struct Parsed {
-    raw: Value,
-    /// None when the config is not successfully parsed (circularity).
-    options: Option<Opts>,
 }
 
 struct Ctx<'a> {
@@ -943,7 +819,7 @@ impl Ctx<'_> {
                         paths.extend(self.extends_path(s, &new_base, at.element(i)));
                     } else {
                         convert_option(
-                            &EXTENDS_ELEMENT,
+                            EXTENDS.elements().unwrap(),
                             value,
                             base,
                             &mut self.errors,
@@ -961,7 +837,7 @@ impl Ctx<'_> {
     }
 
     /// getExtendedConfig.
-    fn extended(&mut self, path: &str, stack: &[String]) -> Option<Parsed> {
+    fn extended(&mut self, path: &str, stack: &[String]) -> Option<(Value, Opts)> {
         let Some(text) = self.host.fs.read_file(path) else {
             self.errors.push(diag(None, None, 5083, &[path]));
             return None;
@@ -972,26 +848,9 @@ impl Ctx<'_> {
             self.errors.extend(parse_errors);
             return None;
         }
-        Some(self.parse_config(
-            None,
-            Some(Src { sf }),
-            &tspath::get_directory_path(path),
-            &tspath::get_base_file_name(path),
-            stack,
-        ))
-    }
-
-    /// parseConfig.
-    fn parse_config(
-        &mut self,
-        json: Option<Value>,
-        src: Option<Src>,
-        base: &str,
-        config_file_name: &str,
-        stack: &[String],
-    ) -> Parsed {
-        let base = tspath::normalize_slashes(base);
-        let resolved = tspath::get_normalized_absolute_path(config_file_name, &base);
+        let base = tspath::get_directory_path(path);
+        let file = tspath::get_base_file_name(path);
+        let resolved = tspath::get_normalized_absolute_path(&file, &base);
         if stack.contains(&resolved) {
             let chain: Vec<&str> = stack
                 .iter()
@@ -1000,39 +859,35 @@ impl Ctx<'_> {
                 .collect();
             self.errors
                 .push(diag(None, None, 18000, &[&chain.join(" -> ")]));
-            let raw = match (json, src) {
-                (Some(j), _) => j,
-                (None, Some(src)) => {
-                    let mut c = Converter {
-                        src,
-                        errors: Vec::new(),
-                        notifier: None,
-                        root: None,
-                    };
-                    let root = src
-                        .sf
-                        .as_node()
-                        .statements()
-                        .first()
-                        .and_then(|s| s.expression());
-                    let raw = root.map_or_else(
-                        || Value::Object(js::Object::new()),
-                        |r| c.value(r, None).unwrap_or(Value::Null),
-                    );
-                    self.errors.extend(c.errors);
-                    raw
-                }
-                (None, None) => unreachable!(),
-            };
-            return Parsed { raw, options: None };
+            // Report malformed values on the cyclic source too, but never inherit its options.
+            let mut c = Converter::plain(Src { sf });
+            if let Some(root) = sf
+                .as_node()
+                .statements()
+                .first()
+                .and_then(|s| s.expression())
+            {
+                c.value(root, None);
+            }
+            self.errors.extend(c.errors);
+            return None;
         }
-        let (mut raw, mut options, extended) = match (json, src) {
-            (Some(json), _) => self.own_of_json(json, &base, config_file_name),
-            (None, Some(src)) => self.own_of_source(src, &base, config_file_name),
-            (None, None) => unreachable!(),
-        };
+        let own = self.own_of_source(Src { sf }, &base, &file);
+        Some(self.inherit(own, &base, resolved, stack))
+    }
+
+    fn inherit(
+        &mut self,
+        (mut raw, mut options, extended): (Value, Opts, Option<Vec<String>>),
+        base: &str,
+        resolved: String,
+        stack: &[String],
+    ) -> (Value, Opts) {
         if is_truthy(options.get("paths").and_then(Option::as_ref)) {
-            options.insert("pathsBasePath".into(), Some(Value::String(base.clone())));
+            options.insert(
+                "pathsBasePath".into(),
+                Some(Value::String(base.to_string())),
+            );
         }
         if let Some(extended) = extended {
             let mut stack = stack.to_vec();
@@ -1040,11 +895,7 @@ impl Ctx<'_> {
             let mut result_options = Opts::new();
             let mut result_props: IndexMap<&str, Value> = IndexMap::new();
             for path in extended {
-                let Some(Parsed {
-                    raw: ext_raw,
-                    options: Some(ext_options),
-                }) = self.extended(&path, &stack)
-                else {
+                let Some((ext_raw, ext_options)) = self.extended(&path, &stack) else {
                     continue;
                 };
                 let mut relative: Option<String> = None;
@@ -1068,7 +919,7 @@ impl Ctx<'_> {
                                             .host
                                             .fs
                                             .use_case_sensitive_file_names(),
-                                        current_directory: base.clone(),
+                                        current_directory: base.to_string(),
                                     };
                                     tspath::convert_to_relative_path(
                                         &tspath::get_directory_path(&path),
@@ -1082,24 +933,17 @@ impl Ctx<'_> {
                         .collect();
                     result_props.insert(prop, Value::Array(mapped));
                 }
-                for (k, v) in ext_options {
-                    result_options.insert(k, v);
-                }
+                result_options.extend(ext_options);
             }
             if let Value::Object(o) = &mut raw {
                 for (prop, v) in result_props {
                     o.insert(prop.to_string(), v);
                 }
             }
-            for (k, v) in options {
-                result_options.insert(k, v);
-            }
+            result_options.extend(options);
             options = result_options;
         }
-        Parsed {
-            raw,
-            options: Some(options),
-        }
+        (raw, options)
     }
 
     /// parseOwnConfigOfJson.
@@ -1120,24 +964,18 @@ impl Ctx<'_> {
             &mut options,
             &mut self.errors,
         );
-        if !config_file_name.is_empty() {
-            options.insert(
-                "configFilePath".into(),
-                Some(Value::String(tspath::normalize_slashes(config_file_name))),
-            );
-        }
         convert_options(
             Group::TypeAcquisition,
             member(&json, "typeAcquisition"),
             base,
-            &mut Opts::new(),
+            &mut options,
             &mut self.errors,
         );
         convert_options(
             Group::Watch,
             member(&json, "watchOptions"),
             base,
-            &mut Opts::new(),
+            &mut options,
             &mut self.errors,
         );
         if let Some(v) = member(&json, "compileOnSave") {
@@ -1179,7 +1017,6 @@ impl Ctx<'_> {
             src,
             errors: Vec::new(),
             notifier: Some(&mut n),
-            root: Some(Decl::Root),
         };
         let json = c.config_file_to_object();
         let SourceNotifier {
@@ -1212,11 +1049,7 @@ struct SourceNotifier<'c, 'h> {
     compiler_options_defined: bool,
 }
 
-impl Notifier for SourceNotifier<'_, '_> {
-    fn errors(&mut self) -> &mut Vec<Diag> {
-        &mut self.ctx.errors
-    }
-
+impl SourceNotifier<'_, '_> {
     fn on_property_set(
         &mut self,
         key: &str,
@@ -1238,7 +1071,7 @@ impl Notifier for SourceNotifier<'_, '_> {
             Some(Decl::Opt(o)) if !std::ptr::eq(o, &EXTENDS) => {
                 convert_option(o, value.as_ref(), self.base, errors, at)
             }
-            Some(d @ (Decl::Compiler | Decl::Watch | Decl::TypeAcquisition)) => {
+            Some(d @ Decl::Group(_)) => {
                 if matches!(
                     value,
                     Some(Value::Bool(_) | Value::Number(_) | Value::String(_))
@@ -1257,27 +1090,13 @@ impl Notifier for SourceNotifier<'_, '_> {
             _ => value,
         };
         match parent {
-            Some(p @ (Decl::Compiler | Decl::Watch | Decl::TypeAcquisition | Decl::Opt(_))) => {
-                match option {
-                    Some(Decl::Opt(o)) => {
-                        if let Decl::Compiler = p {
-                            self.options.insert(o.name.to_string(), value);
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        let group = match p {
-                            Decl::Compiler => Some(Group::Compiler),
-                            Decl::Watch => Some(Group::Watch),
-                            Decl::TypeAcquisition => Some(Group::TypeAcquisition),
-                            _ => None,
-                        };
-                        if let Some(group) = group.filter(|_| !key.is_empty()) {
-                            errors.push(unknown_option(key, group, at));
-                        }
-                    }
+            Some(Decl::Group(group)) => match option {
+                Some(Decl::Opt(o)) if matches!(group, Group::Compiler) => {
+                    self.options.insert(o.name.to_string(), value);
                 }
-            }
+                None if !key.is_empty() => errors.push(unknown_option(key, group, at)),
+                _ => {}
+            },
             Some(Decl::Root) => match option {
                 Some(Decl::Opt(o)) if std::ptr::eq(o, &EXTENDS) => {
                     self.extended = self.ctx.extends_paths(
@@ -1291,13 +1110,13 @@ impl Notifier for SourceNotifier<'_, '_> {
                     if key == "excludes" {
                         errors.push(diag(at.src, at.name(), 6114, &[]));
                     }
-                    if COMPILER[COMMON_WITH_BUILD..].iter().any(|o| o.name == key) {
+                    if ts5opts::compiler_only(key) {
                         self.root_compiler_options.extend(prop.name());
                     }
                 }
                 Some(_) => {}
             },
-            None => {}
+            Some(Decl::Opt(_)) | None => {}
         }
     }
 }
@@ -1317,7 +1136,7 @@ pub struct Config {
     pub project_references: Vec<ProjectReference>,
     /// The raw resolvePackageJsonExports and resolvePackageJsonImports (resolver.rs).
     pub raw_package_json_flags: (Tristate, Tristate),
-    /// The TypeScript 5 options after extends and templates (for the contract tests).
+    /// Explicit settings before defaults, for the project ownership tests.
     #[cfg(test)]
     pub(super) ts5: Opts,
 }
@@ -1345,19 +1164,18 @@ fn substitute_list(list: &[Value], base: &str) -> Option<Vec<Value>> {
 
 /// handleOptionConfigDirTemplateSubstitution.
 fn substitute_templates(options: &mut Opts, base: &str) {
-    for o in COMPILER
-        .iter()
-        .filter(|o| o.template || (!o.cmd_only && o.file_path))
-    {
-        let Some(Some(value)) = options.get(o.name).cloned() else {
+    for o in COMPILER.iter().filter(|o| {
+        o.allow_config_dir_template_substitution || (!o.is_command_line_only && o.is_file_path)
+    }) {
+        let Some(Some(value)) = options.get(o.name) else {
             continue;
         };
-        let replaced = match (&o.ty, &value) {
-            (Ty::Str, Value::String(s)) if starts_with_config_dir(s) => {
+        let replaced = match (o.kind, value) {
+            (Ty::String, Value::String(s)) if starts_with_config_dir(s) => {
                 Some(Value::String(substitute(s, base)))
             }
-            (Ty::List(_), Value::Array(list)) => substitute_list(list, base).map(Value::Array),
-            (Ty::Obj, Value::Object(map)) => {
+            (Ty::List, Value::Array(list)) => substitute_list(list, base).map(Value::Array),
+            (Ty::Object, Value::Object(map)) => {
                 let mut changed = false;
                 let out: js::Object = map
                     .iter()
@@ -1417,7 +1235,7 @@ fn validate_specs(
     disallow_trailing_recursion: bool,
     errors: &mut Vec<Diag>,
 ) -> Vec<String> {
-    let trailing = crate::re!(r"(?:^|\/)\*\*\/?$");
+    let trailing = skim_core::re!(r"(?:^|\/)\*\*\/?$");
     specs
         .iter()
         .filter_map(Value::as_str)
@@ -1451,13 +1269,6 @@ fn substitute_specs(specs: Vec<String>, base: &str) -> Vec<String> {
         .collect()
 }
 
-fn computed_allow_js(o: &Opts) -> bool {
-    match o.get("allowJs").and_then(Option::as_ref) {
-        Some(v) => truthy(v),
-        None => is_truthy(o.get("checkJs").and_then(Option::as_ref)),
-    }
-}
-
 /// parseJsonConfigFileContent(json, host, basePath, undefined, configFileName) with the system host.
 fn parse_json_config_content(
     json: Value,
@@ -1474,13 +1285,13 @@ fn parse_json_config_content(
         host: &host,
         errors: Vec::new(),
     };
-    let parsed = ctx.parse_config(Some(json), None, base, config_file_name, &[]);
-    let raw = parsed.raw;
-    let mut options = parsed.options.unwrap_or_default();
+    let base = tspath::normalize_slashes(base);
+    let resolved = tspath::get_normalized_absolute_path(config_file_name, &base);
+    let own = ctx.own_of_json(json, &base, config_file_name);
+    let (raw, mut options) = ctx.inherit(own, &base, resolved, &[]);
+    let base = base.as_str();
     substitute_templates(&mut options, base);
-    if config_file_name.is_empty() {
-        options.shift_remove("configFilePath");
-    } else {
+    if !config_file_name.is_empty() {
         options.insert(
             "configFilePath".into(),
             Some(Value::String(tspath::normalize_slashes(config_file_name))),
@@ -1562,11 +1373,11 @@ fn parse_json_config_content(
         exclude,
     };
 
-    let co = to_compiler_options(&options);
+    let (co, raw_package_json_flags) = to_compiler_options(&options);
     let file_names = filematch::file_names(
         &specs,
         &base_for_files,
-        computed_allow_js(&options),
+        co.get_allow_js(),
         co.resolve_json_module.is_true(),
         fs.use_case_sensitive_file_names(),
     );
@@ -1591,15 +1402,6 @@ fn parse_json_config_content(
             }
         }
     }
-    let tristate = |k: &str| match options.get(k).and_then(Option::as_ref) {
-        Some(v) if truthy(v) => Tristate::True,
-        Some(_) => Tristate::False,
-        None => Tristate::Unknown,
-    };
-    let raw_package_json_flags = (
-        tristate("resolvePackageJsonExports"),
-        tristate("resolvePackageJsonImports"),
-    );
     let errors = std::mem::take(errors);
     let config = Config {
         path: tspath::normalize_slashes(config_file_name),
@@ -1614,20 +1416,26 @@ fn parse_json_config_content(
 }
 
 /// The config at an absolute path, as skim's projects read it: an unreadable file or a parse error is an error. `cwd`
-/// is the current directory of the process.
-pub fn parse_tsconfig(path: &str, fs: &dyn FS, cwd: &str) -> Result<Config, String> {
-    let read_error = |d: Diag| format!("cannot read {path}:\n{}", format_diagnostics(&[d], cwd));
+/// is the current directory of resolution (the project root); diagnostics name files relative to `shown_from` (the
+/// directory of the process).
+pub fn parse_tsconfig(
+    path: &str,
+    fs: &dyn FS,
+    cwd: &str,
+    shown_from: &str,
+) -> Result<Config, String> {
+    let read_error = |d: Diag| {
+        format!(
+            "cannot read {path}:\n{}",
+            format_diagnostics(&[d], shown_from)
+        )
+    };
     let Some(text) = fs.read_file(path) else {
         return Err(read_error(diag(None, None, 5083, &[path])));
     };
     let sf = parse_json_text(path, &text);
     let mut errors = parse_diagnostics(sf);
-    let mut c = Converter {
-        src: Src { sf },
-        errors: Vec::new(),
-        notifier: None,
-        root: None,
-    };
+    let mut c = Converter::plain(Src { sf });
     let json = c.config_file_to_object();
     errors.extend(c.errors);
     if let Some(first) = errors.into_iter().next() {
@@ -1638,7 +1446,7 @@ pub fn parse_tsconfig(path: &str, fs: &dyn FS, cwd: &str) -> Result<Config, Stri
     if !errors.is_empty() {
         return Err(format!(
             "invalid {path}:\n{}",
-            format_diagnostics(&errors, cwd)
+            format_diagnostics(&errors, shown_from)
         ));
     }
     Ok(config)
@@ -1649,12 +1457,7 @@ pub fn parse_tsconfig(path: &str, fs: &dyn FS, cwd: &str) -> Result<Config, Stri
 pub fn read_tsconfig(path: &str, fs: &dyn FS, cwd: &str) -> Option<Config> {
     let text = fs.read_file(path)?;
     let sf = parse_json_text(path, &text);
-    let mut c = Converter {
-        src: Src { sf },
-        errors: Vec::new(),
-        notifier: None,
-        root: None,
-    };
+    let mut c = Converter::plain(Src { sf });
     let json = c.config_file_to_object();
     Some(parse_json_config_content(json, fs, cwd, &tspath::get_directory_path(path), path).0)
 }
@@ -1696,69 +1499,31 @@ fn to_options_value(v: &Value) -> CompilerOptionsValue {
     }
 }
 
-/// The tsrs value of a TypeScript 5 enum option (TypeScript 5 and tsrs number moduleDetection and newLine apart).
-fn enum_value(name: &str, n: i32) -> Option<CompilerOptionsValue> {
-    Some(match name {
-        "target" => CompilerOptionsValue::ScriptTarget(ScriptTarget(n)),
-        "module" => CompilerOptionsValue::ModuleKind(ModuleKind(n)),
-        "moduleResolution" => CompilerOptionsValue::ModuleResolutionKind(ModuleResolutionKind(n)),
-        "jsx" => CompilerOptionsValue::JsxEmit(JsxEmit(n)),
-        "moduleDetection" => CompilerOptionsValue::ModuleDetectionKind(match n {
-            1 => ModuleDetectionKind::Legacy,
-            2 => ModuleDetectionKind::Auto,
-            _ => ModuleDetectionKind::Force,
-        }),
-        "newLine" => CompilerOptionsValue::NewLineKind(if n == 0 {
-            NewLineKind::CRLF
-        } else {
-            NewLineKind::LF
-        }),
-        _ => return None,
-    })
-}
-
 fn tristate(b: bool) -> Tristate {
     if b { Tristate::True } else { Tristate::False }
 }
 
 /// The tsrs options of TypeScript 5 options: explicit values as given, TypeScript 5 defaults where tsrs's differ.
-fn to_compiler_options(o: &Opts) -> CompilerOptions {
+fn to_compiler_options(o: &Opts) -> (CompilerOptions, (Tristate, Tristate)) {
     let mut co = CompilerOptions::default();
     for (name, value) in o {
         let Some(value) = value else { continue };
-        let declared = COMPILER.iter().find(|d| d.name == name);
-        let v = match (declared.map(|d| &d.ty), value) {
-            (Some(Ty::Enum(..)), Value::Number(n)) => match enum_value(name, *n as i32) {
-                Some(v) => v,
-                None => continue,
-            },
-            (
-                Some(Ty::List(Opt {
-                    ty: Ty::Str | Ty::Enum(..),
-                    ..
-                })),
-                Value::Array(a),
-            ) => CompilerOptionsValue::StringArray(
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
-            ),
-            // TypeScript 5 goes through a string substitution list by its characters
-            (_, Value::Object(paths)) if name == "paths" => to_options_value(&Value::Object(
+        let v = if let ("paths", Value::Object(paths)) = (name.as_str(), value) {
+            // TypeScript 5 goes through a string substitution list by its characters.
+            CompilerOptionsValue::Object(
                 paths
                     .iter()
                     .map(|(k, v)| {
-                        (
-                            k,
-                            match v {
-                                Value::String(_) => Value::Array(array_like(v)),
-                                v => v.clone(),
-                            },
-                        )
+                        let substitutions = match v {
+                            Value::String(_) => to_options_value(&Value::Array(array_like(v))),
+                            v => to_options_value(v),
+                        };
+                        (k, substitutions)
                     })
                     .collect(),
-            )),
-            _ => to_options_value(value),
+            )
+        } else {
+            to_options_value(value)
         };
         tsrs_tsoptions::parse_compiler_options_worker(name, &v, &mut co);
     }
@@ -1790,14 +1555,11 @@ fn to_compiler_options(o: &Opts) -> CompilerOptions {
             _ => ModuleResolutionKind::CLASSIC,
         };
     }
-    if co.module_detection == ModuleDetectionKind::None {
-        co.module_detection =
-            if ModuleKind::NODE16 <= co.module && co.module <= ModuleKind::NODE_NEXT {
-                ModuleDetectionKind::Force
-            } else {
-                ModuleDetectionKind::Auto
-            };
-    }
+    co.module_detection = co.get_emit_module_detection_kind();
+    let raw = (
+        co.resolve_package_json_exports,
+        co.resolve_package_json_imports,
+    );
     let mr = co.module_resolution;
     let supports_exports = matches!(
         mr,
@@ -1806,53 +1568,92 @@ fn to_compiler_options(o: &Opts) -> CompilerOptions {
             | ModuleResolutionKind::BUNDLER
     );
     co.resolve_package_json_exports =
-        tristate(supports_exports && co.resolve_package_json_exports != Tristate::False);
+        tristate(supports_exports && co.get_resolve_package_json_exports());
     co.resolve_package_json_imports =
-        tristate(supports_exports && co.resolve_package_json_imports != Tristate::False);
+        tristate(supports_exports && co.get_resolve_package_json_imports());
     if co.resolve_json_module == Tristate::Unknown {
         co.resolve_json_module = tristate(
             matches!(co.module, ModuleKind::NODE20 | ModuleKind::NODE_NEXT)
                 || mr == ModuleResolutionKind::BUNDLER,
         );
     }
-    if co.use_define_for_class_fields == Tristate::Unknown {
-        co.use_define_for_class_fields = tristate(co.target >= ScriptTarget::ES2022);
-    }
-    if co.strict == Tristate::Unknown {
-        co.strict = Tristate::False;
-    }
-    if co.no_unchecked_side_effect_imports == Tristate::Unknown {
-        co.no_unchecked_side_effect_imports = Tristate::False;
-    }
-    if co.lib_replacement == Tristate::Unknown {
-        co.lib_replacement = Tristate::True;
-    }
+    co.use_define_for_class_fields = tristate(co.get_use_define_for_class_fields());
+    co.strict = co.strict.default_if_unknown(Tristate::False);
+    co.no_unchecked_side_effect_imports = co
+        .no_unchecked_side_effect_imports
+        .default_if_unknown(Tristate::False);
+    co.lib_replacement = co.lib_replacement.default_if_unknown(Tristate::True);
     if co.types.is_none() {
         co.types = Some(vec!["*".to_string()]);
-    }
-    // the library files by the names tsrs knows them by
-    if let Some(lib) = &mut co.lib {
-        for l in lib.iter_mut() {
-            *l = super::tslibs::tsrs_name(l).to_string();
-        }
     }
     // TypeScript 5 resolves bare names against baseUrl when no paths key matches: a "*" key with paths based there
     if !co.base_url.is_empty() {
         co.paths_base_path = co.base_url.clone();
-        let mut paths = co.paths.as_deref().cloned().unwrap_or_default();
+        let paths = Arc::make_mut(co.paths.get_or_insert_with(Arc::default));
         if !paths.contains_key("*") {
             paths.insert("*".to_string(), Some(vec!["*".to_string()]));
         }
-        co.paths = Some(Arc::new(paths));
     }
-    co
+    (co, raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::js::Object;
     use crate::tmpdir::TmpDir;
+    use skim_core::js::Object;
+    use tsrs_core::{ModuleDetectionKind, NewLineKind};
+
+    #[test]
+    fn config_uses_embedded_lib_names_and_rejects_newer_compiler_settings() {
+        let dir = TmpDir::new("tsconfig-libs");
+        let path = dir.join("tsconfig.json");
+        let parse = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            parse_tsconfig(
+                path.to_str().unwrap(),
+                tsrs_vfs::osvfs::fs(),
+                dir.str(),
+                dir.str(),
+            )
+        };
+        let config = parse(
+            r#"{"compilerOptions": {
+            "lib": ["ESNext.Array", "esnext.collection", "esnext.error", "esnext.float16"],
+            "moduleResolution": "node", "resolvePackageJsonExports": true,
+            "moduleDetection": "legacy", "newLine": "crlf"
+        }}"#,
+        )
+        .unwrap();
+        let opts = config.options;
+        assert_eq!(opts.module_resolution, ModuleResolutionKind::NODE10);
+        assert_eq!(opts.resolve_package_json_exports, Tristate::False);
+        assert_eq!(
+            config.raw_package_json_flags,
+            (Tristate::True, Tristate::Unknown)
+        );
+        assert_eq!(opts.module_detection, ModuleDetectionKind::Legacy);
+        assert_eq!(opts.new_line, NewLineKind::CRLF);
+        let libs = opts.lib.as_deref().unwrap();
+        assert_eq!(libs.len(), 4);
+        for (name, expected) in libs.iter().zip(["array", "collection", "error", "float16"]) {
+            assert_eq!(
+                crate::extract::tslibs::ts5_name(name),
+                format!("lib.esnext.{expected}.d.ts")
+            );
+            assert!(crate::extract::tslibs::lib_text(name).is_some());
+        }
+        for setting in [
+            r#""lib":["es2026.array"]"#,
+            r#""target":"es2025""#,
+            r#""runExternalCode":true"#,
+        ] {
+            assert!(
+                parse(&format!(r#"{{"compilerOptions":{{{setting}}}}}"#)).is_err(),
+                "{setting}"
+            );
+        }
+    }
 
     fn tri(t: Tristate) -> Value {
         match t {
@@ -2116,7 +1917,7 @@ mod tests {
             let case = case.as_object().unwrap();
             let id = case.get("path").unwrap().as_str().unwrap();
             let path = id.replace("<D>", &dir);
-            let got = match parse_tsconfig(&path, fs, &dir) {
+            let got = match parse_tsconfig(&path, fs, &dir, &dir) {
                 Err(e) => (Some(e.replace(&dir, "<D>")), None),
                 Ok(c) => {
                     let files: Vec<Value> =

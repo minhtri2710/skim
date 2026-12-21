@@ -3,9 +3,9 @@
 use indexmap::IndexMap;
 
 use super::catalog::CatalogComponent;
-use crate::js;
-use crate::model::ServiceFact;
 use crate::workspace::Workspace;
+use skim_core::js;
+use skim_core::model::ServiceFact;
 
 /// Files that make their directory a service of its own inside a project.
 const SERVICE_MANIFESTS: &[&str] = &["package.json", "go.mod", "pyproject.toml"];

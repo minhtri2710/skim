@@ -86,7 +86,7 @@ fn expression_end(k: Kind) -> bool {
 
 /// TS/JS: the compiler's scanner, rescanning template continuations and regular expressions by context.
 fn script_regions(file: &str, text: &str) -> Regions {
-    let variant = if crate::re!(r"\.(tsx|jsx)$").test(file) {
+    let variant = if skim_core::re!(r"\.(tsx|jsx)$").test(file) {
         LanguageVariant::JSX
     } else {
         LanguageVariant::Standard
@@ -200,10 +200,7 @@ fn string_node(t: &str) -> bool {
 /// Other languages: comment and string nodes of the tree-sitter tree (strings are not descended into).
 fn syntax_regions(file: &str, text: &str) -> Regions {
     let lang = language_of(file);
-    let Some(name) = lang
-        .filter(|_| is_syntax_language(lang))
-        .and_then(|l| l.name())
-    else {
+    let Some(name) = lang.filter(|_| is_syntax_language(lang)) else {
         return Regions {
             text_only: true,
             spans: vec![],

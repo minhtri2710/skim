@@ -3,12 +3,15 @@
 //! project calls. One finding per rule, sink call and source; the evidence holds the source, the assignments it went
 //! through, and the call path from the analyzed function to the sink.
 //!
-//! Each file's functions are analyzed apart (a fresh analyzer, so no file's results depend on another's), and the
-//! findings of a file are cached under its Merkle hash: they depend on the callees it imports. A file whose results
-//! are cached loads neither its compiler program nor a grammar.
+//! Each file's functions are analyzed apart: the findings of a file do not depend on which files were analyzed
+//! before it (function summaries, see slice/summary.rs, replay under the frames of the call that reuses them). They
+//! are cached under the file's facts key (its content with the interfaces it imports) together with the facts key of
+//! every file the analysis read: the callees it ran and, for TS/JS, the files its calls reach, which the source
+//! prefilter looked through. An edit to a file that none of those reads leaves the cached findings alone. A file
+//! whose results are cached loads neither its compiler program nor a grammar.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
 use tsrs_ast::SourceFileParseOptions;
@@ -19,17 +22,19 @@ use super::taint_catalog::{compile_taint, taint_enabled};
 use crate::config::RulesConfig;
 use crate::extract::util::{end, line_of, start};
 use crate::index::{GRAMMAR_VERSION, TS_VERSION};
-use crate::js::{Object, Value};
 use crate::lang::language_of;
-use crate::model::{EdgeFact, FileFact, FindingFact, Location, SymbolFact, finding_id, from_js};
 use crate::slice::source::SourceView;
 use crate::slice::syntax_lang::is_statement_language;
 use crate::slice::taint_model::{CompiledTaint, TaintHit};
 use crate::slice::taint_syntax::{CallSites, SyntaxTaintAnalyzer};
-use crate::slice::taint_ts::{TsTaintAnalyzer, roots, source_lines};
+use crate::slice::taint_ts::{TsTaintAnalyzer, roots, source_lines, summaries};
 use crate::slice::target::display_target;
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{Object, Value};
+use skim_core::model::{
+    EdgeFact, FileFact, FindingFact, Location, SymbolFact, finding_id, from_js, sha256,
+};
 
 const SCOPE_TAINT_CAVEAT: &str = "tree-sitter flow: variables by lexical scope, calls followed along resolved edges (scope or lsp, confidence >= 0.75); other calls pass their arguments' taint through";
 
@@ -43,19 +48,29 @@ fn call_edges(store: &Store) -> Result<Vec<EdgeFact>, String> {
     Ok(edges)
 }
 
-/// The file part of a symbol id (JS toId.slice(0, toId.indexOf("#")): without a "#", all but the last character).
-fn id_file(id: &str) -> &str {
-    match id.find('#') {
-        Some(i) => &id[..i],
-        None => id.char_indices().last().map_or("", |(i, _)| &id[..i]),
+/// The text of an indexed file, which must be the text its facts and cached findings are of.
+fn read_text(
+    ws: &Workspace,
+    hashes: &HashMap<String, String>,
+    file: &str,
+) -> Result<String, String> {
+    let p = ws.abs_path(file)?;
+    let text = std::fs::read(&p)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| format!("{p}: {e}"))?;
+    if hashes.get(file) != Some(&sha256(&text)) {
+        return Err(crate::cite::stale(file, "changed since it was indexed").to_string());
     }
+    Ok(text)
 }
 
-fn read_text(ws: &Workspace, file: &str) -> Result<String, String> {
-    let p = ws.abs_path(file)?;
-    std::fs::read(&p)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .map_err(|e| format!("{p}: {e}"))
+fn content_hashes(store: &Store) -> Result<HashMap<String, String>, String> {
+    Ok(store
+        .files()
+        .map_err(se)?
+        .iter()
+        .map(|f| (f.path.clone(), f.content_hash.clone()))
+        .collect())
 }
 
 /// Root spans (when wanted) and source lines of a TS/JS file, from a parse of its own freed afterwards.
@@ -89,6 +104,152 @@ fn file_lines(
     (spans, source_lines(sf, path, cfg))
 }
 
+/// The call graph between the TS/JS files of a project: an edge from a file to each other file its calls reach.
+struct FileGraph<'a> {
+    files: &'a [&'a FileFact],
+    index: HashMap<&'a str, usize>,
+    adj: Vec<Vec<usize>>,
+}
+
+impl<'a> FileGraph<'a> {
+    fn new(files: &'a [&'a FileFact], links: &[(String, String)]) -> Self {
+        let index: HashMap<&str, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i))
+            .collect();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); files.len()];
+        for (caller, callee) in links {
+            let (Some(&from), Some(&to)) = (index.get(caller.as_str()), index.get(callee.as_str()))
+            else {
+                continue;
+            };
+            if from != to {
+                adj[from].push(to);
+            }
+        }
+        for list in &mut adj {
+            list.sort_unstable();
+            list.dedup();
+        }
+        FileGraph { files, index, adj }
+    }
+
+    /// Strongly connected components, a component after every component it calls into (Tarjan, iterative).
+    fn components(&self) -> Vec<Vec<usize>> {
+        let n = self.adj.len();
+        let mut order = vec![usize::MAX; n];
+        let mut low = vec![0usize; n];
+        let mut on_stack = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut next = 0;
+        for root in 0..n {
+            if order[root] != usize::MAX {
+                continue;
+            }
+            order[root] = next;
+            low[root] = next;
+            next += 1;
+            stack.push(root);
+            on_stack[root] = true;
+            let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+            while let Some(&(v, i)) = work.last() {
+                if let Some(&w) = self.adj[v].get(i) {
+                    work.last_mut().expect("a frame").1 += 1;
+                    if order[w] == usize::MAX {
+                        order[w] = next;
+                        low[w] = next;
+                        next += 1;
+                        stack.push(w);
+                        on_stack[w] = true;
+                        work.push((w, 0));
+                    } else if on_stack[w] {
+                        low[v] = low[v].min(order[w]);
+                    }
+                    continue;
+                }
+                work.pop();
+                if low[v] == order[v] {
+                    let mut members = Vec::new();
+                    loop {
+                        let w = stack.pop().expect("a member");
+                        on_stack[w] = false;
+                        members.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    out.push(members);
+                }
+                if let Some(&(parent, _)) = work.last() {
+                    low[parent] = low[parent].min(low[v]);
+                }
+            }
+        }
+        out
+    }
+
+    /// Per file, one digest of everything its calls can reach: the facts keys of the files of its component and the
+    /// digests of the components it calls into. A change to a reachable file, call edge or removal changes it. The
+    /// work is linear in files and edges and the storage one digest per file, whatever the depth of the chains or
+    /// the size of the cycles.
+    fn scope_digests(&self, keys: &HashMap<String, String>) -> Result<Vec<String>, String> {
+        let comps = self.components();
+        let mut comp_of = vec![usize::MAX; self.files.len()];
+        for (c, members) in comps.iter().enumerate() {
+            for &m in members {
+                comp_of[m] = c;
+            }
+        }
+        let mut done: Vec<String> = Vec::with_capacity(comps.len());
+        for (c, members) in comps.iter().enumerate() {
+            let mut names: Vec<usize> = members.clone();
+            names.sort_by(|a, b| self.files[*a].path.cmp(&self.files[*b].path));
+            let mut text = String::new();
+            for &m in &names {
+                let path = &self.files[m].path;
+                let key = keys
+                    .get(path)
+                    .ok_or_else(|| format!("{path} has no facts key: the index is not current"))?;
+                text.push_str(&format!("m\0{path}\0{key}\n"));
+            }
+            let mut below: Vec<&str> = members
+                .iter()
+                .flat_map(|&m| &self.adj[m])
+                .filter(|&&w| comp_of[w] != c)
+                .map(|&w| done[comp_of[w]].as_str())
+                .collect();
+            below.sort_unstable();
+            below.dedup();
+            for d in below {
+                text.push_str(&format!("s\0{d}\n"));
+            }
+            done.push(sha256(&text));
+        }
+        Ok((0..self.files.len())
+            .map(|f| done[comp_of[f]].clone())
+            .collect())
+    }
+
+    /// The files the given ones reach, themselves included, as one set.
+    fn reachable_from_all(&self, from: &[String]) -> HashSet<String> {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut pending: Vec<usize> = from
+            .iter()
+            .filter_map(|p| self.index.get(p.as_str()).copied())
+            .collect();
+        while let Some(f) = pending.pop() {
+            if seen.insert(f) {
+                pending.extend(self.adj[f].iter().copied());
+            }
+        }
+        seen.into_iter()
+            .map(|i| self.files[i].path.clone())
+            .collect()
+    }
+}
+
 /// The top-level functions of TS/JS files that may run a taint source, by index in roots(). Source lines come from
 /// each file's syntax (source_lines); a symbol holding one may run a source, and so (to a fixpoint) does a symbol
 /// holding a call or construction the index resolved to such a symbol. A function runs a source when one of those
@@ -97,37 +258,18 @@ fn file_lines(
 fn source_roots(
     ws: &Workspace,
     store: &Store,
-    files: &[&FileFact],
+    graph: &FileGraph,
     wanted: &[String],
     cfg: &CompiledTaint,
 ) -> Result<HashMap<String, Vec<usize>>, String> {
-    let edges = call_edges(store)?;
-    let known: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    let mut callee_files: HashMap<&str, Vec<&str>> = HashMap::new();
-    for e in &edges {
-        let to = id_file(&e.to_id);
-        if !known.contains(to) || to == e.provenance.file {
-            continue;
-        }
-        let set = callee_files.entry(e.provenance.file.as_str()).or_default();
-        if !set.contains(&to) {
-            set.push(to);
-        }
-    }
-    let mut scope: HashSet<String> = wanted.iter().cloned().collect();
-    let mut pending: Vec<String> = wanted.to_vec();
-    while let Some(f) = pending.pop() {
-        for to in callee_files.get(f.as_str()).into_iter().flatten() {
-            if scope.insert(to.to_string()) {
-                pending.push(to.to_string());
-            }
-        }
-    }
+    let files = graph.files;
+    let scope = graph.reachable_from_all(wanted);
     let mut symbols: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     for s in store.list_symbols(None).map_err(se)? {
         symbols.entry(s.file.clone()).or_default().push(s);
     }
     let wanted_set: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    let hashes = content_hashes(store)?;
     let mut spans: Vec<(String, Vec<(i64, i64)>)> = Vec::new();
     let mut lines: HashMap<String, Vec<i64>> = HashMap::new();
     let mut reached: HashSet<String> = HashSet::new();
@@ -151,7 +293,7 @@ fn source_roots(
         if !scope.contains(&f.path) {
             continue;
         }
-        let text = read_text(ws, &f.path)?;
+        let text = read_text(ws, &hashes, &f.path)?;
         let want = wanted_set.contains(f.path.as_str());
         let (s, ls) = file_lines(&ws.abs_path(&f.path)?, &f.path, &text, cfg, want);
         if want {
@@ -161,6 +303,7 @@ fn source_roots(
             mark(&f.path, l, &mut lines, &mut reached, &mut queue);
         }
     }
+    let edges = call_edges(store)?;
     let mut callers: HashMap<&str, Vec<&EdgeFact>> = HashMap::new();
     for e in &edges {
         if scope.contains(&e.provenance.file) {
@@ -286,7 +429,7 @@ fn to_findings(
             ("path", Value::Array(path)),
             ("provenance", obj(provenance)),
         ];
-        if let Some(l) = language_of(&h.sink.file).and_then(|l| l.name()) {
+        if let Some(l) = language_of(&h.sink.file) {
             evidence.push(("language", s(l)));
         }
         by_id.insert(
@@ -315,14 +458,18 @@ fn to_cache(found: &[FindingFact]) -> Vec<Value> {
     found.iter().map(FindingFact::to_js).collect()
 }
 
-/// The taint hits of each file (or the first error of its analysis), in the order of `files`.
+/// The taint hits of each file and the files its analysis read (or the first error of its analysis), in the order
+/// of `files`.
+type Analyzed = Result<(Vec<TaintHit>, Vec<String>), String>;
+
 fn analyze_syntax_files(
     ws: &Workspace,
+    hashes: &HashMap<String, String>,
     cfg: &CompiledTaint,
     sites: &CallSites,
     files: &[&FileFact],
-) -> Vec<Result<Vec<TaintHit>, String>> {
-    let slots: Vec<std::sync::Mutex<Option<Result<Vec<TaintHit>, String>>>> =
+) -> Vec<Analyzed> {
+    let slots: Vec<std::sync::Mutex<Option<Analyzed>>> =
         files.iter().map(|_| Default::default()).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
@@ -332,11 +479,14 @@ fn analyze_syntax_files(
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                let mut analyzer = SyntaxTaintAnalyzer::new(cfg, sites, |file| read_text(ws, file));
+                let mut analyzer =
+                    SyntaxTaintAnalyzer::new(cfg, sites, |file| read_text(ws, hashes, file));
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(f) = files.get(i) else { break };
-                    let out = analyzer.analyze_file(&f.path, &f.language);
+                    let out = analyzer
+                        .analyze_file(&f.path, &f.language)
+                        .map(|hits| (hits, analyzer.walked()));
                     *slots[i].lock().unwrap() = Some(out);
                 }
                 analyzer.dispose();
@@ -371,6 +521,11 @@ pub fn taint_findings(
     let mut cache = CheckCache::new(store, "taint", &settings)?;
     let mut per_file: Vec<Vec<FindingFact>> = Vec::new();
     let files = store.files().map_err(se)?;
+    let keys = store.facts_keys().map_err(se)?;
+    let key_of = |f: &str| -> Result<&String, String> {
+        keys.get(f)
+            .ok_or_else(|| format!("{f} has no facts key: the index is not current"))
+    };
     let sites: OnceCell<CallSites> = OnceCell::new();
     let mut symbols_of: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     let mut symbols = |file: &str| -> Result<Vec<SymbolFact>, String> {
@@ -401,9 +556,17 @@ pub fn taint_findings(
             per_file.push(Vec::new());
         }
         // TS/JS one tsconfig program at a time, each released when its files are done
+        let links = if ts_files.is_empty() {
+            Vec::new()
+        } else {
+            store.call_file_links().map_err(se)?
+        };
+        let graph = FileGraph::new(&ts_files, &links);
+        let scopes = graph.scope_digests(&keys)?;
+        let scope_of = |f: &str| &scopes[graph.index[f]];
         let mut pending: Vec<&FileFact> = Vec::new();
         for f in &ts_files {
-            match cache.get(&f.path, &f.merkle_hash) {
+            match cache.get_reading(&f.path, scope_of(&f.path), &keys) {
                 Some(rows) => per_file[slots[&f.path]].extend(from_cache(rows)),
                 None => pending.push(f),
             }
@@ -413,14 +576,14 @@ pub fn taint_findings(
             HashMap::new()
         } else {
             let wanted: Vec<String> = pending.iter().map(|f| f.path.clone()).collect();
-            source_roots(ws, store, &ts_files, &wanted, &cfg)?
+            source_roots(ws, store, &graph, &wanted, &cfg)?
         };
         let mut analyzing: Vec<&FileFact> = Vec::new();
         for f in &pending {
             if candidates.get(&f.path).is_some_and(|c| !c.is_empty()) {
                 analyzing.push(f);
             } else {
-                cache.set(&f.path, &f.merkle_hash, vec![]);
+                cache.set_reading(&f.path, scope_of(&f.path), &BTreeSet::new(), &keys, vec![]);
             }
         }
         if let Some(first) = analyzing.first() {
@@ -433,19 +596,24 @@ pub fn taint_findings(
                     .push(f);
             }
             for group in groups.values() {
+                // summaries are of one compiler program: a file seen by two programs has two sets of types
+                let mut sums = summaries();
                 for f in group {
-                    let hits = {
+                    let (hits, walked) = {
                         let sf = project.source_file(&f.path)?;
                         let mut handle = project.checker(&f.path)?;
-                        let mut analyzer = TsTaintAnalyzer::new(&cfg, &project, &mut handle);
+                        let mut analyzer =
+                            TsTaintAnalyzer::new(&cfg, &project, &mut handle, &mut sums);
                         let all = roots(sf);
                         for i in &candidates[&f.path] {
                             analyzer.analyze_root(all[*i], &f.path);
                         }
-                        std::mem::take(&mut analyzer.hits)
+                        (std::mem::take(&mut analyzer.hits), analyzer.walked())
                     };
                     let found = to_findings(&hits, &cfg, &mut symbols)?;
-                    cache.set(&f.path, &f.merkle_hash, to_cache(&found));
+                    // the scope digest covers the files its calls reach; the files the walk read are named too
+                    let read: BTreeSet<String> = walked.into_iter().collect();
+                    cache.set_reading(&f.path, scope_of(&f.path), &read, &keys, to_cache(&found));
                     per_file[slots[&f.path]].extend(found);
                 }
                 project.release_program(&group[0].path);
@@ -456,7 +624,7 @@ pub fn taint_findings(
             if !is_statement_language(Some(&f.language)) {
                 continue;
             }
-            match cache.get(&f.path, &f.merkle_hash) {
+            match cache.get_reading(&f.path, key_of(&f.path)?, &keys) {
                 Some(rows) => per_file[slots[&f.path]].extend(from_cache(rows)),
                 None => uncached.push(f),
             }
@@ -470,12 +638,22 @@ pub fn taint_findings(
                 store.list_symbols(None).map_err(se)?,
             ));
         }
-        // a file's hits do not depend on another's (each run starts from an empty memo), so files are analyzed on
-        // several threads, one analyzer each; results are merged in file order, so the findings are deterministic
-        let results = analyze_syntax_files(ws, &cfg, sites.get().expect("call sites"), &uncached);
-        for (f, hits) in uncached.iter().zip(results) {
-            let found = to_findings(&hits?, &cfg, &mut symbols)?;
-            cache.set(&f.path, &f.merkle_hash, to_cache(&found));
+        // a file's hits do not depend on which files were analyzed before it (summaries replay under the reusing
+        // call's frames), so files are analyzed on several threads, one analyzer each; results are merged in file
+        // order, so the findings are deterministic
+        let hashes = content_hashes(store)?;
+        let results = analyze_syntax_files(
+            ws,
+            &hashes,
+            &cfg,
+            sites.get().expect("call sites"),
+            &uncached,
+        );
+        for (f, out) in uncached.iter().zip(results) {
+            let (hits, walked) = out?;
+            let found = to_findings(&hits, &cfg, &mut symbols)?;
+            let read: BTreeSet<String> = walked.iter().cloned().collect();
+            cache.set_reading(&f.path, key_of(&f.path)?, &read, &keys, to_cache(&found));
             per_file[slots[&f.path]].extend(found);
         }
     }

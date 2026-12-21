@@ -8,14 +8,14 @@ use super::owners::Owners;
 use super::packages::import_evidence;
 use super::unused::toggle;
 use crate::config::RulesConfig;
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
 use crate::link::services::service_of;
 use crate::link::urls::match_path;
 use crate::link::{HostMatch, consumers_by_topic, http_calls, match_routes, topics_of};
-use crate::model::{FindingFact, Location, MODULE_NAME, RouteFact, finding_id, route_key};
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{FindingFact, Location, MODULE_NAME, RouteFact, finding_id, route_key};
 
 fn se(e: impl ToString) -> String {
     e.to_string()
@@ -264,7 +264,7 @@ fn openapi_drift(routes: &[RouteFact], severity: &str) -> Vec<FindingFact> {
 /// matching an allow regex (a shared library) are permitted.
 fn boundary_findings(
     store: &Store,
-    services: &[crate::model::ServiceFact],
+    services: &[skim_core::model::ServiceFact],
     severity: &str,
     allow: &[String],
 ) -> Result<Vec<FindingFact>, String> {
@@ -352,7 +352,7 @@ pub fn service_findings(
     if let Some(severity) = toggle(config, "sharedDatabase") {
         let mut writers: BTreeMap<String, BTreeMap<String, Site>> = BTreeMap::new();
         for e in store.list_effects().map_err(se)? {
-            if e.kind != "db-write" || e.target == "?" || crate::re!(r"\s").test(&e.target) {
+            if e.kind != "db-write" || e.target == "?" || skim_core::re!(r"\s").test(&e.target) {
                 continue;
             }
             let table = js::to_lower(&e.target);

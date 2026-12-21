@@ -160,3 +160,136 @@ fn java_injected_fields_dispatch_to_implementations_only() {
     let out = callees(&root, "src/p/Svc2.java:Svc2.go");
     assert!(!out.contains(".save"), "{out}");
 }
+
+const CALC: &str = "package p;\n\npublic class Calc {\n    public int add(int a, int b) { return a + b; }\n    public double add(double a, double b) { return a + b; }\n    public int add(int a, int b, int c) { return add(add(a, b), c); }\n    public long sum(long... xs) { return 0; }\n    public long sum(int a, int b) { return a + b; }\n    public void put(Object o) {}\n    public void put(String s) {}\n    public void box(Integer a) {}\n    public void box(long a) {}\n}\n";
+const OTHER: &str =
+    "package p;\n\npublic class Other {\n    public int add(int a, int b) { return a - b; }\n}\n";
+const SUB: &str = "package p;\n\npublic class Sub extends Calc {\n    public double add(double a, double b) { return a * b; }\n}\n";
+const USE: &str = "package p;\n\nimport ext.Thing;\n\npublic class Use {\n    private Calc calc = new Calc();\n    private int count = 3;\n\n    public int lit() { return calc.add(1, 2); }\n    public double dbl() { return calc.add(1.0, 2); }\n    public int typed(int x, int y) { return calc.add(x, y); }\n    public double typedD(double x) { return calc.add(x, x); }\n    public int nested(int x) { return calc.add(calc.add(x, x), count); }\n    public int unknown(Thing t) { return (int) calc.add(t.value(), 1); }\n    public int other(Other o) { return o.add(1, 2); }\n    public long var3() { return calc.sum(1, 2, 3); }\n    public long var2() { return calc.sum(1, 2); }\n    public void str(int x) { calc.put(\"a\" + x); }\n    public void obj() { calc.put(calc); }\n    public void boxed() { calc.box(1); }\n    public double inherited(Sub s) { return s.add(1, 2) + s.add(1.5, 2); }\n    public double expr(int x, double y) { return calc.add(-x + 1, x * 2) + calc.add(x + y, 'c'); }\n}\n";
+
+/// The project callees (or callers) query lists of a target, one "target via kind at line" per item.
+fn listed(root: &Path, which: &str, target: &str) -> Vec<String> {
+    let run = skim(root, &["query", which, target]);
+    assert_eq!(run.code, 0, "{target}: {}", run.stderr);
+    run.stdout
+        .lines()
+        .filter(|l| l.starts_with("src/"))
+        .map(|l| l.split("  [").next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn java_calls_bind_to_the_overload_their_arguments_select() {
+    let root = project(
+        "java-overload",
+        &[
+            ("src/p/Calc.java", CALC),
+            ("src/p/Other.java", OTHER),
+            ("src/p/Sub.java", SUB),
+            ("src/p/Use.java", USE),
+        ],
+    );
+    let (ii, dd) = ("src/p/Calc.java:Calc.add", "src/p/Calc.java:Calc.add@5");
+    let callees = |m: &str| listed(&root, "callees", &format!("src/p/Use.java:Use.{m}"));
+    // literals and declared parameter types: int arguments take the most specific int overload, never the double one
+    // (nor Sub's override of it); a double argument only the double one, with its override
+    for m in ["lit", "typed", "nested"] {
+        assert_eq!(callees(m), [ii], "{m}");
+    }
+    for m in ["dbl", "typedD"] {
+        assert_eq!(callees(m), [dd, "src/p/Sub.java:Sub.add"], "{m}");
+    }
+    // operators type their result: int arithmetic, double promotion, a char widened; String concatenation
+    assert_eq!(callees("expr"), [ii, dd, "src/p/Sub.java:Sub.add"]);
+    assert_eq!(callees("str"), ["src/p/Calc.java:Calc.put@10"]);
+    // another receiver's method of the same name and parameters is not this one
+    assert_eq!(callees("other"), ["src/p/Other.java:Other.add"]);
+    // varargs only when no fixed-arity overload applies; boxing only when widening does not
+    assert_eq!(callees("var3"), ["src/p/Calc.java:Calc.sum"]);
+    assert_eq!(callees("var2"), ["src/p/Calc.java:Calc.sum@8"]);
+    assert_eq!(callees("boxed"), ["src/p/Calc.java:Calc.box@12"]);
+    // a project class is an Object and not a String
+    assert_eq!(callees("obj"), ["src/p/Calc.java:Calc.put"]);
+    // overloads of a class and its base: the subclass's (double, double), the base's (int, int)
+    assert_eq!(callees("inherited"), [ii, "src/p/Sub.java:Sub.add"]);
+    // the overload a nested call selects types the outer call
+    assert_eq!(listed(&root, "callees", "src/p/Calc.java:Calc.add@6"), [ii]);
+    let callers: Vec<String> = listed(&root, "callers", dd);
+    assert_eq!(
+        callers,
+        [
+            "src/p/Use.java:Use.dbl",
+            "src/p/Use.java:Use.expr",
+            "src/p/Use.java:Use.typedD"
+        ]
+    );
+    // an argument of unknown type leaves the overload open: no edge to any of them, the call stays unresolved
+    assert_eq!(callees("unknown"), Vec::<String>::new());
+    let run = skim(&root, &["context", "src/p/Use.java:Use.unknown"]);
+    assert!(
+        run.stdout.contains("unresolved:add  at line 14"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// The facts of one absolute root do not depend on the directory skim is started from: the automatic type roots of a
+/// project without a tsconfig are the root's (and its ancestors'), never the process's. Declarations under the
+/// project's own node_modules/@types still type its calls.
+#[test]
+fn facts_of_a_root_do_not_depend_on_the_working_directory() {
+    const TYPES: &str = "declare function ambientHelper(): string;\n";
+    const SOURCE: &str = "export const label = ambientHelper();\n";
+    let typed = |dir: &Path| {
+        let d = dir.join("node_modules/@types/ambient");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.d.ts"), TYPES).unwrap();
+        std::fs::write(
+            d.join("package.json"),
+            r#"{"name":"@types/ambient","types":"index.d.ts"}"#,
+        )
+        .unwrap();
+    };
+    let facts = |root: &Path, cwd: &Path| {
+        let _ = std::fs::remove_dir_all(root.join(".skim"));
+        let out = std::process::Command::new(support::BIN)
+            .args(["index", "--root"])
+            .arg(root)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let store = skim::store::open(root.to_str().unwrap()).unwrap();
+        let dump = store.dump().unwrap();
+        let o = dump.as_object().unwrap();
+        ["symbols", "edges", "refs", "effects"]
+            .iter()
+            .map(|t| format!("{t}: {}", o.get(t).unwrap().to_json()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let with_types = TmpDir::canonical("cwd-with-types");
+    typed(&with_types);
+    let bare = TmpDir::canonical("cwd-bare");
+    let root = TmpDir::canonical("cwd-root");
+    std::fs::write(root.join("a.ts"), SOURCE).unwrap();
+    let from_typed = facts(&root, &with_types);
+    let from_bare = facts(&root, &bare);
+    assert_eq!(from_typed, from_bare);
+    assert!(
+        from_typed.contains(r#""to_id":"unresolved:ambientHelper""#),
+        "{from_typed}"
+    );
+    // the project's own type roots are used, from either directory
+    typed(&root);
+    let own = facts(&root, &bare);
+    assert!(
+        own.contains(r#""to_id":"ext:ambient#ambientHelper""#),
+        "{own}"
+    );
+    assert_eq!(own, facts(&root, &with_types));
+}

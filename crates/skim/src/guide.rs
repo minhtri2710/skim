@@ -30,6 +30,8 @@ Targets (one syntax everywhere, paste them back verbatim):
   <relpath>:<qualifiedName>   src/db.ts:saveOrder, src/a.ts:Class.method, src/routes/orders.ts:callback@9
   <relpath>:<line>            src/db.ts:8   (the innermost symbol containing the line)
   <relpath>:<start>-<end>     src/db.ts:7-9
+  shorter, when exactly one symbol matches: a file, a name (saveOrder), a qualified name (Class.method)
+  or <relpath>:<name>; several matches (overloads @<line>, one name in two files) list their targets
 
 Workspaces: without <root>/skim.workspace.yaml the root is one project and paths are root-relative.
 With it ({projects: [{name, path}]}), every path is <project name>/<path in the project>, e.g. orders/src/db.ts.
@@ -55,6 +57,13 @@ Which tool for which question (CLI command / MCP tool):
   What does a file import / who imports it?
                                       skim deps <file>              / skim_trace mode=deps
   How do two functions differ?        skim compare <a> <b>          (CLI only)
+  What is this symbol's contract?     skim contract <t>             / skim_trace mode=contract
+      signature, entry points it is or that reach it, own and transitive effects, callers, calls,
+      external modules, tests that reach it, impact (transitive callers, other services), unknown
+  What does each service expose and call?
+                                      skim surface [--scope dir]    / skim_trace mode=surface
+      routes served (handler, declared in an API spec), routes called, topics, tables, other entry
+      points, and what the index points to but could not resolve
   Draw the dependency graph?          skim graph [--level=module] [--focus=<t>] / skim_trace mode=graph
       symbol (calls), module (imports) or project level; dot, mermaid or json (MCP: mermaid, json)
   What is in this file?               skim outline <file>            / skim_explore scope=<file>
@@ -100,6 +109,15 @@ Which tool for which question (CLI command / MCP tool):
   Not a real problem?                 skim triage <id-prefix> false-positive|accepted-risk|wont-fix|fixed
       --note "why"; writes .skim-triage.yaml (commit it); check hides it and it no longer fails
       the exit code; check --all shows it
+  Is this finding still there later?  skim reproduce <id-prefix> [--out=<path>]  (CLI only)
+      fingerprint (rule, location, evidence hash, revision, config and source hashes; no source or
+      secret); skim reproduce --verify <path>: reproduced (exit 0), different, gone or
+      inconclusive (exit 1), with what drifted
+  Where is the code that does X, by meaning?  skim discover "<words>" --embed ollama|openai
+      (CLI only; sends the query) after skim embed ollama|openai, which sends redacted symbol text once
+  What do I use skim for, and how long does it take?  skim telemetry on  (CLI only, off by default)
+      local records of command names, outcomes, durations and token estimates for 30 days; never
+      arguments, paths or source, never sent; skim telemetry shows them, clear deletes them
   Gate a pull request?                skim ci [--base=<ref>] [--sarif=<path>]  (CLI only)
       blast + check --new-since base; SARIF file, $GITHUB_STEP_SUMMARY markdown, max exit code
   PR comment or summary text?         --format=markdown on blast, review, check
@@ -129,8 +147,9 @@ Which tool for which question (CLI command / MCP tool):
       secrets:<kind> (provider keys, private keys, JWTs, high-entropy password literals, committed
       .env; values redacted; secrets.allow for test values) and iac:<check> for Dockerfile,
       docker-compose, Kubernetes and Terraform (heuristic)
-  Are the findings real?              set decision.enabled in .skim-rules.yaml to have check ask a
-      System One decision model (Jev /v1/systemone API) for P(real) of each finding
+  Are the findings real?              skim check --system1 jev|subq|openai asks a decision model
+      for P(real) of each shown finding (CLI only, per invocation; advice beside the static result)
+  A yes/no or choice question about code  skim ask <target>... --system1 p --questions <json>
 
 Reading the output:
   confidence: high/medium/low from the provenance of the facts used (ast: TS syntax, type: compiler
@@ -141,8 +160,12 @@ Reading the output:
   caveat: limits of the evidence. All facts are static; dynamic dispatch, reflection and config-driven
   calls are not seen.
   Next: exact follow-up commands for the same question.
-  Output over the token budget is compacted: sections are cut to their first lines with "... N lines
-  omitted"; ask again with a narrower target or a larger budget.
+  N| line: a source line, verified against the index it was read with (JSON: citations with the hash).
+  status: supported, partial, inconclusive or contradicted, with the gaps (unresolved call, depth cut,
+  value read, tied route): only gaps in the facts set it, never confidence. Shown when not supported.
+  Output over the token budget is compacted: guards, "none" answers, claim statuses and path steps are
+  kept, other lines go with "... N lines omitted (a-b): <command that shows them>"; when the budget
+  cannot hold that evidence the answer says "insufficient". Ask again narrower or with a larger budget.
 
 Setup (CLI only):
   Register skim with your agent       skim install [--target claude-code,cursor,gemini,codex,copilot,devin,opencode]
@@ -153,7 +176,7 @@ Setup (CLI only):
   Hand the index to other tools       skim export --format scip [--out <path>]: scip.Index protobuf
                                       (default .skim/index.scip) with definitions, references (UTF-16
                                       ranges), signatures and implementation relationships
-  Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (polls sizes and mtimes)
+  Keep the index warm while editing   skim watch [--interval ms] or skim mcp --watch (filesystem events plus periodic reconciliation)
 
 The index updates itself incrementally before every read, so answers always match the files on disk.
 "#####;
@@ -166,7 +189,8 @@ Start with skim_explore: no query for a brief of the repository; scope=<dir or f
 query=<target or name> for one symbol's context; query=<text> to search. depth=deep gives more; budget bounds it.
 
 Targets (paste them back verbatim): <relpath>:<qualifiedName> (src/db.ts:saveOrder, src/a.ts:Class.method,
-src/routes/orders.ts:callback@9), <relpath>:<line> or <relpath>:<start>-<end>.
+src/routes/orders.ts:callback@9), <relpath>:<line> or <relpath>:<start>-<end>; a file, name or qualified name works
+when exactly one symbol matches, else the error lists the targets.
 
 Tools:
   skim_explore   start here: repo, directory, file, symbol or search brief
@@ -174,7 +198,7 @@ Tools:
   skim_context   source, flow map, callers, callees and side effects of a target
   skim_show      numbered lines of files, ranges, symbols, markdown sections or yaml/json keys
   skim_refs      every reference to a symbol (calls, reads, writes, types, imports), grouped by file
-  skim_trace     mode=callers|callees (transitive), path (target -> to), deps (a file's imports and
+  skim_trace     mode=callers|callees (transitive, across services), path (target -> to), deps (a file's imports and
                  dependents), graph (symbol, module or project level, mermaid or json)
   skim_slice     forward: call paths to side effects; backward: callers up to entry points (both across HTTP
                  route calls and queue topics into other services, with path confidence); intra: the
@@ -186,8 +210,11 @@ Tools:
                  vulnerabilities) sorted by risk, with evidence and owners
   skim_audit     USES THE NETWORK: OSV advisories for locked packages
 
-skim_explore and skim_context take reuse=true to replace sections this server already sent unchanged (same
-index state; never the symbol itself or the names to choose from) with a reference to the earlier answer. Callers and callees that
+skim_explore and skim_context take reuse=true to replace sections this server already sent unchanged (never the
+symbol itself or the names to choose from) with a reference to the earlier answer. After an edit, the same request
+with reuse=true answers as a delta from the last whole answer: a "Delta since generation N" section lists the
+sections unchanged (referenced), changed and added (sent), removed, and the files whose earlier citations no longer
+hold (invalidated); with no whole earlier answer it is a full answer. Callers and callees that
 overlap uncommitted changes are marked (changed) and listed first among equals.
 
 Every answer has confidence (from the provenance of the facts: ast, type, syntax, scope, lsp, ...), caveats

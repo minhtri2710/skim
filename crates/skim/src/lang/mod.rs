@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod compile_db;
 pub mod layout;
 pub mod occurrences;
+pub mod overload;
 pub mod scope;
 pub mod specs;
 pub mod sql;
@@ -15,22 +16,7 @@ pub mod tree;
 /// Languages skim records for indexed files.
 pub use crate::config::LANGUAGES;
 
-/// The language of a recorded file: a LANGUAGES entry, or the value the reference's extension table yields for
-/// an extension naming an Object.prototype member ("constructor", "__proto__"), which no SQLite binding accepts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Lang {
-    Known(&'static str),
-    ProtoMember,
-}
-
-impl Lang {
-    pub fn name(self) -> Option<&'static str> {
-        match self {
-            Lang::Known(n) => Some(n),
-            Lang::ProtoMember => None,
-        }
-    }
-}
+pub type Lang = &'static str;
 
 const BY_EXTENSION: &[(&str, &str)] = &[
     ("ts", "typescript"),
@@ -87,34 +73,25 @@ pub fn language_of(path: &str) -> Option<Lang> {
     if dot <= slash + 1 {
         return None;
     }
-    let ext = crate::js::to_lower(&path[dot as usize + 1..]);
-    if ext == "constructor" || ext == "__proto__" {
-        return Some(Lang::ProtoMember);
-    }
+    let ext = skim_core::js::to_lower(&path[dot as usize + 1..]);
     BY_EXTENSION
         .iter()
         .find(|(e, _)| *e == ext)
-        .map(|(_, l)| Lang::Known(l))
+        .map(|&(_, l)| l)
 }
 
 /// True for the languages the TypeScript compiler analyzes.
-pub fn is_typescript_family(lang: Option<Lang>) -> bool {
-    matches!(lang, Some(Lang::Known("typescript" | "javascript")))
+pub fn is_typescript_family(lang: Option<&str>) -> bool {
+    matches!(lang, Some("typescript" | "javascript"))
 }
 
-pub fn is_syntax_language(lang: Option<Lang>) -> bool {
-    matches!(lang, Some(Lang::Known(l)) if SYNTAX.contains(&l))
+pub fn is_syntax_language(lang: Option<&str>) -> bool {
+    matches!(lang, Some(l) if SYNTAX.contains(&l))
 }
 
 /// How deep skim analyzes a language: "types", "syntax" or "none".
 pub fn depth_of(lang: &str) -> &'static str {
-    let l = Some(Lang::Known(
-        LANGUAGES
-            .iter()
-            .copied()
-            .find(|x| *x == lang)
-            .unwrap_or("css"),
-    ));
+    let l = Some(lang);
     if is_typescript_family(l) {
         "types"
     } else if is_syntax_language(l) || lang == "sql" {

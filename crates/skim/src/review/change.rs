@@ -7,11 +7,11 @@ use crate::blast::blast::{BlastReport, blast_radius};
 use crate::blast::git::{FileDiff, Revision, diff, index_revision, path_map, revision_label};
 use crate::error::Result;
 use crate::git::{Repo, repo_of};
-use crate::jsre::JsRegex;
-use crate::model::FindingFact;
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::jsre::JsRegex;
+use skim_core::model::FindingFact;
 
 /// The session state a change analysis reads.
 pub struct ChangeContext<'a> {
@@ -85,6 +85,17 @@ pub struct Change {
     pub findings: FindingDiff,
     /// Architecture drift between the base and head indexes (with findings only).
     pub drift: Option<ArchitectureDrift>,
+    /// The index of the base commit.
+    pub base_store: Store,
+    /// The index of a committed or staged head; None for the working tree, whose index is the session's.
+    pub head_store: Option<Store>,
+}
+
+impl Change {
+    /// The index of the head revision: its own, or the session's for the working tree.
+    pub fn head<'a>(&'a self, live: &'a Store) -> &'a Store {
+        self.head_store.as_ref().unwrap_or(live)
+    }
 }
 
 /// Blast radius of one change, and with with_findings the finding diff; base (and committed or staged head)
@@ -99,15 +110,21 @@ pub fn analyze_change(
     let paths = path_map(session.workspace, &repo);
     let diffs = diff(&repo, &paths, base, head)?;
     let ws = session.workspace;
-    let base_store = index_revision(ws, &repo, &Revision::Commit(base.to_string()), "base")?;
+    let base_store = index_revision(
+        ws,
+        &repo,
+        &Revision::Commit(base.to_string()),
+        "base",
+        with_findings,
+    )?;
     let head_owned: Option<Store> = if *head == Revision::Worktree {
         None
     } else {
-        Some(index_revision(ws, &repo, head, "head")?)
+        Some(index_revision(ws, &repo, head, "head", with_findings)?)
     };
     let head_store: &Store = head_owned.as_ref().unwrap_or(session.store);
     let tests = JsRegex::new(
-        &crate::js::to_display(session.workspace.config.get("testFiles")),
+        &skim_core::js::to_display(session.workspace.config.get("testFiles")),
         "",
     )
     .map_err(|e| e.to_string())?;
@@ -133,6 +150,8 @@ pub fn analyze_change(
                 moved: 0,
             },
             drift: None,
+            base_store,
+            head_store: head_owned,
         });
     }
     let head_findings = if *head == Revision::Worktree {
@@ -161,6 +180,8 @@ pub fn analyze_change(
         head_findings,
         findings,
         drift: Some(drift),
+        base_store,
+        head_store: head_owned,
     })
 }
 
@@ -171,6 +192,7 @@ pub fn base_findings(session: &ChangeContext, base: &str) -> Result<Vec<FindingF
         &repo_of(session.root)?,
         &Revision::Commit(base.to_string()),
         "base",
+        true,
     )?;
     Ok(store.list_findings()?)
 }

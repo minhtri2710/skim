@@ -11,8 +11,8 @@ use super::util::{
     children, decl_name, end, expression, parent, range_of, skip_cast, start,
     ts5_is_declaration_statement, ts5_is_expression, ts5_is_statement, ts5_is_type_node,
 };
-use crate::model::{DYNAMIC_MEMBER_ACCESS, Provenance, RefFact};
-use crate::sort::sort_by;
+use skim_core::model::{DYNAMIC_MEMBER_ACCESS, Provenance, RefFact};
+use skim_core::sort::sort_by;
 
 fn is_import_name(n: P<Node>) -> bool {
     matches!(
@@ -305,7 +305,7 @@ impl<'a, 'p> RefExtractor<'a, 'p> {
             stack.extend(children(node).into_iter().rev());
         }
         Ok(sort_by(out.into_values().collect(), |r| {
-            crate::keys![r.range.start_line, r.range.start_col, &r.to_id]
+            skim_core::keys![r.range.start_line, r.range.start_col, &r.to_id]
         }))
     }
 }

@@ -6,15 +6,20 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use crate::js::{self, Value};
-use crate::jsre::JsRegex;
+use skim_core::js::{self, Value};
+use skim_core::jsre::JsRegex;
 
 static CONTENT_LENGTH: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new(r"content-length:\s*(\d+)", "i").unwrap());
+
+/// Upper bound on the reader's frame buffer (32 MiB) so a misbehaving server cannot cause unbounded memory growth.
+const MAX_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+/// Upper bound on queued outbound JSON-RPC messages to the writer thread.
+const WRITE_QUEUE_CAP: usize = 256;
 
 /// Why a request got no answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,22 +55,75 @@ enum Event {
     Eof,
 }
 
+enum WriteCmd {
+    Message(String),
+    Close,
+}
+
 struct Writer {
-    stdin: Mutex<Option<ChildStdin>>,
+    tx: SyncSender<WriteCmd>,
     dead: AtomicBool,
 }
 
 impl Writer {
-    fn send(&self, message: &Value) {
+    fn new(mut stdin: ChildStdin, event_tx: mpsc::Sender<Event>) -> Arc<Self> {
+        let (tx, rx) = mpsc::sync_channel::<WriteCmd>(WRITE_QUEUE_CAP);
+        let writer = Arc::new(Writer {
+            tx,
+            dead: AtomicBool::new(false),
+        });
+        let w = Arc::clone(&writer);
+        std::thread::spawn(move || {
+            for cmd in rx {
+                match cmd {
+                    WriteCmd::Message(body) => {
+                        if w.dead.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+                        if let Err(e) = stdin
+                            .write_all(header.as_bytes())
+                            .and_then(|_| stdin.write_all(body.as_bytes()))
+                            .and_then(|_| stdin.flush())
+                        {
+                            w.dead.store(true, Ordering::SeqCst);
+                            let _ = event_tx.send(Event::Failed(format!(
+                                "failed to write to language server: {e}"
+                            )));
+                            break;
+                        }
+                    }
+                    WriteCmd::Close => break,
+                }
+            }
+            drop(stdin);
+        });
+        writer
+    }
+
+    /// Non-blocking enqueue to the writer thread. Never blocks the caller (main or reader thread) if the
+    /// server stops reading stdin; fails fast when the queue is full or the writer is closed.
+    fn send(&self, message: &Value) -> Result<(), String> {
         if self.dead.load(Ordering::SeqCst) {
-            return;
+            return Err("language server writer is closed".into());
         }
         let body = message.to_json();
-        if let Some(w) = self.stdin.lock().unwrap().as_mut() {
-            let _ = w.write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-            let _ = w.write_all(body.as_bytes());
-            let _ = w.flush();
+        match self.tx.try_send(WriteCmd::Message(body)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.dead.store(true, Ordering::SeqCst);
+                Err("language server write queue is full".into())
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.dead.store(true, Ordering::SeqCst);
+                Err("language server writer is closed".into())
+            }
         }
+    }
+
+    fn close(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        let _ = self.tx.try_send(WriteCmd::Close);
     }
 }
 
@@ -101,6 +159,13 @@ fn truthy(v: Option<&Value>) -> bool {
 /// Splits the frames out of the read buffer: answers server requests with null and hands responses on.
 fn drain(buffer: &mut Vec<u8>, writer: &Writer, tx: &mpsc::Sender<Event>) -> bool {
     loop {
+        if buffer.len() > MAX_BUFFER_BYTES {
+            let _ = tx.send(Event::Failed(format!(
+                "language server frame exceeded {} bytes",
+                MAX_BUFFER_BYTES
+            )));
+            return false;
+        }
         let Some(end) = find(buffer, b"\r\n\r\n") else {
             return true;
         };
@@ -109,18 +174,26 @@ fn drain(buffer: &mut Vec<u8>, writer: &Writer, tx: &mpsc::Sender<Event>) -> boo
             .exec(&header)
             .and_then(|m| m.get(1))
             .map(|d| js::to_number(&d))
-            .filter(|n| n.is_finite());
+            .filter(|n| n.is_finite() && *n >= 0.0);
         let Some(length) = length else {
             let _ = tx.send(Event::Failed(
                 "language server sent a frame without Content-Length".into(),
             ));
             return false;
         };
+        if length > MAX_BUFFER_BYTES as f64 {
+            let _ = tx.send(Event::Failed(format!(
+                "language server frame exceeded {} bytes",
+                MAX_BUFFER_BYTES
+            )));
+            return false;
+        }
         let start = end + 4;
-        if (buffer.len() as f64) < start as f64 + length {
+        let len_usize = length as usize;
+        if buffer.len() < start.saturating_add(len_usize) {
             return true;
         }
-        let stop = start + length as usize;
+        let stop = start + len_usize;
         let body = js::utf8_lossy(&buffer[start..stop]);
         buffer.drain(..stop);
         let Ok(msg) = js::parse_json(&body) else {
@@ -129,11 +202,14 @@ fn drain(buffer: &mut Vec<u8>, writer: &Writer, tx: &mpsc::Sender<Event>) -> boo
         let id = get(&msg, "id");
         if let (Some(_), Some(id)) = (get(&msg, "method"), id) {
             // a request from the server (workspace/configuration, window/workDoneProgress/create): answer with null
-            writer.send(&obj(vec![
+            if let Err(why) = writer.send(&obj(vec![
                 ("jsonrpc", s("2.0")),
                 ("id", id.clone()),
                 ("result", Value::Null),
-            ]));
+            ])) {
+                let _ = tx.send(Event::Failed(why));
+                return false;
+            }
             continue;
         }
         let Some(Value::Number(id)) = id else {
@@ -197,11 +273,9 @@ impl LspClient {
                     command[0]
                 ),
             })?;
-        let writer = Arc::new(Writer {
-            stdin: Mutex::new(child.stdin.take()),
-            dead: AtomicBool::new(false),
-        });
         let (tx, rx) = mpsc::channel();
+        let stdin = child.stdin.take().unwrap();
+        let writer = Writer::new(stdin, tx.clone());
         let mut stdout = child.stdout.take().unwrap();
         let w = Arc::clone(&writer);
         std::thread::spawn(move || {
@@ -261,21 +335,33 @@ impl LspClient {
         self.requests += 1;
         self.pending
             .insert(id, (method.to_string(), Instant::now() + self.timeout));
-        self.writer.send(&obj(vec![
+        if let Err(why) = self.writer.send(&obj(vec![
             ("jsonrpc", s("2.0")),
             ("id", num(id as f64)),
             ("method", s(method)),
             ("params", params),
-        ]));
+        ])) {
+            let err = LspError::Failed(why);
+            self.fail(err.clone());
+            return Err(err);
+        }
         Ok(id)
     }
 
-    pub fn notify(&self, method: &str, params: Value) {
-        self.writer.send(&obj(vec![
+    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), LspError> {
+        if let Some(d) = &self.dead {
+            return Err(d.clone());
+        }
+        if let Err(why) = self.writer.send(&obj(vec![
             ("jsonrpc", s("2.0")),
             ("method", s(method)),
             ("params", params),
-        ]));
+        ])) {
+            let err = LspError::Failed(why);
+            self.fail(err.clone());
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn handle(&mut self, e: Event) {
@@ -378,11 +464,11 @@ impl LspClient {
             ),
         ]);
         self.request("initialize", params)?;
-        self.notify("initialized", obj(vec![]));
+        self.notify("initialized", obj(vec![]))?;
         Ok(())
     }
 
-    pub fn did_open(&self, uri: &str, language_id: &str, text: &str) {
+    pub fn did_open(&mut self, uri: &str, language_id: &str, text: &str) -> Result<(), LspError> {
         self.notify(
             "textDocument/didOpen",
             obj(vec![(
@@ -394,7 +480,7 @@ impl LspClient {
                     ("text", s(text)),
                 ]),
             )]),
-        );
+        )
     }
 
     pub fn position(uri: &str, line: i64, character: i64) -> Vec<(&'static str, Value)> {
@@ -442,7 +528,7 @@ impl LspClient {
     /// shutdown and exit, then kill the process if it is still running; the process is reaped either way.
     pub fn close(&mut self) {
         if self.dead.is_none() && self.request("shutdown", Value::Null).is_ok() {
-            self.notify("exit", Value::Null);
+            let _ = self.notify("exit", Value::Null);
         }
         let deadline = Instant::now() + timer(self.timeout_ms.min(2000.0));
         let exited = loop {
@@ -457,13 +543,14 @@ impl LspClient {
         if !exited {
             self.kill(LspError::Failed("language server did not exit".into()));
         }
-        *self.writer.stdin.lock().unwrap() = None;
+        self.writer.close();
         let _ = self.child.wait();
     }
 }
 
 impl Drop for LspClient {
     fn drop(&mut self) {
+        self.writer.close();
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -509,4 +596,75 @@ pub fn locations(result: &Value) -> Result<Vec<LspLocation>, String> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_writer(cap: usize) -> (Writer, mpsc::Receiver<WriteCmd>) {
+        let (tx, rx) = mpsc::sync_channel(cap);
+        (
+            Writer {
+                tx,
+                dead: AtomicBool::new(false),
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn drain_rejects_oversized_content_length() {
+        let (writer, _rx) = dummy_writer(4);
+        let (tx, rx) = mpsc::channel();
+        let mut buf = format!("Content-Length: {}\r\n\r\n", MAX_BUFFER_BYTES + 1).into_bytes();
+        assert!(!drain(&mut buf, &writer, &tx));
+        match rx.try_recv().unwrap() {
+            Event::Failed(m) => assert!(m.contains("exceeded")),
+            _ => panic!("expected Event::Failed"),
+        }
+    }
+
+    #[test]
+    fn drain_rejects_oversized_raw_buffer() {
+        let (writer, _rx) = dummy_writer(4);
+        let (tx, rx) = mpsc::channel();
+        let mut buf = vec![b'x'; MAX_BUFFER_BYTES + 1];
+        assert!(!drain(&mut buf, &writer, &tx));
+        match rx.try_recv().unwrap() {
+            Event::Failed(m) => assert!(m.contains("exceeded")),
+            _ => panic!("expected Event::Failed"),
+        }
+    }
+
+    #[test]
+    fn drain_answers_server_request_without_blocking_when_queue_full() {
+        let (writer, _rx) = dummy_writer(0);
+        let (tx, rx) = mpsc::channel();
+        let body = r#"{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{}}"#;
+        let mut buf = format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        assert!(!drain(&mut buf, &writer, &tx));
+        match rx.try_recv().unwrap() {
+            Event::Failed(m) => assert!(m.contains("write queue is full")),
+            _ => panic!("expected Event::Failed when write queue is full"),
+        }
+    }
+
+    #[test]
+    fn writer_send_reports_closed_channel_instead_of_swallowing() {
+        let (writer, rx) = dummy_writer(1);
+        drop(rx);
+        let err = writer.send(&obj(vec![("jsonrpc", s("2.0"))])).unwrap_err();
+        assert!(err.contains("closed"));
+        assert!(writer.dead.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn writer_send_fails_fast_when_queue_is_full() {
+        let (writer, _rx) = dummy_writer(1);
+        writer.send(&obj(vec![("jsonrpc", s("2.0"))])).unwrap();
+        let err = writer.send(&obj(vec![("jsonrpc", s("2.0"))])).unwrap_err();
+        assert!(err.contains("write queue is full"));
+        assert!(writer.dead.load(Ordering::SeqCst));
+    }
 }

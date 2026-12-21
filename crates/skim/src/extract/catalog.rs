@@ -9,25 +9,17 @@ use super::symbols::Ck;
 use super::util::{
     children, decl_name, expression, initializer, skip_cast, text_of, ts5_is_expression,
 };
-use crate::js;
-use crate::lang::args::{Arg, on_object_prototype};
+use crate::lang::args::Arg;
 use crate::lang::catalog::http_match;
 use crate::lang::sql::{SinkMatch, classify_sql};
+use skim_core::js;
 
 const MAX_TARGET: usize = 120;
-
-/// What the catalog says of a call.
-pub enum Sinks {
-    Effects(Vec<SinkMatch>),
-    /// A method table looked the member up on Object.prototype (toString, constructor, ...): the reference built an
-    /// effect without a kind, which the store then refused (see FileFacts::kindless_effect).
-    PrototypeOp,
-}
 
 pub struct SinkContext<'x, 'a, 'p> {
     pub call: P<Node>,
     pub ext: &'x ExternalTarget,
-    pub ck: Ck,
+    pub ck: Ck<'x>,
     pub extractor: &'x CallExtractor<'a, 'p>,
 }
 
@@ -172,15 +164,10 @@ pub fn ts_arg(expr: P<Node>, ck: Ck) -> Arg {
             && let Some(name) =
                 decl_name(n).filter(|m| matches!(m.kind(), Kind::Identifier | Kind::StringLiteral))
         {
-            // "key in keys" also holds for the names of Object.prototype members
-            let k = name.text();
-            if !keys.contains_key(k) && !on_object_prototype(k) {
+            keys.entry(name.text().to_string()).or_insert_with(|| {
                 let init = initializer(n).expect("property initializer");
-                keys.insert(
-                    k.to_string(),
-                    static_text(Some(init), ck, 0).unwrap_or_else(|| getn(init)),
-                );
-            }
+                static_text(Some(init), ck, 0).unwrap_or_else(|| getn(init))
+            });
         }
         for c in children(n) {
             walk(c, ck, strings, keys);
@@ -289,20 +276,20 @@ impl SinkContext<'_, '_, '_> {
     }
 }
 
-fn one(kind: &str, operation: &str, idempotent: bool, target: String) -> Option<Sinks> {
-    Some(Sinks::Effects(vec![SinkMatch {
+fn one(kind: &str, operation: &str, idempotent: bool, target: String) -> Option<Vec<SinkMatch>> {
+    Some(vec![SinkMatch {
         kind: kind.into(),
         operation: operation.into(),
         idempotent,
         target,
         confidence: 1.0,
         columns: vec![],
-    }]))
+    }])
 }
 
 // ---------------------------------------------------------------- SQL
 
-fn sql_arg(ctx: &SinkContext) -> Option<Sinks> {
+fn sql_arg(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let arg = ctx.arg(0);
     // a query config object ({ text, values }) carries the statement in text or sql
     let pieces = ts_pieces(arg, ctx.ck, 0).or_else(|| {
@@ -312,7 +299,7 @@ fn sql_arg(ctx: &SinkContext) -> Option<Sinks> {
             0,
         )
     });
-    Some(Sinks::Effects(classify_sql(pieces.as_deref())))
+    Some(classify_sql(pieces.as_deref()))
 }
 
 // ---------------------------------------------------------------- method tables
@@ -342,19 +329,9 @@ const fn read(operation: &'static str) -> Op {
 
 type Table = &'static [(&'static str, Op)];
 
-enum Found {
-    Op(Op),
-    Prototype,
-}
-
-/// ops[member] of the reference's plain-object table: a listed member, or an Object.prototype member.
-fn lookup(ops: Table, member: &str) -> Option<Found> {
-    for (names, op) in ops {
-        if names.split(' ').any(|n| n == member) {
-            return Some(Found::Op(*op));
-        }
-    }
-    on_object_prototype(member).then_some(Found::Prototype)
+fn lookup(ops: Table, member: &str) -> Option<Op> {
+    ops.iter()
+        .find_map(|(names, op)| names.split(' ').any(|n| n == member).then_some(*op))
 }
 
 fn table(
@@ -362,11 +339,8 @@ fn table(
     ops: Table,
     target: fn(&SinkContext) -> String,
     upsert_when: Option<fn(&SinkContext) -> bool>,
-) -> Option<Sinks> {
-    let op = match lookup(ops, &ctx.ext.member)? {
-        Found::Prototype => return Some(Sinks::PrototypeOp),
-        Found::Op(op) => op,
-    };
+) -> Option<Vec<SinkMatch>> {
+    let op = lookup(ops, &ctx.ext.member)?;
     let upsert = op.kind == "db-write" && !op.idempotent && upsert_when.is_some_and(|f| f(ctx));
     one(
         op.kind,
@@ -529,15 +503,13 @@ const REDIS_OPS: Table = &[
     ),
 ];
 
-fn redis(ctx: &SinkContext) -> Option<Sinks> {
+fn redis(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let member = js::to_lower(&ctx.ext.member);
     if member == "publish" {
         return one("queue-publish", "publish", false, ctx.describe(ctx.arg(0)));
     }
-    match lookup(REDIS_OPS, &member)? {
-        Found::Prototype => Some(Sinks::PrototypeOp),
-        Found::Op(op) => one(op.kind, &member, op.idempotent, ctx.describe(ctx.arg(0))),
-    }
+    let op = lookup(REDIS_OPS, &member)?;
+    one(op.kind, &member, op.idempotent, ctx.describe(ctx.arg(0)))
 }
 
 // ---------------------------------------------------------------- queues
@@ -552,7 +524,7 @@ fn kafka_topics(record: Option<P<Node>>, ctx: &SinkContext) -> String {
     }
 }
 
-fn kafka(ctx: &SinkContext) -> Option<Sinks> {
+fn kafka(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     match ctx.ext.member.as_str() {
         "send" | "sendBatch" => one(
             "queue-publish",
@@ -565,7 +537,7 @@ fn kafka(ctx: &SinkContext) -> Option<Sinks> {
     }
 }
 
-fn amqp(ctx: &SinkContext) -> Option<Sinks> {
+fn amqp(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let (a0, a1) = (ctx.arg(0), ctx.arg(1));
     match ctx.ext.member.as_str() {
         "publish" => one(
@@ -581,7 +553,7 @@ fn amqp(ctx: &SinkContext) -> Option<Sinks> {
 }
 
 /// NestJS ClientProxy: send (request-response) and emit (event) publish to @MessagePattern/@EventPattern consumers.
-fn nest_client(ctx: &SinkContext) -> Option<Sinks> {
+fn nest_client(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     one(
         "queue-publish",
         "publish",
@@ -590,7 +562,7 @@ fn nest_client(ctx: &SinkContext) -> Option<Sinks> {
     )
 }
 
-fn bullmq(ctx: &SinkContext) -> Option<Sinks> {
+fn bullmq(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let (a0, a2) = (ctx.arg(0), ctx.arg(2));
     match ctx.ext.member.as_str() {
         "add" => one(
@@ -606,7 +578,7 @@ fn bullmq(ctx: &SinkContext) -> Option<Sinks> {
 }
 
 /// AWS SDK v3: client.send(new XCommand(input)); the command class decides the effect.
-fn aws_send(ctx: &SinkContext) -> Option<Sinks> {
+fn aws_send(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let cmd = ctx.arg(0).filter(|c| c.kind() == Kind::NewExpression)?;
     let ext = ctx.extractor.external_of(expression(cmd)?, ctx.ck)?;
     let input = call_args(cmd).first().copied();
@@ -657,8 +629,8 @@ fn aws_send(ctx: &SinkContext) -> Option<Sinks> {
 
 // ---------------------------------------------------------------- HTTP
 
-fn http(method: Option<&str>, target: String) -> Option<Sinks> {
-    Some(Sinks::Effects(vec![http_match(method, target)]))
+fn http(method: Option<&str>, target: String) -> Option<Vec<SinkMatch>> {
+    Some(vec![http_match(method, target)])
 }
 
 /// Method from an options object: "GET" when absent, None when not static.
@@ -675,12 +647,12 @@ fn method_of(options: Option<P<Node>>, ctx: &SinkContext) -> Option<String> {
     }
 }
 
-fn fetch_like(ctx: &SinkContext) -> Option<Sinks> {
+fn fetch_like(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let (url, init) = (ctx.arg(0), ctx.arg(1));
     http(method_of(init, ctx).as_deref(), ctx.describe(url))
 }
 
-fn axios(ctx: &SinkContext) -> Option<Sinks> {
+fn axios(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let member = ctx.ext.member.as_str();
     let (a0, a1) = (ctx.arg(0), ctx.arg(1));
     if matches!(
@@ -704,7 +676,7 @@ fn axios(ctx: &SinkContext) -> Option<Sinks> {
     None
 }
 
-fn node_http(ctx: &SinkContext) -> Option<Sinks> {
+fn node_http(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let (a0, a1) = (ctx.arg(0), ctx.arg(1));
     let is_obj = |e: Option<P<Node>>| e.is_some_and(|e| e.kind() == Kind::ObjectLiteralExpression);
     let target = if is_obj(a0) {
@@ -782,7 +754,7 @@ fn base_of(member: &str, names: &[&str]) -> bool {
             .is_some_and(|b| names.contains(&b))
 }
 
-fn fs(ctx: &SinkContext) -> Option<Sinks> {
+fn fs(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let member = ctx.ext.member.as_str();
     let target = ctx.describe(ctx.arg(0));
     let operation = member.strip_suffix("Sync").unwrap_or(member);
@@ -800,7 +772,7 @@ fn fs(ctx: &SinkContext) -> Option<Sinks> {
     None
 }
 
-fn child_process(ctx: &SinkContext) -> Option<Sinks> {
+fn child_process(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     let member = ctx.ext.member.as_str();
     one(
         "process",
@@ -821,7 +793,7 @@ fn any(m: &str) -> bool {
 struct Entry {
     packages: &'static [&'static str],
     member: fn(&str) -> bool,
-    classify: fn(&SinkContext) -> Option<Sinks>,
+    classify: fn(&SinkContext) -> Option<Vec<SinkMatch>>,
 }
 
 const PRISMA: &[&str] = &[".prisma", "@prisma/client", "prisma-lite"];
@@ -956,9 +928,37 @@ const CATALOG: &[Entry] = &[
 
 /// Effects of a call by the first catalog entry for its package and member that classifies it (several for a SQL
 /// text of several statements), or None for calls without side effects.
-pub fn classify_call(ctx: &SinkContext) -> Option<Sinks> {
+pub fn classify_call(ctx: &SinkContext) -> Option<Vec<SinkMatch>> {
     CATALOG
         .iter()
         .filter(|e| e.packages.contains(&ctx.ext.pkg.as_str()) && (e.member)(&ctx.ext.member))
         .find_map(|e| (e.classify)(ctx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::program::Project;
+    use crate::extract::symbols::Checkers;
+    use crate::tmpdir::TmpDir;
+    use crate::workspace::load_workspace;
+
+    #[test]
+    fn argument_keys_keep_first_explicit_values() {
+        let root = TmpDir::new("catalog-keys");
+        std::fs::write(
+            root.join("args.ts"),
+            "f({constructor: 'first', nested: {constructor: 'later', 'toString': 'text'}});",
+        )
+        .unwrap();
+        let ws = load_workspace(root.str()).unwrap();
+        let project = Project::load(&ws.projects[0], &["args.ts".into()]).unwrap();
+        let cx = Checkers::new(&project);
+        let sf = project.source_file("args.ts").unwrap();
+        let call = expression(sf.as_node().statements()[0]).unwrap();
+        let keys = ts_arg(call_args(call)[0], cx.of("args.ts").unwrap()).keys;
+        assert_eq!(keys["constructor"], "first");
+        assert_eq!(keys["toString"], "text");
+        assert!(!keys.contains_key("valueOf"));
+    }
 }

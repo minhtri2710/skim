@@ -3,21 +3,22 @@
 //! confidence >= 0.75) runs the callee with the taint of its arguments and receiver; other calls pass taint through.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use super::fold::{self, Prim, Values, decided, join_values, same_value_zero};
-use super::stmt::flat as flat_max;
+use super::stmt::{Access, flat as flat_max};
 use super::stmt_syntax::{Bindings, definition_node};
+use super::summary::Summaries;
 use super::syntax_lang::{self as sl, Assign, CallParts, named, vocab};
 use super::taint_model::*;
-use crate::js;
 use crate::lang::occurrences::member_of;
 use crate::lang::tree::{self, Node, Tree};
-use crate::model::{EdgeFact, SymbolFact};
-use crate::re;
+use skim_core::js;
+use skim_core::model::{EdgeFact, SymbolFact};
+use skim_core::re;
 
 /// Variables resolved through lexical scopes; calls followed only along resolved edges.
 pub const SCOPE_TAINT_CONFIDENCE: f64 = 0.85;
@@ -85,19 +86,6 @@ fn is_collection(t: &str) -> bool {
             | "Hashtable"
             | "ConcurrentHashMap"
     )
-}
-
-/// A variable (by binding key) or the receiver, and a property path below it.
-struct Access {
-    root: String,
-    path: Vec<String>,
-}
-
-/// What a run of a function yields: its return value, and its receiver where it leaves.
-#[derive(Clone)]
-struct Run {
-    ret: Val,
-    slf: Val,
 }
 
 /// Resolved call edges of the project, by call site.
@@ -272,8 +260,7 @@ pub struct SyntaxTaintAnalyzer<'c> {
     pinned: HashMap<String, usize>,
     /// Trees parsed so far (a file evicted and needed again counts twice).
     pub parses: usize,
-    memo: HashMap<String, Run>,
-    active: HashSet<String>,
+    sums: Summaries<Run>,
     hits: Vec<TaintHit>,
     failure: Option<String>,
 }
@@ -291,8 +278,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             parsed: IndexMap::new(),
             pinned: HashMap::new(),
             parses: 0,
-            memo: HashMap::new(),
-            active: HashSet::new(),
+            sums: Summaries::new(MAX_DEPTH),
             hits: Vec::new(),
             failure: None,
         }
@@ -366,14 +352,14 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
     }
 
     /// Analyzes every outermost function of a file with untainted parameters and returns the hits in the order
-    /// found. Callee runs are memoized within the file only.
+    /// found. Callee runs are summarized (see summary.rs) for the files this analyzer sees next.
     pub fn analyze_file(&mut self, file: &str, lang: &str) -> Result<Vec<TaintHit>, String> {
         let lang = static_lang(lang).ok_or_else(|| format!("no statement language {lang}"))?;
         self.failure = None;
         let Some(t) = self.tree(file, lang) else {
             return Err(self.failure.take().unwrap_or_default());
         };
-        self.memo.clear();
+        self.sums.begin_file();
         self.hits = Vec::new();
         self.pin(file);
         self.visit_roots(t.root(), file, lang);
@@ -383,6 +369,16 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             Some(e) => Err(e),
             None => Ok(hits),
         }
+    }
+
+    /// The files the last analysis read: its own functions' and those of every callee it ran or looked up.
+    pub fn walked(&self) -> Vec<String> {
+        self.sums.walked().iter().cloned().collect()
+    }
+
+    /// Summary counters of everything this analyzer has done.
+    pub fn stats(&self) -> super::summary::Stats {
+        self.sums.stats
     }
 
     fn visit_roots(&mut self, n: Node, file: &str, lang: &'static str) {
@@ -405,7 +401,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         }
     }
 
-    /// Runs a project function with its parameters' values (by position) and its receiver.
+    /// Runs a project function with its parameters' values (by position) and its receiver; None for a function
+    /// declared without a body, whose call is then followed no further than an external one.
     #[allow(clippy::too_many_arguments)]
     fn analyze(
         &mut self,
@@ -416,22 +413,22 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         frames: &[Frame],
         confidence: f64,
         slf: Val,
-    ) -> Run {
+    ) -> Option<Run> {
         let Some(t) = self.tree(&symbol.file, lang) else {
-            return Run { ret: clean(), slf };
+            return Some(Run { ret: clean(), slf });
         };
         let f = match definition_node(lang, t.root(), symbol) {
-            Ok(f) => f,
+            Ok(f) => f?,
             Err(e) => {
                 self.fail(e);
-                return Run { ret: clean(), slf };
+                return Some(Run { ret: clean(), slf });
             }
         };
         let v = vocab(lang);
         if !sl::is_function(lang, f) && !v.is_lambda(f.kind()) {
-            return Run { ret: clean(), slf };
+            return Some(Run { ret: clean(), slf });
         }
-        self.run(
+        Some(self.run(
             f,
             &symbol.file,
             lang,
@@ -440,7 +437,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             frames,
             confidence,
             slf,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -465,6 +462,25 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             .map(|(k, v)| format!("{k}={}", val_key(Some(v))))
             .collect();
         js::sort_strings(&mut kw);
+        let mut kwi: Vec<String> = keywords
+            .iter()
+            .map(|(k, v)| format!("{k}={}", val_ident(Some(v))))
+            .collect();
+        js::sort_strings(&mut kwi);
+        let ident = format!(
+            "{file}:{}:{}:{}:{}:{}",
+            f.start(),
+            params
+                .iter()
+                .map(|p| val_ident(Some(p)))
+                .collect::<Vec<_>>()
+                .join("|"),
+            kwi.join("|"),
+            receiver
+                .as_ref()
+                .map_or("^".to_string(), |r| val_ident(Some(r))),
+            js::number_to_string(confidence)
+        );
         let key = format!(
             "{file}:{}:{}:{}:{}:{}",
             f.start(),
@@ -479,11 +495,12 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 .map_or("^".to_string(), |r| val_key(Some(r))),
             js::number_to_string(confidence)
         );
-        if let Some(done) = self.memo.get(&key) {
-            return done.clone();
+        if let Some(done) = self.sums.lookup(&key, &ident, frames, &mut self.hits) {
+            return done.run;
         }
         // a recursive or too deep call is not followed: it leaves its receiver as it was
-        if self.active.contains(&key) || frames.len() >= MAX_DEPTH {
+        if self.sums.is_active(&key) || frames.len() >= MAX_DEPTH {
+            self.sums.cut();
             return Run {
                 ret: clean(),
                 slf: receiver
@@ -491,13 +508,20 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                     .unwrap_or_default(),
             };
         }
-        self.active.insert(key.clone());
+        self.sums.enter(&key, file);
         self.pin(file);
         let out = self.run_pinned(
-            f, file, lang, params, keywords, frames, confidence, &key, receiver,
+            f, file, lang, params, keywords, frames, confidence, receiver,
         );
         self.unpin(file);
-        self.active.remove(&key);
+        self.sums.finish(
+            &key,
+            ident,
+            out.clone(),
+            frames,
+            false,
+            self.failure.is_some(),
+        );
         out
     }
 
@@ -511,7 +535,6 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         keywords: &IndexMap<String, Val>,
         frames: &[Frame],
         confidence: f64,
-        key: &str,
         slf: Option<Val>,
     ) -> Run {
         let mut ctx = Ctx {
@@ -577,12 +600,10 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         } else {
             ctx.self_out.clone().unwrap_or(entry)
         };
-        let run = Run {
+        Run {
             ret: ctx.ret.clone(),
             slf: out,
-        };
-        self.memo.insert(key.to_string(), run.clone());
-        run
+        }
     }
 
     /// The receiver now: this, or the first parameter's value where the receiver is passed as one.
@@ -802,7 +823,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
     }
 
     /// The variable or receiver an expression names and the property path below it.
-    fn access<'t>(&self, n: Option<Node<'t>>, ctx: &Ctx<'t>) -> Option<Access> {
+    fn access<'t>(&self, n: Option<Node<'t>>, ctx: &Ctx<'t>) -> Option<Access<String>> {
         let n = n?;
         let lang = ctx.lang;
         if n.kind() == "parenthesized_expression" {
@@ -868,20 +889,9 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
     }
 
     /// Writes v at an access, replacing what it held unless merge; a written variable's constants, elements and alias are forgotten.
-    fn write(&self, a: &Access, v: &Val, merge: bool, ctx: &mut Ctx) {
+    fn write(&self, a: &Access<String>, v: &Val, merge: bool, ctx: &mut Ctx) {
         let cur = self.root_value(&a.root, ctx);
-        let path = a.path.join(".");
-        let next = if a.path.is_empty() {
-            if merge {
-                join_vals(&[&cur, v])
-            } else {
-                v.clone()
-            }
-        } else if merge {
-            put(&cur, &path, &join_vals(&[&at(&cur, &path), v]))
-        } else {
-            put(&cur, &path, v)
-        };
+        let next = a.write(&cur, v, merge);
         if a.root == THIS && ctx.st.slf.is_some() {
             ctx.st.slf = Some(next);
             return;
@@ -994,13 +1004,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         val(self.plain(n, ctx))
     }
 
-    fn read_access(&self, a: &Access, ctx: &Ctx) -> Val {
-        let v = self.root_value(&a.root, ctx);
-        if a.path.is_empty() {
-            v
-        } else {
-            at(&v, &a.path.join("."))
-        }
+    fn read_access(&self, a: &Access<String>, ctx: &Ctx) -> Val {
+        a.read(self.root_value(&a.root, ctx))
     }
 
     /// A Rust struct expression or a Go struct literal: its fields by name; None for other nodes.
@@ -1217,6 +1222,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         let Some(target) = sites.symbol(&edge.to_id) else {
             return val(all);
         };
+        // the target's kind and place decide whether the call is followed, so its file is read even when it is not run
+        self.sums.touch(&target.file);
         let mut frames = ctx.frames.clone();
         frames.push(Frame {
             file: ctx.file.clone(),
@@ -1234,7 +1241,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         if target.kind != "method" {
             return self
                 .analyze(target, lang, &args, &keywords, &frames, confidence, clean())
-                .ret;
+                .map_or_else(|| val(all), |r| r.ret);
         }
         // self, cls, Rust self and Go receivers take the receiver; the arguments fill the remaining parameters
         let first = {
@@ -1242,9 +1249,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 return clean();
             };
             match definition_node(lang, t.root(), target) {
-                Ok(d) => sl::parameter_nodes(lang, d)
-                    .first()
-                    .map(|p| p.name.text())
+                Ok(d) => d
+                    .and_then(|d| sl::parameter_nodes(lang, d).first().map(|p| p.name.text()))
                     .unwrap_or_default(),
                 Err(e) => {
                     self.fail(e);
@@ -1258,7 +1264,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         if EXPLICIT_RECEIVER.contains(&lang) && !bound {
             return self
                 .analyze(target, lang, &args, &keywords, &frames, confidence, clean())
-                .ret;
+                .map_or_else(|| val(all), |r| r.ret);
         }
         let params: Vec<Val> = if bound {
             let mut p = vec![if parts.receiver.is_some() {
@@ -1271,7 +1277,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         } else {
             args.clone()
         };
-        let run = self.analyze(
+        let Some(run) = self.analyze(
             target,
             lang,
             &params,
@@ -1279,7 +1285,9 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             &frames,
             confidence,
             receiver.clone(),
-        );
+        ) else {
+            return val(all);
+        };
         let a = match parts.receiver {
             Some(r) => self.access(Some(r), ctx),
             None => Some(Access {
@@ -1323,16 +1331,9 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 i += 2;
             }
             match self.access(Some(t), ctx) {
-                Some(a) => {
-                    let mut p = a.path.clone();
-                    p.extend(path);
-                    out.push(self.read_access(
-                        &Access {
-                            root: a.root,
-                            path: p,
-                        },
-                        ctx,
-                    ));
+                Some(mut a) => {
+                    a.path.extend(path);
+                    out.push(self.read_access(&a, ctx));
                 }
                 None => out.push(self.value(t, ctx)),
             }
@@ -1358,7 +1359,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             return Some(clean());
         };
         let node = match definition_node(lang, t.root(), cls) {
-            Ok(n) => n,
+            Ok(Some(n)) => n,
+            Ok(None) => return None,
             Err(e) => {
                 self.fail(e);
                 return Some(clean());
@@ -3878,7 +3880,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             fn_start: ctx.fn_start,
             at: start_line,
         });
-        self.hits.push(TaintHit {
+        let hit = TaintHit {
             rule: rule.to_string(),
             trace: (*trace).clone(),
             sink: Sink {
@@ -3890,7 +3892,9 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             frames,
             source: "scope",
             confidence: ctx.confidence,
-        });
+        };
+        self.sums.record(&hit);
+        self.hits.push(hit);
     }
 }
 
@@ -3933,7 +3937,7 @@ fn injected<'a>(vec: &'a [Item], rule: &str) -> Option<&'a Item> {
     vec[2..].iter().find(|it| it.taint.contains_key(rule))
 }
 
-type JsRegexRef = crate::jsre::JsRegex;
+type JsRegexRef = skim_core::jsre::JsRegex;
 
 /// Casts to a number: (int) $x, x as i64 leave nothing to inject.
 fn is_numeric_cast(n: Node) -> bool {
@@ -4259,16 +4263,8 @@ fn join(states: &[State]) -> State {
     }
     let first = &states[0];
     let rest = &states[1..];
-    let mut env: IndexMap<String, Val> = IndexMap::new();
-    for s in states {
-        for (k, v) in s.env.borrow().iter() {
-            let next = match env.get(k) {
-                Some(cur) => join_vals(&[cur, v]),
-                None => v.clone(),
-            };
-            env.insert(k.clone(), next);
-        }
-    }
+    let branches: Vec<_> = states.iter().map(|s| s.env.borrow()).collect();
+    let env = join_bindings(branches.iter().map(|b| b.iter()));
     let mut consts: IndexMap<String, Values> = IndexMap::new();
     for (k, v) in first.consts.borrow().iter() {
         let mut acc = Some(v.clone());

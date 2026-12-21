@@ -2,12 +2,12 @@
 
 use super::context::{NavContext, symbol_evidence};
 use super::doc::{heading_slug, is_keyed, is_markdown, key_outline, markdown_headings};
-use super::files::{numbered, split_lines};
 use super::outline::workspace_text;
+use crate::cite::{Text, citation};
 use crate::error::{Result, target};
-use crate::js::{self, Value};
-use crate::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 use crate::slice::target::{display_target, line_target, normalize_file, resolve_target};
+use skim_core::js::{self, Value};
+use skim_core::output::packet::{Citation, EvidenceSource, Item, NextStep, Packet, Section, obj};
 
 /// Lines shown for a whole-file target; longer files continue through a line-range Next step.
 const SHOW_FILE_LINES: usize = 200;
@@ -35,7 +35,7 @@ struct ShownPart {
 }
 
 fn is_range(s: &str) -> bool {
-    crate::re!(r"^(\d+)(?:-(\d+))?$").test(s)
+    skim_core::re!(r"^(\d+)(?:-(\d+))?$").test(s)
 }
 
 /// Splits on commas outside <...>, so generic selectors such as Map<K, V> stay one piece.
@@ -60,7 +60,7 @@ fn split_top_level(text: &str) -> Vec<String> {
 }
 
 fn parse_range(text: &str, whole: &str) -> Result<Range> {
-    let m = crate::re!(r"^(\d+)(?:-(\d+))?$")
+    let m = skim_core::re!(r"^(\d+)(?:-(\d+))?$")
         .exec(text)
         .expect("a range");
     let start = js::parse_float(&m.get(1).unwrap_or_default());
@@ -135,25 +135,30 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
     let mut evidence: Vec<EvidenceSource> = Vec::new();
     let mut caveats: Vec<String> = Vec::new();
     let mut next: Vec<NextStep> = Vec::new();
-    let mut add = |p: ShownPart, lines: &[String]| -> Result<()> {
-        let end = p.end.min(lines.len());
-        if p.start > lines.len() {
+    let mut add = |p: ShownPart, text: &Text| -> Result<()> {
+        let end = p.end.min(text.content_lines().len());
+        if p.start > text.content_lines().len() {
             return target(format!(
                 "{} is past the end of {} ({} lines)",
                 line_target(&p.file, p.start as i64, p.end as i64),
                 p.file,
-                lines.len()
+                text.content_lines().len()
             ));
         }
-        sections.push(Section::new(
-            format!("{} [{}] lines {}-{}", p.target, p.kind, p.start, end),
-            numbered(lines, p.start, end),
-        ));
+        sections.push(
+            Section::cited(
+                format!("{} [{}] lines {}-{}", p.target, p.kind, p.start, end),
+                citation(&p.file, text, p.start, end),
+                Citation::aligned,
+            )
+            .whole(Item::new(&["parts"], parts.len())),
+        );
         parts.push(ShownPart { end, ..p });
         Ok(())
     };
     for t in parse_show_targets(text, ctx)? {
-        let lines = split_lines(&workspace_text(ctx, &t.file)?);
+        let text = workspace_text(ctx, &t.file)?;
+        let lines = text.content_lines();
         let part = |target: String, start: usize, end: usize, kind: &str| ShownPart {
             target,
             file: t.file.clone(),
@@ -170,7 +175,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
                         r.end,
                         "lines",
                     ),
-                    &lines,
+                    &text,
                 )?;
             }
             next.push(NextStep::new(
@@ -180,7 +185,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
         } else if let Some(name) = &t.name {
             if is_markdown(&t.file) {
                 let want = js::to_lower(name);
-                let all = markdown_headings(&lines);
+                let all = markdown_headings(lines);
                 let hits: Vec<_> = all
                     .iter()
                     .filter(|h| js::to_lower(&h.text) == want)
@@ -215,7 +220,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
                             h.end_line,
                             "heading",
                         ),
-                        &lines,
+                        &text,
                     )?;
                 }
             } else if is_keyed(&t.file) && ctx.store.list_symbols(Some(&t.file))?.is_empty() {
@@ -243,7 +248,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
                         hit.end_line,
                         "key",
                     ),
-                    &lines,
+                    &text,
                 )?;
             } else {
                 let symbol =
@@ -256,7 +261,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
                         symbol.range.end_line as usize,
                         &format!("symbol {}", symbol.kind),
                     ),
-                    &lines,
+                    &text,
                 )?;
                 evidence.push(symbol_evidence(&t.file));
                 next.push(NextStep::new(
@@ -266,7 +271,7 @@ pub fn show(ctx: &NavContext, text: &str) -> Result<Packet> {
             }
         } else {
             let end = lines.len().min(SHOW_FILE_LINES);
-            add(part(t.file.clone(), 1, end, "file"), &lines)?;
+            add(part(t.file.clone(), 1, end, "file"), &text)?;
             if lines.len() > end {
                 caveats.push(format!("{}: first {end} of {} lines", t.file, lines.len()));
                 next.push(NextStep::new(

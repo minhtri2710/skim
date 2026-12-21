@@ -10,7 +10,8 @@ use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_compiler::Checker;
 use tsrs_core::P;
 
-use super::stmt::flat as flat_max;
+use super::stmt::{Access, flat as flat_max};
+use super::summary::Summaries;
 use super::taint_model::*;
 use crate::extract::modules::{imported_package, package_of_declaration};
 use crate::extract::program::Project;
@@ -28,7 +29,7 @@ pub const TYPE_TAINT_CONFIDENCE: f64 = 0.9;
 /// What a branch can change and a join merges: the variables, the receiver and the pinned chains.
 #[derive(Clone)]
 struct State {
-    env: HashMap<P<Symbol>, Val>,
+    env: indexmap::IndexMap<P<Symbol>, Val>,
     slf: Val,
     pinned: HashSet<String>,
 }
@@ -37,7 +38,7 @@ struct Ctx {
     func: N,
     file: String,
     fn_start: usize,
-    env: HashMap<P<Symbol>, Val>,
+    env: indexmap::IndexMap<P<Symbol>, Val>,
     /// The receiver: what its properties hold, written through this.x.
     slf: Val,
     frames: Vec<Frame>,
@@ -52,30 +53,17 @@ struct Ctx {
     callback_runs: HashMap<N, (String, Val)>,
 }
 
-/// What a run of a function yields: its return value, and its receiver afterwards (a constructor's new object).
-#[derive(Clone)]
-struct Run {
-    ret: Val,
-    slf: Val,
-}
+/// The summaries of the functions the roots of one compiler program reached.
+pub type TsSummaries = Summaries<Run>;
 
-/// A memoized run, and whether the depth limit cut it (or a run it reused) short when it ran at depth.
-struct Memo {
-    run: Run,
-    depth: usize,
-    truncated: bool,
+pub fn summaries() -> TsSummaries {
+    Summaries::new(MAX_DEPTH)
 }
 
 #[derive(Clone, Copy)]
 enum Root {
     Id(N),
     This,
-}
-
-/// A property path from a variable or this: o.a.b, this.x, o["k"]; None for computed keys and call results.
-struct Access {
-    root: Root,
-    path: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -183,7 +171,7 @@ fn chain_of(e: N) -> Option<String> {
     }
 }
 
-fn access_of(e: N) -> Option<Access> {
+fn access_of(e: N) -> Option<Access<Root>> {
     let x = unwrap(e);
     match x.kind() {
         Kind::Identifier => {
@@ -297,7 +285,7 @@ fn param_source<'c>(cfg: &'c CompiledTaint, p: N, lang: &str) -> Option<&'c [Str
 }
 
 fn language_of_file(file: &str) -> &'static str {
-    if crate::re!(r"\.[cm]?jsx?$").test(file) {
+    if skim_core::re!(r"\.[cm]?jsx?$").test(file) {
         "javascript"
     } else {
         "typescript"
@@ -401,10 +389,6 @@ fn static_prefix(e: N) -> String {
     }
 }
 
-fn same(a: &Val, b: &Val) -> bool {
-    Rc::ptr_eq(&a.taint, &b.taint) && Rc::ptr_eq(&a.fields, &b.fields)
-}
-
 /// The state after code that may have reached it in any of states: each variable may hold any of its values; a chain stays pinned only if pinned in all.
 fn join_states(states: Vec<State>, fallback: &State) -> State {
     match states.len() {
@@ -412,31 +396,8 @@ fn join_states(states: Vec<State>, fallback: &State) -> State {
         1 => return states.into_iter().next().unwrap(),
         _ => {}
     }
-    let mut keys: Vec<P<Symbol>> = Vec::new();
-    let mut seen = HashSet::new();
-    for st in &states {
-        for k in st.env.keys() {
-            if seen.insert(*k) {
-                keys.push(*k);
-            }
-        }
-    }
-    let mut env = HashMap::new();
-    for s in keys {
-        let vs: Vec<Option<&Val>> = states.iter().map(|st| st.env.get(&s)).collect();
-        let first = vs[0];
-        let v = match first {
-            Some(f) if vs.iter().all(|v| v.is_some_and(|v| same(v, f))) => f.clone(),
-            _ => join_opt(&vs),
-        };
-        env.insert(s, v);
-    }
-    let selfs: Vec<&Val> = states.iter().map(|st| &st.slf).collect();
-    let slf = if selfs.iter().all(|v| same(v, selfs[0])) {
-        selfs[0].clone()
-    } else {
-        join_vals(&selfs)
-    };
+    let env = join_bindings(states.iter().map(|s| &s.env));
+    let slf = join_vals(&states.iter().map(|s| &s.slf).collect::<Vec<_>>());
     let pinned = states[0]
         .pinned
         .iter()
@@ -451,8 +412,7 @@ pub struct TsTaintAnalyzer<'a> {
     project: &'a Project,
     checker: &'a mut Checker,
     pub hits: Vec<TaintHit>,
-    memo: HashMap<String, Memo>,
-    active: HashSet<String>,
+    sums: &'a mut TsSummaries,
     /// Runs cut short by the depth limit so far: a run that saw one may miss hits a shallower call would find.
     truncations: usize,
 }
@@ -462,16 +422,27 @@ fn node_pos(n: N) -> u32 {
 }
 
 impl<'a> TsTaintAnalyzer<'a> {
-    pub fn new(cfg: &'a CompiledTaint, project: &'a Project, checker: &'a mut Checker) -> Self {
+    /// An analyzer of one file; sums is the store of the compiler program the file belongs to.
+    pub fn new(
+        cfg: &'a CompiledTaint,
+        project: &'a Project,
+        checker: &'a mut Checker,
+        sums: &'a mut TsSummaries,
+    ) -> Self {
+        sums.begin_file();
         TsTaintAnalyzer {
             cfg,
             project,
             checker,
             hits: Vec::new(),
-            memo: HashMap::new(),
-            active: HashSet::new(),
+            sums,
             truncations: 0,
         }
+    }
+
+    /// The files this file's analysis read: its own functions' and those of every callee it ran.
+    pub fn walked(&self) -> Vec<String> {
+        self.sums.walked().iter().cloned().collect()
     }
 
     fn source_taint(&self, rules: &[String], n: N, file: &str) -> Taint {
@@ -489,8 +460,9 @@ impl<'a> TsTaintAnalyzer<'a> {
     }
 
     /// Analyzes a function with the given parameter values and receiver; returns its return value and its receiver
-    /// afterwards. A constructor parameter property (constructor(private name: string)) writes this.name. A memoized
-    /// run's hits are already in this file's hits; a run the depth limit cut short is redone from a shallower call.
+    /// afterwards. A constructor parameter property (constructor(private name: string)) writes this.name. A summary
+    /// of the same run (see summary.rs) stands for the walk, its hits already or now in this file's; a run the depth
+    /// limit cut short is redone from a shallower call.
     fn analyze(&mut self, func: N, file: &str, params: &[Val], frames: &[Frame], slf: Val) -> Run {
         let key = format!(
             "{file}:{}:{}:{}",
@@ -502,30 +474,39 @@ impl<'a> TsTaintAnalyzer<'a> {
                 .join("|"),
             val_key(Some(&slf))
         );
-        if let Some(done) = self.memo.get(&key)
-            && (!done.truncated || frames.len() >= done.depth)
-        {
-            let run = done.run.clone();
+        let ident = format!(
+            "{file}:{}:{}:{}",
+            node_pos(func),
+            params
+                .iter()
+                .map(|p| val_ident(Some(p)))
+                .collect::<Vec<_>>()
+                .join("|"),
+            val_ident(Some(&slf))
+        );
+        if let Some(done) = self.sums.lookup(&key, &ident, frames, &mut self.hits) {
             if done.truncated {
                 self.truncations += 1;
             }
-            return run;
+            return done.run;
         }
         // a recursive or too deep call is not followed: it leaves its receiver as it was
-        if self.active.contains(&key) {
+        if self.sums.is_active(&key) {
+            self.sums.cut();
             return Run { ret: clean(), slf };
         }
         if frames.len() >= MAX_DEPTH {
             self.truncations += 1;
+            self.sums.cut();
             return Run { ret: clean(), slf };
         }
-        self.active.insert(key.clone());
+        self.sums.enter(&key, file);
         let cuts = self.truncations;
         let mut ctx = Ctx {
             func,
             file: file.to_string(),
             fn_start: line(func),
-            env: HashMap::new(),
+            env: indexmap::IndexMap::new(),
             slf,
             frames: frames.to_vec(),
             ret: clean(),
@@ -560,18 +541,17 @@ impl<'a> TsTaintAnalyzer<'a> {
             let v = self.value(skip_cast(body), &mut ctx);
             ctx.ret = join_vals(&[&ctx.ret, &v]);
         }
-        self.active.remove(&key);
         let run = Run {
             ret: ctx.ret,
             slf: ctx.slf,
         };
-        self.memo.insert(
-            key,
-            Memo {
-                run: run.clone(),
-                depth: frames.len(),
-                truncated: self.truncations > cuts,
-            },
+        self.sums.finish(
+            &key,
+            ident,
+            run.clone(),
+            frames,
+            self.truncations > cuts,
+            false,
         );
         run
     }
@@ -656,21 +636,7 @@ impl<'a> TsTaintAnalyzer<'a> {
         let step = map_val(v, |t| through(t, &note));
         if let Some(a) = access_of(target) {
             let cur = self.root_value(a.root, ctx);
-            let path = a.path.join(".");
-            let next = if a.path.is_empty() {
-                if merge {
-                    join_vals(&[&cur, &step])
-                } else {
-                    step
-                }
-            } else {
-                let w = if merge {
-                    join_vals(&[&at(&cur, &path), &step])
-                } else {
-                    step
-                };
-                put(&cur, &path, &w)
-            };
+            let next = a.write(&cur, &step, merge);
             self.set_root(a.root, next, ctx);
             return;
         }
@@ -717,7 +683,7 @@ impl<'a> TsTaintAnalyzer<'a> {
                 }
                 if let Some(a) = access_of(e) {
                     let rv = self.root_value(a.root, ctx);
-                    return at(&rv, &a.path.join("."));
+                    return a.read(rv);
                 }
                 return val(self.eval(skip_cast(e.expression().expect("object")), ctx));
             }
@@ -922,6 +888,13 @@ impl<'a> TsTaintAnalyzer<'a> {
                 .iter()
                 .copied()
                 .find(|m| m.kind() == Kind::Constructor && m.body().is_some());
+        }
+        // the declaration decides whether the call is followed, so its file is read even when it has no body
+        if let Some(d) = d
+            && let Some(file) = self.project.rel_path(sf_of(d).file_name())
+            && self.project.is_project_file(&file)
+        {
+            self.sums.touch(&file);
         }
         let d = d.filter(|d| has_body(*d))?;
         let file = self.project.rel_path(sf_of(d).file_name())?;
@@ -1546,7 +1519,7 @@ impl<'a> TsTaintAnalyzer<'a> {
             fn_start: ctx.fn_start,
             at: start_line,
         });
-        self.hits.push(TaintHit {
+        let hit = TaintHit {
             rule: rule.to_string(),
             trace: (**trace).clone(),
             sink: Sink {
@@ -1558,7 +1531,9 @@ impl<'a> TsTaintAnalyzer<'a> {
             frames,
             source: "type",
             confidence: TYPE_TAINT_CONFIDENCE,
-        });
+        };
+        self.sums.record(&hit);
+        self.hits.push(hit);
     }
 }
 

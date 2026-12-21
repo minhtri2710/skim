@@ -8,8 +8,8 @@ use std::path::Path;
 
 use targets::{ConfigLocation, Scope, TARGETS, location, marker_dirs};
 
-use crate::js::{self, Value};
 use crate::npath;
+use skim_core::js::{self, Value};
 
 pub const BACKUP_SUFFIX: &str = ".skim-bak";
 /// Instruction files that get a usage line when they already exist; skim never creates them.
@@ -340,7 +340,9 @@ pub fn apply_changes(changes: &[Change]) -> Result<(), String> {
         let backup = format!("{}{BACKUP_SUFFIX}", c.file);
         if Path::new(&c.file).exists() && !Path::new(&backup).exists() && c.action != Action::Delete
         {
-            std::fs::copy(&c.file, &backup).map_err(|e| format!("{}: {e}", c.file))?;
+            let orig = std::fs::read(&c.file).map_err(|e| format!("{}: {e}", c.file))?;
+            crate::fsx::write_atomic(Path::new(&backup), &orig)
+                .map_err(|e| format!("{}: {e}", c.file))?;
         }
         if c.action == Action::Delete {
             std::fs::remove_file(&c.file).map_err(|e| format!("{}: {e}", c.file))?;
@@ -349,8 +351,11 @@ pub fn apply_changes(changes: &[Change]) -> Result<(), String> {
         if let Some(dir) = Path::new(&c.file).parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        std::fs::write(&c.file, c.text.as_deref().unwrap_or_default())
-            .map_err(|e| format!("{}: {e}", c.file))?;
+        crate::fsx::write_atomic(
+            Path::new(&c.file),
+            c.text.as_deref().unwrap_or_default().as_bytes(),
+        )
+        .map_err(|e| format!("{}: {e}", c.file))?;
     }
     Ok(())
 }

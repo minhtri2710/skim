@@ -2,26 +2,27 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::decide::provider::{Caps, PROVIDERS, System1, parse_questions};
 use crate::error::{Error, Result};
 use crate::graph::graph::{GraphFormat, GraphLevel, build_graph, graph_packet, render_graph};
 use crate::install::{
     BACKUP_SUFFIX, InstallOptions, apply_changes, describe_changes, plan_changes, server_command,
     targets::TARGETS,
 };
-use crate::js::{self, Value};
 use crate::nav::compare::compare;
+use crate::nav::contract::contract;
 use crate::nav::deps::deps;
 use crate::nav::discover::{DiscoverIn, DiscoverOptions, discover};
 use crate::nav::map::{DEFAULT_MAP_BUDGET, repo_map};
 use crate::nav::outline::outline;
 use crate::nav::overview::overview;
 use crate::nav::show::show;
+use crate::nav::surface::surface;
 use crate::npath;
 use crate::ops::{self, CheckOptions, ExploreDepth, ExploreOptions, Session, SliceMode};
-use crate::output::markdown::render_markdown;
-use crate::output::packet::{Packet, Surface, envelope, render_text};
 use crate::refs::refs::{is_ref_filter, refs};
 use crate::report::{data::report_data, render::render_report};
 use crate::review::ci::{CiOptions, ci};
@@ -29,41 +30,18 @@ use crate::review::review::{ReviewMode, review};
 use crate::rules::sarif::{SarifFinding, to_sarif};
 use crate::slice::graph::Direction;
 use crate::slice::slice::DEFAULT_DEPTH;
+use crate::slice::source::Compiler;
 use crate::store::{self, SKIM_DIR};
-use crate::usage::USAGE;
+use crate::telemetry::{self, Event, Outcome, Surface as TelemetrySurface};
+use crate::usage::{USAGE, command_help, command_names, recovery};
 use crate::watch::{DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, watch_loop};
+use skim_core::js;
+use skim_core::output::markdown::render_markdown;
+use skim_core::output::packet::{
+    MIN_BUDGET, Packet, Surface, estimate_tokens, render_json, render_text,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-const COMMANDS: &[&str] = &[
-    "index",
-    "explore",
-    "query",
-    "slice",
-    "context",
-    "refs",
-    "outline",
-    "show",
-    "discover",
-    "deps",
-    "overview",
-    "map",
-    "compare",
-    "graph",
-    "blast",
-    "review",
-    "check",
-    "triage",
-    "audit",
-    "ci",
-    "report",
-    "export",
-    "watch",
-    "mcp",
-    "install",
-    "uninstall",
-    "guide",
-];
 
 const VALUE_FLAGS: &[&str] = &[
     "root",
@@ -88,6 +66,16 @@ const VALUE_FLAGS: &[&str] = &[
     "target",
     "out",
     "kind",
+    "system1",
+    "questions",
+    "max-requests",
+    "max-tokens",
+    "goal",
+    "verify",
+    "check",
+    "timeout",
+    "max-runs",
+    "embed",
 ];
 
 fn usage<T>(message: impl Into<String>) -> Result<T> {
@@ -135,6 +123,18 @@ impl Args {
             Some(n) => Ok(n as usize),
             None => usage(format!("--{name} must be a positive integer")),
         }
+    }
+
+    /// --budget, at least MIN_BUDGET: a smaller budget cannot hold even an answer saying it is insufficient.
+    fn budget(&self) -> Result<Option<usize>> {
+        if !self.has("budget") {
+            return Ok(None);
+        }
+        let n = self.int("budget", MIN_BUDGET)?;
+        if n < MIN_BUDGET {
+            return usage(format!("--budget must be at least {MIN_BUDGET}"));
+        }
+        Ok(Some(n))
     }
 
     fn no_args(&self, max: usize) -> Result<()> {
@@ -221,7 +221,11 @@ fn parse_args(argv: &[String], cwd: &str) -> Result<Args> {
     })
 }
 
+/// The token estimate of what the command printed to stdout, for telemetry.
+static OUTPUT_TOKENS: AtomicUsize = AtomicUsize::new(0);
+
 fn out(text: &str) {
+    OUTPUT_TOKENS.fetch_add(estimate_tokens(text), Ordering::Relaxed);
     let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
@@ -282,18 +286,11 @@ fn emit(
     } else {
         Format::Text
     });
-    let budget = if args.has("budget") {
-        Some(args.int("budget", 1)?)
-    } else {
-        fallback_budget
-    };
+    let budget = args.budget()?.or(fallback_budget);
     match format {
-        Format::Json => out(&format!(
-            "{}\n",
-            envelope(packet, Surface::Cli, budget).to_json_pretty()
-        )),
+        Format::Json => out(&render_json(packet, Surface::Cli, budget)),
         Format::Markdown => out(&render_markdown(packet)),
-        _ => out(&format!("{}\n", render_text(packet, Surface::Cli, budget))),
+        _ => out(&render_text(packet, Surface::Cli, budget)),
     }
     Ok(code)
 }
@@ -302,21 +299,48 @@ fn emit_plain(args: &Args, packet: &Packet) -> Result<i32> {
     emit(args, packet, 0, None, None)
 }
 
-/// Read commands index incrementally first, so they never answer from stale facts.
-fn with_session(args: &Args, f: impl FnOnce(&Session) -> Result<i32>) -> Result<i32> {
+/// Commands that only read the index: they answer from one read snapshot of it.
+fn reads_only(command: &str) -> bool {
+    matches!(
+        command,
+        "explore"
+            | "outline"
+            | "show"
+            | "discover"
+            | "deps"
+            | "overview"
+            | "map"
+            | "graph"
+            | "contract"
+            | "surface"
+            | "compare"
+            | "context"
+            | "refs"
+            | "slice"
+            | "query"
+            | "terms"
+    )
+}
+
+/// Commands index incrementally first, so they never answer from stale facts. A read command answers from one read
+/// snapshot of the index; source text that changed after the refresh is stale (nothing of it is shown), and the
+/// command is answered again once after another refresh.
+fn with_session(args: &Args, f: impl Fn(&Session) -> Result<i32>) -> Result<i32> {
     let store = store::open(&args.root)?;
     let mut session = Session::new(&args.root, store)?;
     session.refresh()?;
-    f(&session)
-}
-
-fn array_len(packet: &Packet, key: &str) -> usize {
-    packet
-        .data
-        .as_object()
-        .and_then(|o| o.get(key))
-        .and_then(Value::as_array)
-        .map_or(0, <[Value]>::len)
+    let command = args.command.as_deref().unwrap_or_default();
+    if !reads_only(command) {
+        return f(&session);
+    }
+    let read = |s: &Session| s.store.transaction(|| f(s));
+    match read(&session) {
+        Err(Error::Stale(_)) => {
+            session.refresh()?;
+            read(&session)
+        }
+        r => r,
+    }
 }
 
 fn write_failure(op: &str, path: &str, e: &std::io::Error) -> Error {
@@ -333,7 +357,10 @@ fn run_watch(args: &Args) -> Result<i32> {
     let store = store::open(&args.root)?;
     let mut session = Session::new(&args.root, store)?;
     let log = |line: &str| err_out(&format!("skim watch: {line}\n"));
-    log(&format!("watching {} every {interval} ms", args.root));
+    log(&format!(
+        "watching {}: file system events, reconciling every {interval} ms",
+        args.root
+    ));
     // SAFETY: the handler only stores into an atomic.
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
@@ -400,13 +427,10 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                     ExploreDepth::NAMES.join(" or ")
                 ));
             };
-            let budget = if args.has("budget") {
-                args.int("budget", 1)?
-            } else {
-                depth.budget()
-            };
+            let budget = args.budget()?.unwrap_or(depth.budget());
             let packet = ops::explore(
                 session,
+                &Compiler::default(),
                 &ExploreOptions {
                     query: args.positionals.first().cloned(),
                     scope: args.string("scope")?.unwrap_or_default(),
@@ -440,7 +464,22 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
             };
             let query = args.one("query")?;
             let scope = args.string("scope")?.unwrap_or_default();
-            let packet = session.with_nav(|ctx| {
+            let embed = match args.string("embed")? {
+                Some(p)
+                    if args.has("regex")
+                        || !matches!(within, DiscoverIn::All | DiscoverIn::Code) =>
+                {
+                    return usage(format!(
+                        "--embed {p} ranks symbols: it takes no --regex, and --in code or all"
+                    ));
+                }
+                Some(p) => Some(embedder(args, &p)?),
+                None => {
+                    no_caps_without("--embed <ollama|openai>", args)?;
+                    None
+                }
+            };
+            let found = session.with_nav(|ctx| {
                 discover(
                     ctx,
                     query,
@@ -448,13 +487,17 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                         within,
                         regex: args.has("regex"),
                         scope: &scope,
+                        embed: embed.as_ref(),
                     },
                 )
             })?;
-            let hits = array_len(&packet, "symbols")
-                + array_len(&packet, "files")
-                + array_len(&packet, "text");
-            emit(args, &packet, i32::from(hits == 0), None, None)
+            emit(
+                args,
+                &found.packet,
+                i32::from(!found.has_matches),
+                None,
+                None,
+            )
         }
         "deps" => emit_plain(args, &session.with_nav(|ctx| deps(ctx, args.one("file")?))?),
         "overview" => {
@@ -465,7 +508,7 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
         "map" => {
             args.no_args(0)?;
             let focus = args.string("focus")?;
-            let budget = args.int("budget", DEFAULT_MAP_BUDGET)?;
+            let budget = args.budget()?.unwrap_or(DEFAULT_MAP_BUDGET);
             emit_plain(
                 args,
                 &session.with_nav(|ctx| repo_map(ctx, focus.as_deref(), budget))?,
@@ -510,11 +553,56 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                 None,
             )
         }
+        "embed" => {
+            let e = embedder(args, args.one("provider (ollama or openai)")?)?;
+            emit_plain(args, &crate::embed::run(session, &e)?)
+        }
+        "reproduce" => match (args.positionals.as_slice(), args.string("verify")?) {
+            ([prefix], None) => emit_plain(
+                args,
+                &crate::rules::reproduce::record(
+                    session,
+                    prefix,
+                    args.string("out")?
+                        .map(|o| npath::resolve(&[&npath::cwd(), &o]))
+                        .as_deref(),
+                    VERSION,
+                )?,
+            ),
+            ([], Some(path)) => {
+                let (packet, code) = crate::rules::reproduce::verify(
+                    session,
+                    &npath::resolve(&[&npath::cwd(), &path]),
+                    VERSION,
+                )?;
+                emit(args, &packet, code, None, None)
+            }
+            _ => usage("reproduce takes <finding-id-prefix> [--out path], or --verify <path>"),
+        },
+        "contract" => emit_plain(
+            args,
+            &session.with_nav(|ctx| contract(ctx, args.one("target")?))?,
+        ),
+        "surface" => {
+            args.no_args(0)?;
+            let scope = args.string("scope")?.unwrap_or_default();
+            emit_plain(args, &session.with_nav(|ctx| surface(ctx, &scope))?)
+        }
         "compare" => match args.positionals.as_slice() {
             [a, b] => emit_plain(args, &session.with_nav(|ctx| compare(ctx, a, b))?),
             _ => usage("compare takes two targets"),
         },
-        "context" => emit_plain(args, &ops::context(session, args.one("target")?)?),
+        "context" => {
+            let target = args.one("target")?;
+            emit_plain(
+                args,
+                &if args.has("brief") {
+                    ops::brief(session, &Compiler::default(), target)?
+                } else {
+                    ops::context(session, &Compiler::default(), target)?
+                },
+            )
+        }
         "refs" => {
             let kind = args.string("kind")?.unwrap_or_else(|| "all".into());
             if !is_ref_filter(&kind) {
@@ -538,6 +626,7 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                 args,
                 &ops::slice(
                     session,
+                    &Compiler::default(),
                     target,
                     mode,
                     args.int("depth", DEFAULT_DEPTH)?,
@@ -546,6 +635,11 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
             )
         }
         "query" => run_query(args, session),
+        "terms" => {
+            args.no_args(0)?;
+            let (packet, problems) = ops::terms(session)?;
+            emit(args, &packet, i32::from(problems), None, None)
+        }
         "blast" => {
             args.no_args(0)?;
             let format = format_flag(args, &[Format::Text, Format::Json, Format::Markdown])?;
@@ -584,6 +678,84 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                 )?,
             )
         }
+        "ask" => {
+            if args.positionals.is_empty() {
+                return usage(
+                    "ask takes one or more targets (file:line, file:start-end or file:symbol)",
+                );
+            }
+            let Some(s) = system1(args)? else {
+                return usage(format!(
+                    "ask sends source to a model: name the provider with --system1 <{}>",
+                    PROVIDERS.join("|")
+                ));
+            };
+            let Some(text) = args.string("questions")? else {
+                return usage(r#"ask needs --questions '[{"name":"q","predicate":"..."}]'"#);
+            };
+            let questions = parse_questions(s.provider, &text).map_err(Error::Usage)?;
+            let (packet, failed) = ops::ask(session, &s, &args.positionals, &questions)?;
+            emit(args, &packet, i32::from(failed > 0), None, None)
+        }
+        "radar" => {
+            let view = args.positionals.first().map_or("outliers", String::as_str);
+            let scope = args.string("scope")?.unwrap_or_default();
+            if view == "siblings" {
+                args.no_args(2)?;
+                if [
+                    "goal",
+                    "limit",
+                    "base",
+                    "head",
+                    "system1",
+                    "dry-run",
+                    "max-requests",
+                    "max-tokens",
+                ]
+                .iter()
+                .any(|f| args.has(f))
+                {
+                    return usage("radar siblings takes a target and --scope only");
+                }
+                let Some(target) = args.positionals.get(1) else {
+                    return usage("radar siblings needs the exemplar's target");
+                };
+                return emit_plain(args, &ops::radar_siblings(session, target, &scope)?);
+            }
+            args.no_args(1)?;
+            if view == "change" {
+                if args.has("goal") || args.has("limit") {
+                    return usage("radar change takes no --goal or --limit");
+                }
+                let (packet, failed) = ops::radar_change(
+                    session,
+                    args.string("base")?.as_deref(),
+                    args.string("head")?.as_deref(),
+                    &scope,
+                    system1(args)?.as_ref(),
+                )?;
+                return emit(args, &packet, i32::from(failed > 0), None, None);
+            }
+            if args.has("base") || args.has("head") {
+                return usage("radar --base and --head belong to the change view");
+            }
+            let goal = args.string("goal")?;
+            if goal.is_none() && args.has("limit") {
+                return usage("radar --limit needs --goal");
+            }
+            let limit = args.int("limit", ops::GOAL_LIMIT)?;
+            if limit > ops::MAX_GOAL_LIMIT {
+                return usage(format!("--limit must be at most {}", ops::MAX_GOAL_LIMIT));
+            }
+            let (packet, failed) = ops::radar(
+                session,
+                view,
+                &scope,
+                goal.as_deref().map(|g| (g, limit)),
+                system1(args)?.as_ref(),
+            )?;
+            emit(args, &packet, i32::from(failed > 0), None, None)
+        }
         "audit" => {
             args.no_args(0)?;
             let r = ops::audit(session, args.has("refresh"))?;
@@ -613,7 +785,7 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                 None => npath::join(&[&session.root, SKIM_DIR, "report.html"]),
             };
             let data = report_data(session, args.string("base")?.as_deref())?;
-            std::fs::write(&out_path, render_report(&data))
+            crate::fsx::write_atomic(Path::new(&out_path), render_report(&data).as_bytes())
                 .map_err(|e| write_failure("open", &out_path, &e))?;
             out(&format!("wrote {out_path}\n"));
             Ok(0)
@@ -628,7 +800,7 @@ fn run_read(command: &str, args: &Args, session: &Session) -> Result<i32> {
                 Some(o) => npath::resolve(&[&npath::cwd(), &o]),
                 None => npath::join(&[&session.root, SKIM_DIR, "index.scip"]),
             };
-            std::fs::write(&out_path, crate::export::scip_index(session)?)
+            crate::fsx::write_atomic(Path::new(&out_path), &crate::export::scip_index(session)?)
                 .map_err(|e| write_failure("open", &out_path, &e))?;
             out(&format!("wrote {out_path}\n"));
             Ok(0)
@@ -712,6 +884,48 @@ fn run_query(args: &Args, session: &Session) -> Result<i32> {
     }
 }
 
+/// The System-1 consent of this invocation: --system1 names the provider, the endpoint, model and key come from the
+/// process environment only, and the caps from --max-requests and --max-tokens. None without --system1; the other
+/// System-1 flags alone are an error, so nothing is ever enabled by implication.
+fn system1(args: &Args) -> Result<Option<System1>> {
+    let Some(provider) = args.string("system1")? else {
+        no_caps_without(&format!("--system1 <{}>", PROVIDERS.join("|")), args)?;
+        return Ok(None);
+    };
+    System1::consent(&provider, caps(args)?, args.has("dry-run"), &|k| {
+        std::env::var(k).ok()
+    })
+    .map(Some)
+    .map_err(Error::Usage)
+}
+
+/// --dry-run, --max-requests and --max-tokens bound a consent; without one they are a mistake.
+fn no_caps_without(consent: &str, args: &Args) -> Result<()> {
+    match ["dry-run", "max-requests", "max-tokens"]
+        .into_iter()
+        .find(|f| args.has(f))
+    {
+        Some(f) => usage(format!("--{f} needs {consent}")),
+        None => Ok(()),
+    }
+}
+
+fn caps(args: &Args) -> Result<Caps> {
+    let defaults = Caps::default();
+    Ok(Caps {
+        requests: args.int("max-requests", defaults.requests)?,
+        tokens: args.int("max-tokens", defaults.tokens)?,
+    })
+}
+
+/// The embedding consent of this invocation (skim embed <provider>, discover --embed <provider>).
+fn embedder(args: &Args, provider: &str) -> Result<crate::embed::Embedder> {
+    crate::embed::Embedder::consent(provider, caps(args)?, args.has("dry-run"), &|k| {
+        std::env::var(k).ok()
+    })
+    .map_err(Error::Usage)
+}
+
 fn run_check(args: &Args, session: &Session) -> Result<i32> {
     let format = format_flag(
         args,
@@ -726,7 +940,7 @@ fn run_check(args: &Args, session: &Session) -> Result<i32> {
     let result = ops::check(
         session,
         &CheckOptions {
-            hide_rejected: args.has("hide-rejected"),
+            system1: system1(args)?,
             all: args.has("all"),
             rule: args.string("rule")?,
             new_since: args.string("new-since")?,
@@ -768,10 +982,14 @@ fn run(args: &Args) -> Result<i32> {
         return Ok(if args.has("help") { 0 } else { 2 });
     };
     if args.has("help") {
-        out(USAGE);
-        return Ok(0);
+        out(&command_help(command).unwrap_or_else(|| recovery(Some(command))));
+        return Ok(if command_names().contains(&command) {
+            0
+        } else {
+            2
+        });
     }
-    if !COMMANDS.contains(&command) {
+    if !command_names().contains(&command) {
         return usage(format!("unknown command: {command}"));
     }
     match command {
@@ -801,13 +1019,32 @@ fn run(args: &Args) -> Result<i32> {
             args.no_args(0)?;
             run_install(args, command == "install")
         }
+        "telemetry" => {
+            let sub = match args.positionals.as_slice() {
+                [] => "status",
+                [s] => s.as_str(),
+                _ => return usage("telemetry takes one of status, on, off, clear"),
+            };
+            emit_plain(
+                args,
+                &crate::telemetry::command(
+                    sub,
+                    crate::telemetry::dir().as_deref(),
+                    &args.root,
+                    crate::telemetry::now_ms(),
+                )?,
+            )
+        }
         _ => with_session(args, |session| run_read(command, args, session)),
     }
 }
 
 /// blast reserves 0/1/2 for SAFE/WATCH/BREAKING and check 0/1 for its findings, so all their failures exit 3.
 fn failure_exit_code(command: Option<&str>, err: &Error) -> i32 {
-    if matches!(command, Some("blast" | "check" | "review" | "ci" | "audit")) {
+    if matches!(
+        command,
+        Some("blast" | "check" | "review" | "ci" | "audit" | "ask")
+    ) {
         return 3;
     }
     if matches!(err, Error::Usage(_) | Error::Target(_)) {
@@ -819,25 +1056,65 @@ fn failure_exit_code(command: Option<&str>, err: &Error) -> i32 {
 
 /// Runs the command line and returns the process exit code.
 pub fn main(argv: Vec<String>) -> i32 {
+    let started = std::time::Instant::now();
     let first_positional = argv.iter().find(|a| !a.starts_with("--")).cloned();
-    let code = match parse_args(&argv, &npath::cwd()) {
-        Err(err) => report_failure(first_positional.as_deref(), &err),
+    let (root, command, outcome, code) = match parse_args(&argv, &npath::cwd()) {
+        Err(err) => {
+            let code = report_failure(first_positional.as_deref(), &err);
+            (None, None, Outcome::of(&err), code)
+        }
         Ok(args) => match run(&args) {
-            Ok(code) => code,
-            Err(err) => report_failure(
-                args.command.as_deref().or(first_positional.as_deref()),
-                &err,
+            Ok(code) => (
+                Some(args.root.clone()),
+                args.command.clone(),
+                Outcome::Ok,
+                code,
             ),
+            Err(err) => {
+                let code = report_failure(
+                    args.command.as_deref().or(first_positional.as_deref()),
+                    &err,
+                );
+                (
+                    Some(args.root.clone()),
+                    args.command.clone(),
+                    Outcome::of(&err),
+                    code,
+                )
+            }
         },
     };
     let _ = std::io::stdout().flush();
+    // mcp records each tool call itself; telemetry records nothing about itself
+    if let Some(root) = root
+        && !matches!(command.as_deref(), Some("mcp" | "telemetry"))
+    {
+        let event = Event {
+            surface: TelemetrySurface::Cli,
+            command: command
+                .as_deref()
+                .and_then(|c| command_names().into_iter().find(|n| *n == c))
+                .unwrap_or("other"),
+            outcome,
+            exit: code,
+            duration_ms: started.elapsed().as_millis() as u64,
+            tokens: OUTPUT_TOKENS.load(Ordering::Relaxed) as u64,
+        };
+        // recording never changes the command's result
+        let _ = telemetry::record(
+            telemetry::dir().as_deref(),
+            &root,
+            &event,
+            telemetry::now_ms(),
+        );
+    }
     code
 }
 
 fn report_failure(command: Option<&str>, err: &Error) -> i32 {
     err_out(&format!("skim: {err}\n"));
     if matches!(err, Error::Usage(_)) {
-        err_out(USAGE);
+        err_out(&recovery(command));
     }
     failure_exit_code(command, err)
 }

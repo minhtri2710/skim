@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::js::Value;
+use skim_core::js::Value;
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

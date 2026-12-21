@@ -2,9 +2,9 @@
 //! heuristics. Every check is its own rule id.
 
 use super::{ScanHit, basename, redact};
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
-use crate::yaml::{self, Item, Node, SVal, compose::sval_display};
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::yaml::{self, Kind, Node};
 
 pub const TERRAFORM_CAVEAT: &str = "Terraform checks are line and block heuristics, not an HCL evaluation: variables, modules and computed values are not resolved";
 
@@ -92,7 +92,7 @@ fn floating_tag(image: &str) -> Option<&'static str> {
 }
 
 fn secret_name(key: &str) -> bool {
-    crate::re!(
+    skim_core::re!(
         r"(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)",
         "i"
     )
@@ -100,7 +100,7 @@ fn secret_name(key: &str) -> bool {
 }
 
 fn lines(text: &str) -> Vec<String> {
-    crate::re!(r"\r?\n")
+    skim_core::re!(r"\r?\n")
         .split(text)
         .into_iter()
         .map(Option::unwrap_or_default)
@@ -118,7 +118,8 @@ fn split_ws(s: &str, re: &JsRegex) -> Vec<String> {
 
 pub fn is_dockerfile(file: &str) -> bool {
     let name = basename(file);
-    crate::re!(r"^(Dockerfile|Containerfile)(\..+)?$").test(name) || name.ends_with(".dockerfile")
+    skim_core::re!(r"^(Dockerfile|Containerfile)(\..+)?$").test(name)
+        || name.ends_with(".dockerfile")
 }
 
 struct Instruction {
@@ -146,7 +147,7 @@ fn instructions(text: &str) -> Vec<Instruction> {
         });
         if !t.ends_with('\\') {
             let (line, text) = cur.take().unwrap();
-            if let Some(m) = crate::re!(r"^(\w+)\s*(.*)$", "s").exec(&text) {
+            if let Some(m) = skim_core::re!(r"^(\w+)\s*(.*)$", "s").exec(&text) {
                 out.push(Instruction {
                     line,
                     op: js::to_upper(&m.get(1).unwrap_or_default()),
@@ -166,7 +167,7 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
     for ins in instructions(text) {
         match ins.op.as_str() {
             "FROM" => {
-                let words: Vec<String> = split_ws(&ins.args, crate::re!(r"\s+"))
+                let words: Vec<String> = split_ws(&ins.args, skim_core::re!(r"\s+"))
                     .into_iter()
                     .filter(|w| !w.starts_with("--"))
                     .collect();
@@ -192,16 +193,16 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                 }
             }
             "USER" => {
-                let name = split_ws(&ins.args, crate::re!(r"[\s:]"))
+                let name = split_ws(&ins.args, skim_core::re!(r"[\s:]"))
                     .into_iter()
                     .next()
                     .unwrap_or_default();
                 user = Some((ins.line, name));
             }
             "ADD" => {
-                if let Some(url) = split_ws(&ins.args, crate::re!(r"\s+"))
+                if let Some(url) = split_ws(&ins.args, skim_core::re!(r"\s+"))
                     .into_iter()
-                    .find(|w| crate::re!(r"^https?:\/\/").test(w))
+                    .find(|w| skim_core::re!(r"^https?:\/\/").test(w))
                 {
                     out.push(hit(
                         "docker-add-url",
@@ -213,7 +214,7 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                 }
             }
             "RUN" => {
-                if crate::re!(r"\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
+                if skim_core::re!(r"\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
                     .test(&ins.args)
                 {
                     out.push(hit(
@@ -258,7 +259,7 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
 }
 
 fn flat_cmd(s: &str) -> String {
-    let t = crate::re!(r"\s+", "g").replace_all(s, " ");
+    let t = skim_core::re!(r"\s+", "g").replace_all(s, " ");
     if js::utf16_len(&t) > 100 {
         format!("{}...", js::slice_utf16(&t, 0, 97))
     } else {
@@ -267,13 +268,13 @@ fn flat_cmd(s: &str) -> String {
 }
 
 fn unquote(s: &str) -> String {
-    crate::re!(r#"^(["'])(.*)\1$"#).replace_with(s, |m| m.get(2).unwrap_or_default())
+    skim_core::re!(r#"^(["'])(.*)\1$"#).replace_with(s, |m| m.get(2).unwrap_or_default())
 }
 
 /// ENV key=value pairs, or the legacy "ENV key value" form.
 fn env_pairs(args: &str) -> Vec<(String, String)> {
-    if !crate::re!(r"^[\w.-]+=").test(args) {
-        return match crate::re!(r"^([\w.-]+)\s+(.*)$").exec(args) {
+    if !skim_core::re!(r"^[\w.-]+=").test(args) {
+        return match skim_core::re!(r"^([\w.-]+)\s+(.*)$").exec(args) {
             Some(m) => vec![(
                 m.get(1).unwrap_or_default(),
                 unquote(js::trim(&m.get(2).unwrap_or_default())),
@@ -281,89 +282,67 @@ fn env_pairs(args: &str) -> Vec<(String, String)> {
             None => vec![],
         };
     }
-    super::secrets::match_all(crate::re!(r#"([\w.-]+)=("[^"]*"|'[^']*'|\S*)"#, "g"), args)
-        .iter()
-        .map(|m| {
-            (
-                m.get(1).unwrap_or_default(),
-                unquote(&m.get(2).unwrap_or_default()),
-            )
-        })
-        .collect()
+    super::secrets::match_all(
+        skim_core::re!(r#"([\w.-]+)=("[^"]*"|'[^']*'|\S*)"#, "g"),
+        args,
+    )
+    .iter()
+    .map(|m| {
+        (
+            m.get(1).unwrap_or_default(),
+            unquote(&m.get(2).unwrap_or_default()),
+        )
+    })
+    .collect()
 }
 
 // ---------------------------------------------------------------- YAML: docker-compose and Kubernetes
 
 pub fn is_compose_file(file: &str) -> bool {
-    crate::re!(r"^(docker-)?compose([.-][\w.-]+)?\.ya?ml$").test(basename(file))
+    skim_core::re!(r"^(docker-)?compose([.-][\w.-]+)?\.ya?ml$").test(basename(file))
 }
 
 fn get<'a>(node: Option<&'a Node>, key: &str) -> Option<&'a Node> {
     node?.get(key)
 }
 
-fn scalar(node: Option<&Node>) -> Option<&SVal> {
-    node?.scalar().map(|s| &s.value)
+fn scalar(node: Option<&Node>) -> Option<&Value> {
+    node?.scalar()
 }
 
 /// String(scalar(node) ?? "").
 fn scalar_string(node: Option<&Node>) -> String {
     match scalar(node) {
-        None | Some(SVal::Null) => String::new(),
-        Some(v) => sval_display(v),
+        None | Some(Value::Null) => String::new(),
+        Some(v) => js::to_display(v),
     }
 }
 
 fn is_true(node: Option<&Node>) -> bool {
-    matches!(scalar(node), Some(SVal::Bool(true)))
+    matches!(scalar(node), Some(Value::Bool(true)))
 }
 
 fn items(node: Option<&Node>) -> Vec<Option<&Node>> {
-    node.and_then(Node::seq_items)
-        .unwrap_or_default()
-        .iter()
-        .map(|i| match i {
-            Item::Node(n) => Some(n),
-            Item::Pair(_) => None,
-        })
-        .collect()
-}
-
-fn entries(node: Option<&Node>) -> Vec<(String, Option<&Node>)> {
-    node.and_then(Node::map_items)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| (scalar_string(p.key.as_ref()), p.value.as_ref()))
-        .collect()
-}
-
-struct Lines {
-    parsed: yaml::Parsed,
-}
-
-impl Lines {
-    fn new(text: &str) -> Lines {
-        Lines {
-            parsed: yaml::parse_all_documents(text, yaml::Options { unique_keys: false }),
-        }
+    match node.map(|n| &*n.kind) {
+        Some(Kind::Seq(items)) => items.iter().map(Some).collect(),
+        _ => Vec::new(),
     }
-    fn of(&self, node: Option<&Node>, fallback: i64) -> i64 {
-        match node {
-            Some(n) => self.parsed.lines.line_pos(n.range[0]).line as i64,
-            None => fallback,
-        }
-    }
+}
+
+fn line(node: Option<&Node>, fallback: i64) -> i64 {
+    node.map_or(fallback, |n| n.line as i64)
 }
 
 pub fn scan_compose(file: &str, text: &str) -> Vec<ScanHit> {
     let mut out = Vec::new();
-    let y = Lines::new(text);
-    for doc in &y.parsed.docs {
-        if !doc.errors.is_empty() {
+    for doc in yaml::manifests(text) {
+        let Some(services) = doc.get("services") else {
             continue;
-        }
-        for (name, svc) in entries(get(doc.contents.as_ref(), "services")) {
-            let at = |n: Option<&Node>| y.of(n, y.of(svc, 1));
+        };
+        for (key, value) in services.entries() {
+            let name = scalar_string(Some(key));
+            let svc = Some(value);
+            let at = |n: Option<&Node>| line(n, line(svc, 1));
             let service = || vec![("service", s(&name))];
             let privileged = get(svc, "privileged");
             if is_true(privileged) {
@@ -376,7 +355,7 @@ pub fn scan_compose(file: &str, text: &str) -> Vec<ScanHit> {
                 ));
             }
             let network = get(svc, "network_mode");
-            if matches!(scalar(network), Some(SVal::Str(n)) if n == "host") {
+            if matches!(scalar(network), Some(Value::String(n)) if n == "host") {
                 out.push(hit(
                     "compose-host-network",
                     file,
@@ -386,7 +365,7 @@ pub fn scan_compose(file: &str, text: &str) -> Vec<ScanHit> {
                 ));
             }
             for v in items(get(svc, "volumes")) {
-                let source = if v.is_some_and(Node::is_map) {
+                let source = if v.is_some_and(|n| matches!(&*n.kind, Kind::Map(_))) {
                     scalar_string(get(v, "source"))
                 } else {
                     scalar_string(v)
@@ -435,29 +414,25 @@ fn pod_spec<'a>(doc: Option<&'a Node>, kind: &str) -> Option<&'a Node> {
 
 pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
     let mut out = Vec::new();
-    let y = Lines::new(text);
-    for doc in &y.parsed.docs {
-        if !doc.errors.is_empty() {
-            continue;
-        }
-        let root = doc.contents.as_ref();
+    for doc in yaml::manifests(text) {
+        let root = Some(&doc);
         let kind = scalar_string(get(root, "kind"));
         if scalar(get(root, "apiVersion")).is_none() || !WORKLOADS.contains(&kind.as_str()) {
             continue;
         }
         let name = match scalar(get(get(root, "metadata"), "name")) {
-            None | Some(SVal::Null) => "?".to_string(),
-            Some(v) => sval_display(v),
+            None | Some(Value::Null) => "?".to_string(),
+            Some(v) => js::to_display(v),
         };
         let or_q = |n: Option<&Node>| match scalar(n) {
-            None | Some(SVal::Null) => "?".to_string(),
-            Some(v) => sval_display(v),
+            None | Some(Value::Null) => "?".to_string(),
+            Some(v) => js::to_display(v),
         };
         let Some(spec) = pod_spec(root, &kind) else {
             continue;
         };
         let spec = Some(spec);
-        let spec_line = y.of(spec, 1);
+        let spec_line = line(spec, 1);
         let pod_non_root = is_true(get(get(spec, "securityContext"), "runAsNonRoot"));
         for v in items(get(spec, "volumes")) {
             if let Some(hp) = get(v, "hostPath") {
@@ -469,7 +444,7 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
                 out.push(hit(
                     "k8s-host-path",
                     file,
-                    y.of(Some(hp), spec_line),
+                    line(Some(hp), spec_line),
                     &detail,
                     vec![("workload", s(&name))],
                 ));
@@ -480,7 +455,7 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
         for c in containers {
             let cname = or_q(get(c, "name"));
             let at = format!("{kind} {name} container {cname}");
-            let c_line = y.of(c, spec_line);
+            let c_line = line(c, spec_line);
             let wc = || vec![("workload", s(&name)), ("container", s(&cname))];
             let sc = get(c, "securityContext");
             let privileged = get(sc, "privileged");
@@ -488,17 +463,17 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
                 out.push(hit(
                     "k8s-privileged",
                     file,
-                    y.of(privileged, c_line),
+                    line(privileged, c_line),
                     &at,
                     wc(),
                 ));
             }
             let esc = get(sc, "allowPrivilegeEscalation");
-            if !matches!(scalar(esc), Some(SVal::Bool(false))) {
+            if !matches!(scalar(esc), Some(Value::Bool(false))) {
                 out.push(hit(
                     "k8s-privilege-escalation",
                     file,
-                    y.of(esc, c_line),
+                    line(esc, c_line),
                     &at,
                     wc(),
                 ));
@@ -518,7 +493,7 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
                 out.push(hit(
                     "k8s-latest-image",
                     file,
-                    y.of(image, c_line),
+                    line(image, c_line),
                     &format!("{at} uses {reference}"),
                     extra,
                 ));
@@ -543,13 +518,13 @@ fn blocks(text: &str) -> Vec<Block> {
     let mut stack: Vec<usize> = Vec::new();
     for (i, raw) in lines(text).iter().enumerate() {
         let n = i as i64 + 1;
-        let code = crate::re!(r#""(?:[^"\\]|\\.)*""#, "g").replace_all(raw, "\"\"");
-        let code = crate::re!(r"(#|\/\/).*$").replace_first(&code, "");
+        let code = skim_core::re!(r#""(?:[^"\\]|\\.)*""#, "g").replace_all(raw, "\"\"");
+        let code = skim_core::re!(r"(#|\/\/).*$").replace_first(&code, "");
         for b in &stack {
             all[*b].lines.push((n, raw.clone()));
         }
-        let open = crate::re!(r#"^\s*([\w-]+(?:\s+"[^"]*")*)\s*\{\s*$"#)
-            .exec(&crate::re!(r"(#|\/\/).*$").replace_first(raw, ""));
+        let open = skim_core::re!(r#"^\s*([\w-]+(?:\s+"[^"]*")*)\s*\{\s*$"#)
+            .exec(&skim_core::re!(r"(#|\/\/).*$").replace_first(raw, ""));
         let mut depth: i64 = 0;
         for ch in code.chars() {
             depth += match ch {
@@ -560,7 +535,7 @@ fn blocks(text: &str) -> Vec<Block> {
         }
         if let (Some(open), 1) = (&open, depth) {
             let head = super::secrets::match_all(
-                crate::re!(r#""([^"]*)"|([\w-]+)"#, "g"),
+                skim_core::re!(r#""([^"]*)"|([\w-]+)"#, "g"),
                 &open.get(1).unwrap_or_default(),
             )
             .iter()
@@ -587,7 +562,7 @@ fn attr(b: &Block, name: &str) -> Option<(i64, String)> {
         if let Some(m) = re.exec(text) {
             return Some((
                 *n,
-                crate::re!(r#"^"(.*)"$"#).replace_with(&m.get(1).unwrap_or_default(), |c| {
+                skim_core::re!(r#"^"(.*)"$"#).replace_with(&m.get(1).unwrap_or_default(), |c| {
                     c.get(1).unwrap_or_default()
                 }),
             ));
@@ -615,7 +590,7 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
         let head = |i: usize| b.head.get(i).map(String::as_str);
         if let Some((n, acl)) = attr(&b, "acl")
             && head(0) == Some("resource")
-            && crate::re!(r"^public-read(-write)?$").test(&acl)
+            && skim_core::re!(r"^public-read(-write)?$").test(&acl)
         {
             out.push(hit(
                 "tf-public-s3",
@@ -646,12 +621,12 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
             }
         }
         let ingress = head(0) == Some("ingress")
-            || crate::re!(r"security_group_rule$|ingress_rule$").test(head(1).unwrap_or(""));
+            || skim_core::re!(r"security_group_rule$|ingress_rule$").test(head(1).unwrap_or(""));
         let type_ok = head(1) != Some("aws_security_group_rule")
             || attr(&b, "type").is_some_and(|(_, v)| v == "ingress");
         if ingress && type_ok {
             let open = b.lines.iter().find(|(_, t)| {
-                t.contains("cidr") && crate::re!(r#""0\.0\.0\.0\/0"|"::\/0""#).test(t)
+                t.contains("cidr") && skim_core::re!(r#""0\.0\.0\.0\/0"|"::\/0""#).test(t)
             });
             if let Some((n, _)) = open
                 && let Some(port) = covers_admin_port(&b)
@@ -672,15 +647,15 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
         }
         if matches!(head(0), Some("resource" | "data")) {
             for (n, t) in &b.lines {
-                if let Some(m) = crate::re!(r"^\s*(encrypted|storage_encrypted|encryption_enabled|enable_encryption|at_rest_encryption_enabled|encrypt_at_rest)\s*=\s*false\b").exec(t) {
+                if let Some(m) = skim_core::re!(r"^\s*(encrypted|storage_encrypted|encryption_enabled|enable_encryption|at_rest_encryption_enabled|encrypt_at_rest)\s*=\s*false\b").exec(t) {
                     out.push(hit("tf-unencrypted-storage", file, *n, &format!("{label} {} = false", m.get(1).unwrap_or_default()), vec![]));
                 }
             }
             let action = b.lines.iter().find(|(_, t)| {
-                crate::re!(r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#, "i").test(t)
+                skim_core::re!(r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#, "i").test(t)
             });
             let resource = b.lines.iter().any(|(_, t)| {
-                crate::re!(r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#, "i").test(t)
+                skim_core::re!(r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#, "i").test(t)
             });
             if let (Some((n, _)), true) = (action, resource) {
                 out.push(hit(
@@ -698,5 +673,25 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
 
 /// True for YAML files that may hold Kubernetes manifests (checked per document by apiVersion and kind).
 pub fn is_yaml(file: &str) -> bool {
-    crate::re!(r"\.ya?ml$").test(file)
+    skim_core::re!(r"\.ya?ml$").test(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_services_and_multiple_manifests_retain_source_lines() {
+        let src = "services:\n  api: {privileged: true}\n  api: {network_mode: host}\n---\napiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: app\n      securityContext: {privileged: true}\n";
+        let compose = scan_compose("compose.yaml", src);
+        assert_eq!(compose.iter().map(|h| h.line).collect::<Vec<_>>(), [2, 3]);
+        let pod = scan_kubernetes("pod.yaml", src);
+        assert_eq!(
+            pod.iter()
+                .find(|h| h.rule_id == "iac:k8s-privileged")
+                .unwrap()
+                .line,
+            10
+        );
+    }
 }

@@ -4,15 +4,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::context::NavContext;
-use crate::blast::git::{path_map, untracked_files};
-use crate::error::{Result, target};
-use crate::git::{GitError, git, repo_of};
-use crate::js::{self, Value};
+use crate::blast::git::{Revision, diff, path_map};
+use crate::error::Result;
+use crate::git::{GitError, repo_of};
 use crate::lang::occurrences::is_ref_language;
-use crate::output::packet::{
-    EvidenceSource, NextStep, Packet, Section, Surface, estimate_tokens, obj, render_text,
+use crate::slice::target::{display_target, resolve_target};
+use skim_core::js::{self, Value};
+use skim_core::output::packet::{
+    EvidenceSource, Item, NextStep, Packet, Section, Surface, estimate_tokens, obj, render_text,
 };
-use crate::slice::target::{display_target, normalize_file, resolve_target};
 
 pub const DEFAULT_MAP_BUDGET: usize = 1024;
 /// Below the usual 0.85: shorter walks keep a focused map on the focus and its direct neighbors.
@@ -53,29 +53,14 @@ fn changed_files(ctx: &NavContext) -> Result<Vec<String>> {
     let attempt = || -> std::result::Result<Vec<String>, GitError> {
         let repo = repo_of(&ctx.workspace.root)?;
         let paths = path_map(ctx.workspace, &repo);
-        let mut args = vec![
-            "-c",
-            "core.quotepath=off",
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "HEAD",
-        ];
-        args.extend(paths.scope());
-        let mut out: Vec<String> = git(&repo.top, &args)?
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .filter_map(|f| paths.to_logical(f))
-            .collect();
-        out.extend(untracked_files(&repo, &paths)?);
-        let mut set: Vec<String> = out
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        js::sort_strings(&mut set);
-        Ok(set)
+        let set: std::collections::BTreeSet<String> =
+            diff(&repo, &paths, "HEAD", &Revision::Worktree)?
+                .into_iter()
+                .filter_map(|d| d.new_path.or(d.old_path))
+                .collect();
+        let mut out: Vec<String> = set.into_iter().collect();
+        js::sort_strings(&mut out);
+        Ok(out)
     };
     match attempt() {
         Ok(v) => Ok(v),
@@ -271,22 +256,12 @@ pub fn repo_map(ctx: &NavContext, focus_text: Option<&str>, budget: usize) -> Re
     let mut focus_files: Vec<String> = Vec::new();
     let mut focus_symbols: HashSet<String> = HashSet::new();
     for t in &focus {
-        if t.contains(':') {
-            let s = resolve_target(store, ctx.workspace, t)?.symbol;
-            if !focus_files.contains(&s.file) {
-                focus_files.push(s.file.clone());
-            }
-            if s.kind != "module" {
-                focus_symbols.insert(s.id.clone());
-            }
-        } else {
-            let f = normalize_file(t, ctx.workspace);
-            if !is_node.contains(f.as_str()) {
-                return target(format!("\"{f}\" is not an indexed source file"));
-            }
-            if !focus_files.contains(&f) {
-                focus_files.push(f);
-            }
+        let s = resolve_target(store, ctx.workspace, t)?.symbol;
+        if !focus_files.contains(&s.file) {
+            focus_files.push(s.file.clone());
+        }
+        if s.kind != "module" {
+            focus_symbols.insert(s.id.clone());
         }
     }
     let changed: Vec<String> = if !focus_files.is_empty() {
@@ -332,14 +307,14 @@ pub fn repo_map(ctx: &NavContext, focus_text: Option<&str>, budget: usize) -> Re
     });
 
     // symbols of a file: focus symbols, then by rank-weighted uses from other files, exported ones, source order
-    let mut own_symbols: HashMap<&str, Vec<&crate::model::SymbolFact>> = HashMap::new();
+    let mut own_symbols: HashMap<&str, Vec<&skim_core::model::SymbolFact>> = HashMap::new();
     for s in &symbols {
         if s.kind != "module" {
             own_symbols.entry(s.file.as_str()).or_default().push(s);
         }
     }
     let symbols_of = |file: &str| -> Vec<MapSymbol> {
-        let mut scored: Vec<(&crate::model::SymbolFact, f64)> = own_symbols
+        let mut scored: Vec<(&skim_core::model::SymbolFact, f64)> = own_symbols
             .get(file)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
@@ -494,6 +469,14 @@ pub fn repo_map(ctx: &NavContext, focus_text: Option<&str>, budget: usize) -> Re
     }
     let omitted = nodes.len() - files.len();
     packet.data = build_data(&files, omitted);
+    for (i, (s, f)) in packet.sections.iter_mut().zip(&files).enumerate() {
+        let at = i.to_string();
+        *s = std::mem::take(s).whole(Item::new(&["files"], i)).items(
+            &["files", &at, "symbols"],
+            0,
+            0..f.symbols.len(),
+        );
+    }
     packet.caveats.pop();
     if omitted > 0 {
         packet.caveats.push(omission(omitted));

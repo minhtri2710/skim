@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use super::assess::AssessedFinding;
 use super::rule::rule_family;
-use crate::js::{self, Object, Value};
-use crate::model::FindingFact;
+use skim_core::js::{self, Object, Value};
+use skim_core::model::FindingFact;
 
 const SARIF_SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
@@ -128,16 +128,6 @@ pub fn to_sarif(findings: &[SarifFinding], version: &str) -> Result<Value, Strin
                 ));
             }
             let mut props = vec![("evidence", f.evidence.clone())];
-            if let Some(v) = a.and_then(|a| a.verdict.as_ref()) {
-                props.push((
-                    "verdict",
-                    obj(vec![
-                        ("verdict", Value::str(v.verdict.verdict.clone())),
-                        ("probability", Value::Number(v.verdict.probability)),
-                        ("model", Value::str(v.verdict.model.clone())),
-                    ]),
-                ));
-            }
             if let Some(a) = a {
                 props.push(("risk", Value::Number(a.risk as f64)));
                 if let Some(o) = &a.owner {

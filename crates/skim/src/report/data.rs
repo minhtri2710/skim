@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 
 use crate::blast::blast::BlastReport;
 use crate::error::Result;
-use crate::js::{self, Value, cmp_utf16};
 use crate::link::services::service_of;
 use crate::nav::context::NavContext;
 use crate::nav::overview::overview;
 use crate::ops::{CheckOptions, Session, check, resolve_base};
-use crate::output::packet::obj;
 use crate::review::change::analyze_change;
 use crate::rules::rule::rule_family;
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::target::{display_target, line_target};
+use skim_core::js::{self, Value, cmp_utf16};
+use skim_core::output::packet::obj;
 
 use super::layout::{GEdge, GNode, Graph};
 
@@ -270,11 +270,7 @@ pub fn report_data(session: &Session, base: Option<&str>) -> Result<ReportData> 
             .or_default() += 1;
     }
     let graph = crate::slice::graph::CallGraph::new(store);
-    let ctx = NavContext {
-        store,
-        workspace: ws,
-        graph: &graph,
-    };
+    let ctx = NavContext::new(store, ws, &graph);
     let ov = overview(&ctx, "")?;
     let mut projects = Vec::new();
     for p in ov
@@ -407,7 +403,6 @@ pub fn report_data(session: &Session, base: Option<&str>) -> Result<ReportData> 
     for f in check(
         session,
         &CheckOptions {
-            hide_rejected: false,
             all: true,
             ..Default::default()
         },

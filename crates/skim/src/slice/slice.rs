@@ -5,8 +5,9 @@ use super::source::SourceView;
 use super::stmt::IntraSlice;
 use super::target::display_target;
 use crate::error::Result;
-use crate::js::{Object, Value};
-use crate::model::{EffectFact, EntryPointFact, Range};
+use skim_core::js::{Object, Value};
+use skim_core::model::{EffectFact, EntryPointFact, Range};
+use skim_core::output::packet::Citation;
 
 pub const DEFAULT_DEPTH: usize = 12;
 
@@ -61,7 +62,8 @@ pub struct SliceEntry {
     pub confidence: f64,
     pub effects: Vec<SliceEffect>,
     pub entry_points: Vec<EntryRef>,
-    pub snippet: String,
+    /// The entry's source lines (a module only the line it acts on), verified against the index.
+    pub source: Citation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +157,7 @@ impl SliceEntry {
                 "entryPoints",
                 Value::Array(self.entry_points.iter().map(EntryRef::to_js).collect()),
             ),
-            ("snippet", st(&self.snippet)),
+            ("snippet", st(&self.source.numbered().join("\n"))),
         ])
     }
 }
@@ -233,15 +235,11 @@ fn entry(
         link: v.link,
     });
     // Module symbols span the whole file; show only the line they act on.
-    let snippet = if s.kind == "module" {
+    let cited = if s.kind == "module" {
         let l = via.as_ref().map_or(1, |v| v.line) as usize;
-        source.snippet(&s.file, l, l)
+        source.cite(&s.file, l, l)?
     } else {
-        source.snippet(
-            &s.file,
-            s.range.start_line as usize,
-            s.range.end_line as usize,
-        )
+        source.cite_symbol(&s, s.range.start_line as usize, s.range.end_line as usize)?
     };
     Ok(SliceEntry {
         target: display_target(&r.id),
@@ -256,7 +254,7 @@ fn entry(
         confidence: r.confidence,
         effects,
         entry_points: entry_refs(&graph.entry_points_of(&r.id)?),
-        snippet,
+        source: cited,
     })
 }
 
@@ -264,7 +262,7 @@ fn order(mut entries: Vec<SliceEntry>) -> Vec<SliceEntry> {
     entries.sort_by(|a, b| {
         a.depth
             .cmp(&b.depth)
-            .then_with(|| crate::js::cmp_utf16(&a.target, &b.target))
+            .then_with(|| skim_core::js::cmp_utf16(&a.target, &b.target))
     });
     entries
 }

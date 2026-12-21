@@ -1,8 +1,8 @@
 //! Secret scanner (src/scan/secrets.ts): provider formats, generic credential assignments and committed env files.
 
 use super::{ScanHit, basename, entropy, redact};
-use crate::js::{self, Object, Value};
-use crate::jsre::{Captures, JsRegex};
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::{Captures, JsRegex};
 
 struct SecretPattern {
     id: &'static str,
@@ -21,7 +21,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "aws-access-key",
             name: "AWS access key id",
             needles: &["AKIA", "ASIA", "ABIA", "ACCA"],
-            re: crate::re!(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
+            re: skim_core::re!(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
             group: 1,
             confidence: 1.0,
         },
@@ -29,7 +29,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "github-token",
             name: "GitHub token",
             needles: &["gh", "github_pat_"],
-            re: crate::re!(r"\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"),
+            re: skim_core::re!(r"\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"),
             group: 1,
             confidence: 1.0,
         },
@@ -37,7 +37,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "gitlab-token",
             name: "GitLab token",
             needles: &["glpat-"],
-            re: crate::re!(r"\b(glpat-[A-Za-z0-9_-]{20})\b"),
+            re: skim_core::re!(r"\b(glpat-[A-Za-z0-9_-]{20})\b"),
             group: 1,
             confidence: 1.0,
         },
@@ -45,7 +45,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "slack-token",
             name: "Slack token or webhook",
             needles: &["xox", "hooks.slack.com"],
-            re: crate::re!(
+            re: skim_core::re!(
                 r"\b(xox[abprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,})"
             ),
             group: 1,
@@ -55,7 +55,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "stripe-key",
             name: "Stripe secret key",
             needles: &["sk_", "rk_"],
-            re: crate::re!(r"\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b"),
+            re: skim_core::re!(r"\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b"),
             group: 1,
             confidence: 1.0,
         },
@@ -63,7 +63,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "openai-key",
             name: "OpenAI API key",
             needles: &["T3BlbkFJ"],
-            re: crate::re!(
+            re: skim_core::re!(
                 r"\b(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,})\b"
             ),
             group: 1,
@@ -73,7 +73,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "google-api-key",
             name: "Google API key",
             needles: &["AIza"],
-            re: crate::re!(r"\b(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
+            re: skim_core::re!(r"\b(AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
             group: 1,
             confidence: 1.0,
         },
@@ -81,7 +81,7 @@ fn patterns() -> [SecretPattern; 9] {
             id: "private-key",
             name: "private key block",
             needles: &["-----BEGIN"],
-            re: crate::re!(
+            re: skim_core::re!(
                 r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----)"
             ),
             group: 1,
@@ -91,7 +91,9 @@ fn patterns() -> [SecretPattern; 9] {
             id: "jwt",
             name: "JSON Web Token",
             needles: &["eyJ"],
-            re: crate::re!(r"\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"),
+            re: skim_core::re!(
+                r"\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+            ),
             group: 1,
             confidence: 0.9,
         },
@@ -138,19 +140,21 @@ const MIN_ENTROPY: f64 = 3.5;
 
 /// Values a credential-named key holds that are not credentials: endpoints, addresses, file paths and identifier words.
 fn not_a_credential(value: &str) -> bool {
-    crate::re!(r"[()[\]{}\\|<>;,\s]|^\$|^%\(").test(value)
-        || crate::re!(r"^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)", "i").test(value)
-        || crate::re!(r"^[^@\s]+@[\w-]+(\.[\w-]+)+$").test(value)
-        || crate::re!(r"^(?:\.{1,2}\/)?(?:[\w@.-]+\/)+[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,5}$")
-            .test(value)
-        || crate::re!(r"^(?:[A-Za-z]+(?:[_.-][A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]*)+)$")
+    skim_core::re!(r"[()[\]{}\\|<>;,\s]|^\$|^%\(").test(value)
+        || skim_core::re!(r"^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)", "i").test(value)
+        || skim_core::re!(r"^[^@\s]+@[\w-]+(\.[\w-]+)+$").test(value)
+        || skim_core::re!(
+            r"^(?:\.{1,2}\/)?(?:[\w@.-]+\/)+[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,5}$"
+        )
+        .test(value)
+        || skim_core::re!(r"^(?:[A-Za-z]+(?:[_.-][A-Za-z]+)+|[A-Z]?[a-z]+(?:[A-Z][a-z]*)+)$")
             .test(value)
 }
 
 pub fn is_env_file(file: &str) -> bool {
     let name = basename(file);
-    crate::re!(r"^\.env(\..+)?$").test(name)
-        && !crate::re!(r"\.(example|sample|template|dist|defaults)$").test(name)
+    skim_core::re!(r"^\.env(\..+)?$").test(name)
+        && !skim_core::re!(r"\.(example|sample|template|dist|defaults)$").test(name)
 }
 
 pub struct SecretOptions<'a> {
@@ -238,10 +242,11 @@ fn hit(
 /// Secret findings in one text file; values matching an allow regex (known test values) are skipped.
 pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit> {
     let mut out = Vec::new();
-    let env_like = crate::re!(r"^\.env(\..+)?$|\.(properties|ini|cfg|conf)$").test(basename(file));
+    let env_like =
+        skim_core::re!(r"^\.env(\..+)?$|\.(properties|ini|cfg|conf)$").test(basename(file));
     let allowed = |v: &str| opts.allow.iter().any(|re| re.test(v));
     let pats = patterns();
-    for (i, line_text) in crate::re!(r"\r?\n")
+    for (i, line_text) in skim_core::re!(r"\r?\n")
         .split(text)
         .into_iter()
         .map(Option::unwrap_or_default)

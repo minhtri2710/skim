@@ -5,17 +5,18 @@
 use std::collections::HashSet;
 
 use super::config_ast::{ConfigFacts, parse_jsonc};
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
 
 /// Files whose facts come from here rather than from the tool-config reader.
 pub fn is_convention_file(file: &str) -> bool {
-    crate::re!(r"(^|\/)(turbo\.jsonc?|angular\.json|\.github\/workflows\/[^/]+\.ya?ml)$").test(file)
+    skim_core::re!(r"(^|\/)(turbo\.jsonc?|angular\.json|\.github\/workflows\/[^/]+\.ya?ml)$")
+        .test(file)
 }
 
 /// Whether a workflow file; its facts are repo-wide: CI runs the tools of every package.
 pub fn is_workflow(file: &str) -> bool {
-    crate::re!(r"(^|\/)\.github\/workflows\/[^/]+\.ya?ml$").test(file)
+    skim_core::re!(r"(^|\/)\.github\/workflows\/[^/]+\.ya?ml$").test(file)
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -28,7 +29,7 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 
 /// The package globs of a pnpm-workspace.yaml: its "packages" list.
 pub fn pnpm_globs(text: &str) -> Vec<String> {
-    match crate::yaml::parse(text) {
+    match skim_core::yaml::parse(text) {
         Ok(Value::Object(o)) => strings(o.get("packages")),
         _ => Vec::new(),
     }
@@ -102,7 +103,7 @@ pub fn workspace_dirs(dir: &str, globs: &[String], dirs: &[&str]) -> HashSet<Str
 }
 
 fn words_of(text: &str) -> Vec<String> {
-    crate::re!(r#"[\s;&|()<>="'`]+"#)
+    skim_core::re!(r#"[\s;&|()<>="'`]+"#)
         .split(text)
         .into_iter()
         .flatten()
@@ -144,7 +145,7 @@ pub fn convention_facts(file: &str, text: &str, known: &HashSet<String>) -> Opti
 }
 
 fn workflow_facts(text: &str, known: &HashSet<String>) -> Option<ConfigFacts> {
-    let Ok(Value::Object(root)) = crate::yaml::parse(text) else {
+    let Ok(Value::Object(root)) = skim_core::yaml::parse(text) else {
         return None;
     };
     let mut commands: Vec<String> = Vec::new();

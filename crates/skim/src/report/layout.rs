@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::js::{self, cmp_utf16, number_to_string as n2s};
+use skim_core::js::{self, cmp_utf16, number_to_string as n2s};
 
 #[derive(Clone)]
 pub struct GNode {

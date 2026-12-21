@@ -7,9 +7,9 @@ use super::arch::{
     allowed_findings, cycle_findings, forbidden_findings, layer_findings, reachable_findings,
 };
 use super::packages::package_findings;
-use crate::js::Value;
-use crate::model::FindingFact;
 use crate::tmpdir::TmpDir;
+use skim_core::js::Value;
+use skim_core::model::FindingFact;
 
 fn write(root: &Path, file: &str, text: &str) {
     let p = root.join(file);
@@ -112,7 +112,7 @@ fn lines(root: &Path, family: &str) -> Vec<String> {
             )
         })
         .collect();
-    crate::js::sort_strings(&mut out);
+    skim_core::js::sort_strings(&mut out);
     out
 }
 
@@ -369,8 +369,8 @@ fn no_circular_names_the_shortest_cycle_through_each_member_and_the_shared_impor
                 "{}>{}:{}:{}",
                 get(s, "from").as_str().unwrap(),
                 get(s, "to").as_str().unwrap(),
-                crate::js::to_display(&get(s, "cycles")),
-                crate::js::to_display(&get(s, "typeOnly"))
+                skim_core::js::to_display(&get(s, "cycles")),
+                skim_core::js::to_display(&get(s, "typeOnly"))
             )
         })
         .collect();
@@ -463,4 +463,299 @@ fn rule_config_validation_messages() {
     );
     let err = crate::config::load_rules_config(&dir).unwrap_err();
     assert!(err.contains("forbidden.0.to: an orphan has no imports; drop to\n  forbidden.1.to: set to, or from.orphan: true"), "{err}");
+}
+
+fn dev_project(name: &str, files: &[(&str, &str)]) -> TmpDir {
+    let root = tmp(name);
+    write(
+        &root,
+        ".skim-rules.yaml",
+        &OFF.replace("devInProd: null", "devInProd: { severity: error }")
+            .replace("noCircular: null", "noCircular: { severity: warning }"),
+    );
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"app","private":true,"dependencies":{},"devDependencies":{"ui-lib":"1","types-lib":"1"}}"#,
+    );
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","jsx":"preserve"}}"#,
+    );
+    for (path, text) in files {
+        write(&root, path, text);
+    }
+    root
+}
+
+fn dev_findings(root: &TmpDir) -> Vec<String> {
+    lines(root, "dev-in-prod")
+        .into_iter()
+        .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+#[test]
+fn a_devdependency_only_a_bundler_entry_reaches_is_build_only_and_a_runtime_import_still_fires() {
+    let build = "import { join } from \"node:path\";\nawait Bun.build({ entrypoints: [join(import.meta.dir, \"ui\", \"main.ts\")] });\n";
+    let bundled = dev_project(
+        "bundled",
+        &[
+            ("build.ts", build),
+            (
+                "ui/main.ts",
+                "import \"ui-lib\";\nimport { shared } from \"./shared\";\nexport const m = shared;\n",
+            ),
+            (
+                "ui/shared.ts",
+                "import \"ui-lib\";\nexport const shared = 1;\n",
+            ),
+            ("server.ts", "import \"ui-lib\";\nexport const s = 1;\n"),
+        ],
+    );
+    // only server.ts runs without the bundler
+    assert_eq!(dev_findings(&bundled), ["dev-in-prod server.ts:1"]);
+    // a runtime module importing the bundled module makes it, and what it imports, shared: both fire again
+    let shared = dev_project(
+        "shared",
+        &[
+            ("build.ts", build),
+            (
+                "ui/main.ts",
+                "import \"ui-lib\";\nimport { shared } from \"./shared\";\nexport const m = shared;\n",
+            ),
+            (
+                "ui/shared.ts",
+                "import \"ui-lib\";\nexport const shared = 1;\n",
+            ),
+            (
+                "server.ts",
+                "import { shared } from \"./ui/shared\";\nexport const s = shared;\n",
+            ),
+        ],
+    );
+    assert_eq!(dev_findings(&shared), ["dev-in-prod ui/shared.ts:1"]);
+    // without a bundler call nothing is build-only
+    let none = dev_project("nobuild", &[("ui/main.ts", "import \"ui-lib\";\n")]);
+    assert_eq!(dev_findings(&none), ["dev-in-prod ui/main.ts:1"]);
+    // a bundler call that marks packages external leaves its imports to the runtime: not build-only
+    let external = dev_project(
+        "external",
+        &[
+            (
+                "build.ts",
+                "await Bun.build({ entrypoints: [\"./ui/main.ts\"], external: [\"ui-lib\"] });\n",
+            ),
+            ("ui/main.ts", "import \"ui-lib\";\n"),
+        ],
+    );
+    assert_eq!(dev_findings(&external), ["dev-in-prod ui/main.ts:1"]);
+}
+
+/// A project whose only bundler-looking script is build.ts: ui/main.ts imports ui-lib and nothing else imports it.
+fn built_by(build: &str) -> Vec<String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let name = format!(
+        "built{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let root = dev_project(
+        &name,
+        &[
+            ("build.ts", build),
+            ("ui/main.ts", "import \"ui-lib\";\nexport const m = 1;\n"),
+        ],
+    );
+    dev_findings(&root)
+}
+
+#[test]
+fn only_a_bundler_that_certainly_inlines_its_entries_hides_a_devdependency() {
+    const HIDDEN: [&str; 0] = [];
+    const FIRES: [&str; 1] = ["dev-in-prod ui/main.ts:1"];
+    let cases: [(&str, &str, &[&str]); 18] = [
+        (
+            "bun",
+            "await Bun.build({ entrypoints: [\"./ui/main.ts\"] });\n",
+            &HIDDEN,
+        ),
+        (
+            "bun bundle true",
+            "await Bun.build({ entrypoints: [\"./ui/main.ts\"], bundle: true });\n",
+            &HIDDEN,
+        ),
+        (
+            "bun bundle false",
+            "await Bun.build({ entrypoints: [\"./ui/main.ts\"], bundle: false });\n",
+            &FIRES,
+        ),
+        (
+            "unrelated register",
+            "register({ entrypoints: [\"./ui/main.ts\"] });\n",
+            &FIRES,
+        ),
+        (
+            "shadowed Bun",
+            "const Bun = { build(_o: unknown) {} };\nBun.build({ entrypoints: [\"./ui/main.ts\"] });\n",
+            &FIRES,
+        ),
+        (
+            "esbuild default does not bundle",
+            "import { build } from \"esbuild\";\nawait build({ entryPoints: [\"./ui/main.ts\"] });\n",
+            &FIRES,
+        ),
+        (
+            "esbuild bundle true",
+            "import { build } from \"esbuild\";\nawait build({ entryPoints: [\"./ui/main.ts\"], bundle: true });\n",
+            &HIDDEN,
+        ),
+        (
+            "esbuild namespace bundle true",
+            "import * as esbuild from \"esbuild\";\nesbuild.buildSync({ entryPoints: [{ in: \"./ui/main.ts\", out: \"m\" }], bundle: true });\n",
+            &HIDDEN,
+        ),
+        (
+            "esbuild shadowed build",
+            "import { build } from \"esbuild\";\nexport function run(build: (o: object) => void) { build({ entryPoints: [\"./ui/main.ts\"], bundle: true }); }\n",
+            &FIRES,
+        ),
+        (
+            "unrelated build function",
+            "import { build } from \"./tool\";\nbuild({ entryPoints: [\"./ui/main.ts\"], bundle: true });\n",
+            &FIRES,
+        ),
+        (
+            "spread options",
+            "const base = { external: [\"ui-lib\"] };\nawait Bun.build({ entrypoints: [\"./ui/main.ts\"], ...base });\n",
+            &FIRES,
+        ),
+        (
+            "shadowed shorthand bundle",
+            "import { build } from \"esbuild\";\nconst bundle = true;\nexport function run(bundle: boolean) { build({ entryPoints: [\"./ui/main.ts\"], bundle }); }\n",
+            &FIRES,
+        ),
+        (
+            "unique const bundle",
+            "import { build } from \"esbuild\";\nconst bundle = true;\nbuild({ entryPoints: [\"./ui/main.ts\"], bundle });\n",
+            &HIDDEN,
+        ),
+        (
+            "dynamic plugins",
+            "import { build } from \"esbuild\";\nimport { externalize } from \"./plugins\";\nawait build({ entryPoints: [\"./ui/main.ts\"], bundle: true, plugins: [externalize()] });\n",
+            &FIRES,
+        ),
+        (
+            "ambiguous entry path",
+            "const entry = \"./ui/main.ts\";\nexport function run(entry: string) { return Bun.build({ entrypoints: [entry] }); }\n",
+            &FIRES,
+        ),
+        (
+            "absWorkingDir",
+            "import { build } from \"esbuild\";\nawait build({ entryPoints: [\"./ui/main.ts\"], bundle: true, absWorkingDir: \"/elsewhere\" });\n",
+            &FIRES,
+        ),
+        (
+            "known static esbuild options",
+            "import { build } from \"esbuild\";\nawait build({ entryPoints: [\"./ui/main.ts\"], bundle: true, outdir: \"dist\", format: \"esm\", platform: \"browser\", minify: true });\n",
+            &HIDDEN,
+        ),
+        (
+            "dynamic bundle option",
+            "await Bun.build({ entrypoints: [\"./ui/main.ts\"], bundle: process.env.BUNDLE === \"1\" });\n",
+            &FIRES,
+        ),
+    ];
+    for (label, build, want) in cases {
+        assert_eq!(built_by(build), want, "{label}");
+    }
+}
+
+#[test]
+fn a_package_entry_that_nothing_imports_runs_without_the_bundler_and_keeps_its_imports_reported() {
+    let build = "await Bun.build({ entrypoints: [\"./ui/main.ts\"] });\n";
+    let root = dev_project(
+        "runtimeroot",
+        &[
+            ("build.ts", build),
+            (
+                "ui/main.ts",
+                "import \"ui-lib\";\nimport { shared } from \"./shared\";\nexport const m = shared;\n",
+            ),
+            (
+                "ui/shared.ts",
+                "import \"ui-lib\";\nexport const shared = 1;\n",
+            ),
+        ],
+    );
+    assert_eq!(dev_findings(&root), Vec::<String>::new());
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"app","private":true,"main":"ui/main.ts","devDependencies":{"ui-lib":"1","types-lib":"1"}}"#,
+    );
+    assert_eq!(
+        dev_findings(&root),
+        ["dev-in-prod ui/main.ts:1", "dev-in-prod ui/shared.ts:1"]
+    );
+}
+
+#[test]
+fn a_type_only_import_of_a_devdependency_is_erased_and_a_mixed_one_is_not() {
+    let root = dev_project(
+        "typeonly",
+        &[
+            (
+                "a.ts",
+                "import type { T } from \"types-lib\";\nexport const a: T | null = null;\n",
+            ),
+            (
+                "b.ts",
+                "import { type T } from \"types-lib\";\nexport const b: T | null = null;\n",
+            ),
+            (
+                "c.ts",
+                "import { T, make } from \"types-lib\";\nexport const c: T = make();\n",
+            ),
+        ],
+    );
+    assert_eq!(dev_findings(&root), ["dev-in-prod c.ts:1"]);
+}
+
+fn cycle(files: &[(&str, &str)]) -> FindingFact {
+    let root = dev_project("cycle", files);
+    run(&root)
+        .into_iter()
+        .find(|f| f.rule_id == "no-circular")
+        .unwrap()
+}
+
+#[test]
+fn a_cycle_reports_its_runtime_and_type_only_imports_and_whether_values_alone_close_it() {
+    let get = |f: &FindingFact, k: &str| f.evidence.as_object().unwrap().get(k).unwrap().to_json();
+    // the back edge is a type import: the policy still flags the cycle, and the evidence says no runtime ring exists
+    let erased = cycle(&[
+        ("a.ts", "import { b } from \"./b\";\nexport const a = b;\n"),
+        (
+            "b.ts",
+            "import type { a } from \"./a\";\nexport const b: typeof a | null = null;\n",
+        ),
+    ]);
+    assert_eq!(get(&erased, "runtimeCycle"), "false");
+    assert_eq!(get(&erased, "runtimeImports"), "1");
+    assert_eq!(get(&erased, "typeOnlyImports"), "1");
+    // a value back edge closes the ring at run time
+    let runtime = cycle(&[
+        (
+            "a.ts",
+            "import { b } from \"./b\";\nexport const a = () => b;\n",
+        ),
+        (
+            "b.ts",
+            "import { a } from \"./a\";\nexport const b = () => a;\n",
+        ),
+    ]);
+    assert_eq!(get(&runtime, "runtimeCycle"), "true");
+    assert_eq!(get(&runtime, "runtimeImports"), "2");
+    assert_eq!(get(&runtime, "typeOnlyImports"), "0");
 }

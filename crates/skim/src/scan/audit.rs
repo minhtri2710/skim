@@ -5,14 +5,14 @@ use std::collections::{BTreeSet, HashSet};
 
 use super::lockfiles::{Ecosystem, LockedPackage, is_lockfile, parse_lockfile};
 use super::osv::{self, Level, OsvCache, OsvStats, PackageQuery, fixed_versions, severity_of};
-use crate::js::{self, Value};
-use crate::model::{FindingFact, Location, finding_id};
 use crate::nav::files::{read_text, workspace_files};
 use crate::rules::imports::import_edges;
 use crate::slice::graph::{CallGraph, Direction};
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{self, Value};
+use skim_core::model::{FindingFact, Location, finding_id};
 
 /// reachable: a project module imports the package and code in that module is reached from an entry point;
 /// imported: imported, but no entry point reaches the importing modules; not-imported: no project module imports
@@ -55,13 +55,13 @@ pub fn locked_packages(ws: &Workspace) -> Result<Vec<LockedPackage>, String> {
 
 /// Whether an import name is the package: npm exact, crates with _ for -, PyPI/RubyGems normalized, Go by module prefix.
 fn import_matches(ecosystem: Ecosystem, name: &str, imported: &str) -> bool {
-    let norm = |s: &str| crate::re!(r"[-_.]+", "g").replace_all(&js::to_lower(s), "_");
+    let norm = |s: &str| skim_core::re!(r"[-_.]+", "g").replace_all(&js::to_lower(s), "_");
     match ecosystem {
         Ecosystem::Npm => imported == name,
         Ecosystem::Go => imported == name || imported.starts_with(&format!("{name}/")),
         Ecosystem::Crates => imported == name.replace('-', "_"),
         Ecosystem::PyPi | Ecosystem::RubyGems => {
-            let first = crate::re!(r"[./]")
+            let first = skim_core::re!(r"[./]")
                 .split(imported)
                 .into_iter()
                 .next()

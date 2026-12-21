@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::git::{GitError, Repo, git, repo_of};
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
-use crate::model::sha256_bytes;
 use crate::store::SKIM_DIR;
 use crate::workspace::Workspace;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::sha256_bytes;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owner {
@@ -109,17 +109,17 @@ pub fn codeowners_pattern(pattern: &str) -> JsRegex {
 
 fn parse_codeowners(text: &str) -> Vec<CodeownersRule> {
     let mut out = Vec::new();
-    for (i, raw) in crate::re!(r"\r?\n")
+    for (i, raw) in skim_core::re!(r"\r?\n")
         .split(text)
         .into_iter()
         .map(Option::unwrap_or_default)
         .enumerate()
     {
-        let l = js::trim(&crate::re!(r"(^|\s)#.*$").replace_first(&raw, "")).to_string();
+        let l = js::trim(&skim_core::re!(r"(^|\s)#.*$").replace_first(&raw, "")).to_string();
         if l.is_empty() {
             continue;
         }
-        let mut parts = crate::re!(r"\s+")
+        let mut parts = skim_core::re!(r"\s+")
             .split(&l)
             .into_iter()
             .map(Option::unwrap_or_default);
@@ -246,7 +246,7 @@ impl<'w> Owners<'w> {
         // JS keyed the cache by the latin1 decoding of the bytes: the same bytes hash the same here
         let latin1: String = content.iter().map(|&b| b as char).collect();
         let key =
-            sha256_bytes(format!("{repo_path}\0{}", crate::model::sha256(&latin1)).as_bytes());
+            sha256_bytes(format!("{repo_path}\0{}", skim_core::model::sha256(&latin1)).as_bytes());
         let cache_path = Path::new(&self.ws.root)
             .join(SKIM_DIR)
             .join("owners")
@@ -263,7 +263,16 @@ impl<'w> Owners<'w> {
                 Err(_) => {}
             }
         }
-        let out = match git(&repo.top, &["blame", "--line-porcelain", "--", repo_path]) {
+        let out = match git(
+            &repo.top,
+            &[
+                "blame",
+                "--no-textconv",
+                "--line-porcelain",
+                "--",
+                repo_path,
+            ],
+        ) {
             Ok(o) => o,
             // untracked or outside the repo
             Err(GitError::Failed(_)) => return Ok(None),
@@ -291,14 +300,11 @@ impl<'w> Owners<'w> {
             detail: format!("{n} of {total} committed lines"),
         });
         crate::fsx::mkdir_all(cache_path.parent().unwrap())?;
-        let tmp = format!("{}.{}.tmp", cache_path.display(), std::process::id());
         let json = owner
             .as_ref()
             .map_or("null".to_string(), |o| o.to_js().to_json());
-        std::fs::write(&tmp, format!("{json}\n"))
-            .map_err(|e| crate::fsx::message(&e, "open", Some(Path::new(&tmp))))?;
-        std::fs::rename(&tmp, &cache_path)
-            .map_err(|e| crate::fsx::message(&e, "rename", Some(&cache_path)))?;
+        crate::fsx::write_atomic(&cache_path, format!("{json}\n").as_bytes())
+            .map_err(|e| crate::fsx::message(&e, "write", Some(&cache_path)))?;
         Ok(owner)
     }
 }

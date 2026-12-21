@@ -3,8 +3,8 @@
 use super::data::ReportData;
 use super::layout::{Graph, graph_svg, layered_layout, view_graph};
 use super::layout_js::{GRAPH_SVG_JS, LAYERED_LAYOUT_JS, VIEW_GRAPH_JS};
-use crate::js;
 use crate::ops::short_rev;
+use skim_core::js;
 
 /// Above this many modules the graph shows the best-connected ones and asks for a focus.
 pub const MODULE_CAP: usize = 300;

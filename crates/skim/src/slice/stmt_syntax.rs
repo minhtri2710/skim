@@ -2,16 +2,17 @@
 //! by the scope that binds them (the enclosing function in Python, Ruby and PHP, the enclosing block elsewhere).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::stmt::{
-    Bind, Branch, Call, Header, Key, Ref, Role, Span, Stmt, StmtKind, Unit, Write, WriteKind, flat,
+    Bind, Branch, Call, Cases, Header, Key, Receiver, Ref, Role, Span, Stmt, StmtKind, Unit, Write,
+    WriteKind, flat,
 };
 use super::syntax_lang::{self as sl, Vocab, named, vocab};
-use crate::js;
-use crate::lang::tree::Node;
-use crate::model::SymbolFact;
-use crate::re;
+use crate::lang::tree::{IdMap, IdSet, Node, Point};
+use skim_core::js;
+use skim_core::model::SymbolFact;
+use skim_core::re;
 
 /// Containers whose identifiers are all bound by an assignment.
 fn is_pattern(t: &str) -> bool {
@@ -118,13 +119,13 @@ pub struct Bindings<'t> {
     v: &'static Vocab,
     root: Node<'t>,
     /// Scope node id -> bindings it holds.
-    bindings: HashMap<usize, Vec<Binding>>,
+    bindings: IdMap<Vec<Binding>>,
     /// Identifiers that declare a variable (not reads).
-    declaring: HashSet<usize>,
+    declaring: IdSet,
     /// Python and PHP: names a function declares global or nonlocal, by function node id.
-    outer: HashMap<usize, HashSet<String>>,
-    /// Whether the vocabulary's scope pattern matches a node kind (kinds are static strings).
-    scope_kinds: RefCell<HashMap<&'static str, bool>>,
+    outer: IdMap<HashSet<String>>,
+    /// Whether the vocabulary's scope pattern matches a node kind, by the grammar's kind id.
+    scope_kinds: RefCell<Vec<Option<bool>>>,
 }
 
 impl<'t> Bindings<'t> {
@@ -134,9 +135,9 @@ impl<'t> Bindings<'t> {
             lang,
             v: vocab(lang),
             root,
-            bindings: HashMap::new(),
-            declaring: HashSet::new(),
-            outer: HashMap::new(),
+            bindings: IdMap::default(),
+            declaring: IdSet::default(),
+            outer: IdMap::default(),
             scope_kinds: RefCell::default(),
         };
         b.collect(root);
@@ -145,17 +146,18 @@ impl<'t> Bindings<'t> {
 
     fn is_scope(&self, n: Node) -> bool {
         n.id() == self.root.id()
-            || self.scope_kind(n.kind())
+            || self.scope_kind(n)
             || sl::is_function(self.lang, n)
             || self.v.is_lambda(n.kind())
     }
 
-    fn scope_kind(&self, kind: &'static str) -> bool {
-        *self
-            .scope_kinds
-            .borrow_mut()
-            .entry(kind)
-            .or_insert_with(|| self.v.scopes.test(kind))
+    fn scope_kind(&self, n: Node) -> bool {
+        let id = n.kind_id() as usize;
+        let mut kinds = self.scope_kinds.borrow_mut();
+        if id >= kinds.len() {
+            kinds.resize(id + 1, None);
+        }
+        *kinds[id].get_or_insert_with(|| self.v.scopes.test(n.kind()))
     }
 
     /// The scope a binding at n belongs to: the nearest scope above it, within the unit (a Ruby assignment skips blocks).
@@ -518,14 +520,20 @@ impl<'t> Builder<'t> {
             at,
             reads: value.iter().flat_map(|x| self.reads(*x)).collect(),
             controls: None,
+            weak: false,
         }
     }
 
+    fn weak_if(mut w: Write, weak: bool) -> Write {
+        w.weak = weak;
+        w
+    }
+
     /// The variables an assignment target writes: bound names, or the object of a member write.
-    fn targets(&self, n: Opt<'t>) -> Vec<Node<'t>> {
+    fn targets(&self, n: Opt<'t>) -> Vec<(Node<'t>, bool)> {
         let Some(n) = n else { return vec![] };
         if sl::is_id(self.lang, Some(n)) {
-            return vec![n];
+            return vec![(n, false)];
         }
         if is_pattern(n.kind()) {
             return nm(n)
@@ -536,10 +544,13 @@ impl<'t> Builder<'t> {
         if self.lang == "rust" {
             let names = sl::pattern_names(self.lang, Some(n));
             if !names.is_empty() {
-                return names;
+                return names.into_iter().map(|x| (x, false)).collect();
             }
         }
-        sl::root_name(self.lang, Some(n)).into_iter().collect()
+        sl::root_name(self.lang, Some(n))
+            .into_iter()
+            .map(|x| (x, true))
+            .collect()
     }
 
     fn closure(&self, f: Node<'t>, controls: &[Header]) -> Branch {
@@ -616,19 +627,20 @@ impl<'t> Builder<'t> {
         }
         if let Some(assign) = sl::assigns(self.lang, n) {
             for left in assign.left {
-                for id in self.targets(Some(left)) {
-                    out.writes.push(with_controls(
-                        self.write(id, WriteKind::Assign, span, n.start(), &[Some(n)]),
-                        controls,
-                    ));
+                for (id, weak) in self.targets(Some(left)) {
+                    let weak = weak || assign.augmented;
+                    // a plain assignment of the whole variable reads only its value; the others read the target too
+                    let value = if weak { Some(n) } else { assign.right };
+                    let w = self.write(id, WriteKind::Assign, span, n.start(), &[value]);
+                    out.writes
+                        .push(with_controls(Self::weak_if(w, weak), controls));
                 }
             }
         } else if let Some(target) = sl::updates(self.lang, n) {
-            for id in self.targets(Some(target)) {
-                out.writes.push(with_controls(
-                    self.write(id, WriteKind::Assign, span, n.start(), &[Some(n)]),
-                    controls,
-                ));
+            for (id, _) in self.targets(Some(target)) {
+                let w = self.write(id, WriteKind::Assign, span, n.start(), &[Some(n)]);
+                out.writes
+                    .push(with_controls(Self::weak_if(w, true), controls));
             }
         }
         if sl::is_call(self.lang, n) {
@@ -638,7 +650,10 @@ impl<'t> Builder<'t> {
                 && let Some(root) = sl::root_name(self.lang, parts.receiver)
             {
                 out.writes.push(with_controls(
-                    self.write(root, WriteKind::Assign, span, n.start(), &[Some(n)]),
+                    Self::weak_if(
+                        self.write(root, WriteKind::Assign, span, n.start(), &[Some(n)]),
+                        true,
+                    ),
                     controls,
                 ));
             }
@@ -648,7 +663,10 @@ impl<'t> Builder<'t> {
             {
                 let rest: Vec<Opt> = parts.positional.iter().skip(1).map(|x| Some(*x)).collect();
                 out.writes.push(with_controls(
-                    self.write(dst, WriteKind::Assign, span, n.start(), &rest),
+                    Self::weak_if(
+                        self.write(dst, WriteKind::Assign, span, n.start(), &rest),
+                        true,
+                    ),
                     controls,
                 ));
             }
@@ -672,6 +690,7 @@ impl<'t> Builder<'t> {
                 },
                 controls: controls.to_vec(),
                 binds: self.binds(&parts),
+                args: self.args(n, &parts),
             });
         }
         if let Some((condition, branches)) = sl::conditionals(self.lang, n) {
@@ -727,6 +746,31 @@ impl<'t> Builder<'t> {
         )
     }
 
+    /// The positional arguments of a call, each with the values it reads; None when a spread, a keyword or named
+    /// argument or a piped value leaves the positions of the arguments unknown.
+    fn args(&self, call: Node<'t>, parts: &sl::CallParts<'t>) -> Option<Vec<Bind>> {
+        if !parts.keywords.is_empty()
+            || parts.values.len() != parts.positional.len()
+            || (self.lang == "elixir" && sl::elixir_piped(call).is_some())
+            || parts
+                .positional
+                .iter()
+                .any(|i| re!("splat|spread|unpack").test(i.kind()))
+        {
+            return None;
+        }
+        Some(
+            parts
+                .positional
+                .iter()
+                .map(|i| Bind {
+                    text: i.text(),
+                    reads: self.reads(Some(*i)),
+                })
+                .collect(),
+        )
+    }
+
     /// End of a header: the last non-space character before the body.
     fn before(&self, body: Opt<'t>, fallback: usize) -> usize {
         let Some(body) = body else { return fallback };
@@ -768,6 +812,8 @@ impl<'t> Builder<'t> {
             writes: out.writes,
             calls: out.calls,
             branches: all,
+            post_test: false,
+            cases: Cases::Arms,
         }
     }
 
@@ -884,7 +930,7 @@ impl<'t> Builder<'t> {
         if sl::is_block(self.lang, n) {
             return self.block(Some(n));
         }
-        match self.lang {
+        let mut out = match self.lang {
             "python" => self.python(n),
             "go" => self.go(n),
             "java" => self.java(n),
@@ -900,6 +946,55 @@ impl<'t> Builder<'t> {
             "bash" => self.bash(n),
             "elixir" => self.elixir(n),
             _ => self.c(n),
+        };
+        // how the statement's own node runs: a post-tested loop, the kind of switch
+        if let [st] = out.as_mut_slice()
+            && st.start == n.start()
+            && st.end == n.end()
+        {
+            match st.kind {
+                StmtKind::Loop if Self::post_tested(n.kind()) => st.post_test = true,
+                StmtKind::Decision => st.cases = self.cases_of(n),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn post_tested(kind: &str) -> bool {
+        matches!(
+            kind,
+            "do_statement"
+                | "do_while_statement"
+                | "do_while_expression"
+                | "repeat_statement"
+                | "repeat_while_statement"
+        )
+    }
+
+    /// How the branches of a decision node are chosen: a switch that falls through, one that does not, or arms.
+    fn cases_of(&self, n: Node<'t>) -> Cases {
+        match (self.lang, n.kind()) {
+            ("java", "switch_statement" | "switch_expression") => {
+                let rules = named(n.field("body"))
+                    .iter()
+                    .any(|c| c.kind() == "switch_rule");
+                if rules {
+                    Cases::Switch
+                } else {
+                    Cases::Fallthrough
+                }
+            }
+            ("c" | "cpp" | "php", "switch_statement") => Cases::Fallthrough,
+            (
+                "go" | "csharp" | "swift" | "dart" | "bash",
+                "expression_switch_statement"
+                | "type_switch_statement"
+                | "select_statement"
+                | "switch_statement"
+                | "case_statement",
+            ) => Cases::Switch,
+            _ => Cases::Arms,
         }
     }
 
@@ -3298,6 +3393,8 @@ impl<'t> Builder<'t> {
                 entry: Some(sp(n.start(), self.before(anchor, n.end()))),
                 params,
                 body: self.body(n),
+                receiver: Receiver::Absent,
+                ecma_lines: false,
             };
         }
         if sl::is_class(self.lang, n)
@@ -3309,6 +3406,8 @@ impl<'t> Builder<'t> {
                 entry: None,
                 params: vec![],
                 body: vec![self.stmt(StmtKind::Action, n, n.end(), &[Some(n)], vec![], vec![])],
+                receiver: Receiver::Absent,
+                ecma_lines: false,
             };
         }
         Unit {
@@ -3316,40 +3415,43 @@ impl<'t> Builder<'t> {
             entry: None,
             params: vec![],
             body: nm(n).into_iter().flat_map(|c| self.statement(c)).collect(),
+            receiver: Receiver::Absent,
+            ecma_lines: false,
         }
     }
 }
 
 /// The function, lambda or class node a symbol was extracted from (the outermost starting at its range), or the file
-/// for module symbols.
+/// for module symbols; None for a function declared without a body. No such node at the symbol's start is an error.
 pub fn definition_node<'t>(
     lang: &str,
     root: Node<'t>,
     symbol: &SymbolFact,
-) -> Result<Node<'t>, String> {
+) -> Result<Option<Node<'t>>, String> {
     if symbol.kind == "module" {
-        return Ok(root);
+        return Ok(Some(root));
     }
+    let callable = symbol.kind == "function" || symbol.kind == "method";
     let v = vocab(lang);
     let lua_assigned = |n: Node<'t>| (lang == "lua").then(|| sl::lua_function_value(n)).flatten();
     let row = (symbol.range.start_line - 1) as usize;
     let column = (symbol.range.start_col - 1) as usize;
     // descend by hand: a zero-width token at the point (Scala's automatic semicolons) hides the definition
     let mut deepest = root;
-    while let Some(next) = nm(deepest).into_iter().find(|c| {
-        let (s, e) = (c.start_pos(), c.end_pos());
-        (s.row < row || (s.row == row && s.column <= column))
-            && (e.row > row || (e.row == row && e.column > column))
-    }) {
+    let at = Point { row, column };
+    while let Some(next) = deepest.named_child_containing(at) {
         deepest = next;
     }
     let mut node: Option<Node<'t>> = None;
+    let mut bodiless = false;
     let mut cur = Some(deepest);
     while let Some(n) = cur {
         if n.start_pos().row != row || n.start_pos().column != column {
-            if node.is_some() {
+            if node.is_some() || bodiless {
                 break;
             }
+        } else if callable && sl::is_bodiless(lang, n) {
+            bodiless = true;
         } else if let Some(f) = lua_assigned(n) {
             node = Some(f);
         } else if sl::is_function(lang, n)
@@ -3362,16 +3464,41 @@ pub fn definition_node<'t>(
         }
         cur = n.parent();
     }
-    node.ok_or_else(|| {
-        format!(
+    if node.is_none() && !bodiless {
+        return Err(format!(
             "no declaration for {} at {}:{}:{}; re-run skim index",
             symbol.id, symbol.file, symbol.range.start_line, symbol.range.start_col
-        )
-    })
+        ));
+    }
+    Ok(node)
 }
 
-/// The statement unit of a symbol of a tree-sitter statement language.
-pub fn syntax_unit(lang: &str, root: Node, symbol: &SymbolFact) -> Result<Unit, String> {
-    let node = definition_node(lang, root, symbol)?;
-    Ok(Builder::new(lang, node).unit())
+/// The statement unit of a symbol of a tree-sitter statement language; None for a function declared without a body.
+pub fn syntax_unit(lang: &str, root: Node, symbol: &SymbolFact) -> Result<Option<Unit>, String> {
+    let Some(node) = definition_node(lang, root, symbol)? else {
+        return Ok(None);
+    };
+    let mut unit = Builder::new(lang, node).unit();
+    unit.receiver = receiver_of(lang, node, symbol);
+    Ok(Some(unit))
+}
+
+/// Whether the first parameter of the function is the object it is called on, which a call's arguments do not
+/// include: a Go method's receiver, Rust's self, Python's self or cls. Lua's colon methods and Python methods a
+/// decorator may rebind are unclear.
+fn receiver_of(lang: &str, node: Node, symbol: &SymbolFact) -> Receiver {
+    match lang {
+        "go" if node.kind() == "method_declaration" => Receiver::First,
+        "rust"
+            if sl::parameter_nodes(lang, node)
+                .first()
+                .is_some_and(|p| p.node.kind() == "self_parameter") =>
+        {
+            Receiver::First
+        }
+        "python" if symbol.kind == "method" && symbol.decorators.is_empty() => Receiver::First,
+        "python" if symbol.kind == "method" => Receiver::Unclear,
+        "lua" => Receiver::Unclear,
+        _ => Receiver::Absent,
+    }
 }

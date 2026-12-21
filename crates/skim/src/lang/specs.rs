@@ -6,7 +6,7 @@
 //!   arguments field), @receiver.
 
 use super::tree::Node;
-use crate::re;
+use skim_core::re;
 
 pub struct LanguageSpec {
     pub definitions: &'static str,
@@ -54,7 +54,7 @@ fn elixir_non_call(call: &Node) -> bool {
             .test(&def.field("target").map(|t| t.text()).unwrap_or_default())
 }
 
-fn has_child_text(n: &Node, types: &[&str], text: &crate::jsre::JsRegex) -> bool {
+fn has_child_text(n: &Node, types: &[&str], text: &skim_core::jsre::JsRegex) -> bool {
     n.children()
         .iter()
         .any(|c| types.contains(&c.kind()) && text.test(&c.text()))

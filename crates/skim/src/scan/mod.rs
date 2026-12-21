@@ -7,8 +7,8 @@ pub mod osv;
 pub mod run;
 pub mod secrets;
 
-use crate::js::{self, Object, Value};
-use crate::model::{FindingFact, Location, finding_id};
+use skim_core::js::{self, Object, Value};
+use skim_core::model::{FindingFact, Location, finding_id};
 
 /// A scanner match before it becomes a finding.
 pub struct ScanHit {

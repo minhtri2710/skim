@@ -83,6 +83,28 @@
       }
      },
      {
+      "id": "e8888c3e400ffaebf4bba02509b626ab6316b2f30daf7e9a0c2cb836230cee9a",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Mn4$...[20 chars] in .env.local:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env.local",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Mn4$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
       "id": "306a18ccee3f3f7ec40d58d13b51b424d3f3530b58f16178293af0d1aea3e28a",
       "ruleId": "iac:compose-privileged",
       "severity": "error",
@@ -695,6 +717,7 @@
     "analyzed": [
      ".env",
      ".env.example",
+     ".env.local",
      ".skim-rules.yaml",
      "README.md",
      "compose/docker-compose.yml",
@@ -715,6 +738,7 @@
     "cached": [
      ".env",
      ".env.example",
+     ".env.local",
      ".skim-rules.yaml",
      "README.md",
      "compose/docker-compose.yml",
@@ -766,6 +790,28 @@
       "evidence": {
        "kind": "hard-coded credential in SESSION_SECRET",
        "redacted": "Hk3$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "e8888c3e400ffaebf4bba02509b626ab6316b2f30daf7e9a0c2cb836230cee9a",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Mn4$...[20 chars] in .env.local:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env.local",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Mn4$...[20 chars]",
        "length": 20,
        "key": "SESSION_SECRET",
        "entropy": 4.32,
@@ -1389,6 +1435,7 @@
     "cached": [
      ".env",
      ".env.example",
+     ".env.local",
      ".skim-rules.yaml",
      "README.md",
      "compose/docker-compose.yml",
@@ -1440,6 +1487,28 @@
       "evidence": {
        "kind": "hard-coded credential in SESSION_SECRET",
        "redacted": "Hk3$...[20 chars]",
+       "length": 20,
+       "key": "SESSION_SECRET",
+       "entropy": 4.32,
+       "provenance": {
+        "source": "scan",
+        "confidence": 0.7
+       }
+      }
+     },
+     {
+      "id": "e8888c3e400ffaebf4bba02509b626ab6316b2f30daf7e9a0c2cb836230cee9a",
+      "ruleId": "secrets:generic",
+      "severity": "error",
+      "message": "hard-coded credential in SESSION_SECRET Mn4$...[20 chars] in .env.local:1; rotate it and load it from the environment or a secret store",
+      "location": {
+       "file": ".env.local",
+       "startLine": 1,
+       "endLine": 1
+      },
+      "evidence": {
+       "kind": "hard-coded credential in SESSION_SECRET",
+       "redacted": "Mn4$...[20 chars]",
        "length": 20,
        "key": "SESSION_SECRET",
        "entropy": 4.32,
@@ -2065,6 +2134,7 @@
     "cached": [
      ".env",
      ".env.example",
+     ".env.local",
      ".skim-rules.yaml",
      "README.md",
      "compose/docker-compose.yml",

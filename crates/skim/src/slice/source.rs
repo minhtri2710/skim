@@ -6,33 +6,88 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::stmt::{CallValues, Condition, FlowNode, IntraSlice, Statements, Unit};
+use super::deps::Delivery;
+use super::stmt::{CallSite, CallValues, Condition, FlowNode, IntraSlice, Statements, Unit};
 use super::stmt_syntax::syntax_unit;
 use super::stmt_ts::ts_unit;
 use super::syntax_lang::is_statement_language;
+use crate::cite::{Sources, stale};
+use crate::error::Result;
 use crate::extract::program::Project;
-use crate::js;
 use crate::lang::{self, language_of};
-use crate::model::{EffectFact, SymbolFact};
+use crate::store::Store;
 use crate::workspace::{Workspace, discover_files};
+use skim_core::js;
+use skim_core::model::{EffectFact, SymbolFact};
+use skim_core::output::packet::{Basis, Citation};
 
 /// Caveat for symbols whose language has no statement-level analysis.
 pub const NO_STATEMENTS_CAVEAT: &str = "statement slices and flow maps cover TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart and C/C++: this file is analyzed at syntax level (symbols, imports, calls through scopes)";
 
-type Loaded = (HashMap<String, Rc<Project>>, HashMap<String, Rc<Unit>>);
+/// Calls on a line of a symbol, by symbol id and line.
+type Sites = HashMap<(String, usize), Rc<Vec<CallSite>>>;
 
-thread_local! {
-    /// Compiler projects and statement units kept between reads of one thread, keyed by (root, index generation): a
-    /// long-lived server reloads them only after the indexed facts change.
-    static KEPT: RefCell<Option<((String, u64), Loaded)>> = const { RefCell::new(None) };
+type Loaded = (
+    HashMap<String, Rc<Project>>,
+    HashMap<String, Rc<Unit>>,
+    Sites,
+);
+
+/// The most compiler projects and statement units a Compiler keeps between requests; a request that leaves more
+/// keeps nothing, so what is held after it is bounded however large the workspace is.
+pub const MAX_KEPT_PROJECTS: usize = 8;
+pub const MAX_KEPT_UNITS: usize = 4096;
+
+type Key = (String, u64);
+
+/// Compiler projects and statement units kept between the requests of one worker, for one (root, index generation): a
+/// long-lived server reloads them only after the indexed facts change, and drops them when idle (clear). The objects
+/// are not Send, so a Compiler lives on the thread of the worker that made it and is handed to each request by
+/// reference; nothing global holds them.
+#[derive(Default)]
+pub struct Compiler {
+    kept: RefCell<Option<(Key, Loaded)>>,
+}
+
+impl Compiler {
+    /// What is kept now: (projects, statement units).
+    pub fn retained(&self) -> (usize, usize) {
+        self.kept
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |(_, l)| (l.0.len(), l.1.len()))
+    }
+
+    /// Drops everything kept; what it held is returned.
+    pub fn clear(&self) -> (usize, usize) {
+        let held = self.retained();
+        *self.kept.borrow_mut() = None;
+        held
+    }
+
+    fn take(&self, key: &Key) -> Loaded {
+        match self.kept.borrow_mut().take() {
+            Some((have, loaded)) if have == *key => loaded,
+            _ => Loaded::default(),
+        }
+    }
+
+    fn put(&self, key: Key, loaded: Loaded) {
+        let fits = loaded.0.len() <= MAX_KEPT_PROJECTS && loaded.1.len() <= MAX_KEPT_UNITS;
+        *self.kept.borrow_mut() = fits.then_some((key, loaded));
+    }
 }
 
 pub struct SourceView<'w> {
     pub workspace: &'w Workspace,
-    keep: Option<(String, u64)>,
+    keep: Option<(Key, &'w Compiler)>,
     projects: RefCell<HashMap<String, Rc<Project>>>,
-    texts: RefCell<HashMap<String, Rc<str>>>,
+    sources: Sources<'w>,
     units: RefCell<HashMap<String, Rc<Unit>>>,
+    /// What the flow graph says of the calls on a line of a symbol, derived when a path first goes through it.
+    sites: RefCell<Sites>,
+    /// Call-site summaries derived so far (a path through the same call again derives none).
+    pub derived: std::cell::Cell<usize>,
     /// Calls of loaded() so far (a cached check loads no compiler project).
     pub loads: std::cell::Cell<usize>,
 }
@@ -52,80 +107,65 @@ fn outermost<'u>(calls: &[&'u super::stmt::Call]) -> Vec<&'u super::stmt::Call> 
 
 impl Drop for SourceView<'_> {
     fn drop(&mut self) {
-        if let Some(key) = self.keep.take() {
-            let loaded = (
-                std::mem::take(&mut *self.projects.borrow_mut()),
-                std::mem::take(&mut *self.units.borrow_mut()),
+        if let Some((key, compiler)) = self.keep.take() {
+            compiler.put(
+                key,
+                (
+                    std::mem::take(&mut *self.projects.borrow_mut()),
+                    std::mem::take(&mut *self.units.borrow_mut()),
+                    std::mem::take(&mut *self.sites.borrow_mut()),
+                ),
             );
-            KEPT.with(|k| *k.borrow_mut() = Some((key, loaded)));
         }
     }
 }
 
 impl<'w> SourceView<'w> {
-    pub fn new(workspace: &'w Workspace) -> Self {
+    /// A view of the workspace whose source text is checked against the index in store.
+    pub fn new(workspace: &'w Workspace, store: &'w Store) -> Self {
         SourceView {
             workspace,
             keep: None,
             projects: RefCell::default(),
-            texts: RefCell::default(),
+            sources: Sources::new(workspace, store),
             units: RefCell::default(),
+            sites: RefCell::default(),
+            derived: Default::default(),
             loads: Default::default(),
         }
     }
 
-    /// A view that takes the projects and units this thread kept for the same root and generation, and keeps its own
-    /// when dropped.
-    pub fn kept(workspace: &'w Workspace, generation: u64) -> Self {
+    /// A view that takes the projects and units the compiler kept for the same root and generation, and hands its own
+    /// back when dropped.
+    pub fn kept(
+        workspace: &'w Workspace,
+        store: &'w Store,
+        generation: u64,
+        compiler: &'w Compiler,
+    ) -> Self {
         let key = (workspace.root.clone(), generation);
-        let (projects, units) = KEPT.with(|k| match k.borrow_mut().take() {
-            Some((have, loaded)) if have == key => loaded,
-            _ => Loaded::default(),
-        });
-        let mut view = Self::new(workspace);
-        view.keep = Some(key);
+        let (projects, units, sites) = compiler.take(&key);
+        let mut view = Self::new(workspace, store);
+        view.keep = Some((key, compiler));
         *view.projects.get_mut() = projects;
         *view.units.get_mut() = units;
+        *view.sites.get_mut() = sites;
         view
     }
 
-    fn text(&self, file: &str) -> Rc<str> {
-        if let Some(t) = self.texts.borrow().get(file) {
-            return t.clone();
-        }
-        let text: Rc<str> = self
-            .workspace
-            .abs_path(file)
-            .ok()
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default()
-            .into();
-        self.texts
-            .borrow_mut()
-            .insert(file.to_string(), text.clone());
-        text
+    /// Lines start..=end of an indexed file, verified against the index.
+    pub fn cite(&self, file: &str, start: usize, end: usize) -> Result<Citation> {
+        self.sources.cite(file, start, end)
     }
 
-    fn lines(&self, file: &str) -> Vec<String> {
-        crate::re!(r"\r?\n")
-            .split(&self.text(file))
-            .into_iter()
-            .map(Option::unwrap_or_default)
-            .collect()
-    }
-
-    /// Lines start..end of a file, each prefixed with its line number.
-    pub fn snippet(&self, file: &str, start: usize, end: usize) -> String {
-        let lines = self.lines(file);
-        (start..=end.min(lines.len()))
-            .map(|n| format!("{n}| {}", lines[n - 1]))
-            .collect::<Vec<_>>()
-            .join("\n")
+    /// Lines start..=end of a symbol's file, verified against the index, once the text declares the symbol there.
+    pub fn cite_symbol(&self, symbol: &SymbolFact, start: usize, end: usize) -> Result<Citation> {
+        self.sources.declares(symbol)?;
+        self.sources.cite(&symbol.file, start, end)
     }
 
     /// The TypeScript project owning a file, loaded once per workspace project.
-    pub fn loaded(&self, file: &str) -> Result<Rc<Project>, String> {
+    pub(crate) fn loaded(&self, file: &str) -> std::result::Result<Rc<Project>, String> {
         self.loads.set(self.loads.get() + 1);
         let wp = self
             .workspace
@@ -145,32 +185,47 @@ impl<'w> SourceView<'w> {
     pub fn release(&self) {
         self.projects.borrow_mut().clear();
         self.units.borrow_mut().clear();
+        self.sites.borrow_mut().clear();
     }
 
     /// True when the file has statement-level analyses.
     pub fn has_statements(&self, file: &str) -> bool {
         let l = language_of(file);
-        lang::is_typescript_family(l) || is_statement_language(l.and_then(|l| l.name()))
+        lang::is_typescript_family(l) || is_statement_language(l)
     }
 
-    /// The statement unit of a symbol; None for languages without statement analysis.
-    pub fn unit(&self, symbol: &SymbolFact) -> Result<Option<Rc<Unit>>, String> {
+    /// The statement unit of a symbol; None for languages without statement analysis and for a function declared
+    /// without a body (a Rust extern or trait signature).
+    /// The statement unit is built from the text the index holds: a file changed since is stale.
+    pub fn unit(&self, symbol: &SymbolFact) -> Result<Option<Rc<Unit>>> {
         if let Some(u) = self.units.borrow().get(&symbol.id) {
             return Ok(Some(u.clone()));
         }
+        self.sources.declares(symbol)?;
         let l = language_of(&symbol.file);
         let unit = if lang::is_typescript_family(l) {
+            // the file on disk and the text the program read are both the indexed text
+            let want = self.sources.indexed(&symbol.file)?;
+            let Basis::Indexed {
+                source_hash: want, ..
+            } = &want.basis
+            else {
+                return Err(stale(&symbol.file, "is not in the index"));
+            };
             let project = self.loaded(&symbol.file)?;
             let sf = project.source_file(&symbol.file)?;
+            if project.source_hash(&symbol.file)?.as_ref() != Some(want) {
+                return Err(stale(&symbol.file, "changed since it was indexed"));
+            }
             let mut checker = project.checker(&symbol.file)?;
             ts_unit(sf, symbol, &mut checker)?
-        } else if let Some(name) = l
-            .and_then(|l| l.name())
-            .filter(|n| is_statement_language(Some(n)))
-        {
-            let text = self.text(&symbol.file);
-            let tree = lang::tree::parse(name, &text)?;
-            syntax_unit(name, tree.root(), symbol)?
+        } else if let Some(name) = l.filter(|n| is_statement_language(Some(n))) {
+            let text = self.sources.indexed(&symbol.file)?;
+            let tree = lang::tree::parse(name, &text.text)?;
+            match syntax_unit(name, tree.root(), symbol)? {
+                Some(u) => u,
+                None => return Ok(None),
+            }
         } else {
             return Ok(None);
         };
@@ -184,13 +239,13 @@ impl<'w> SourceView<'w> {
     fn with<T>(
         &self,
         symbol: &SymbolFact,
-        f: impl FnOnce(&Statements) -> Result<T, String>,
-    ) -> Result<Option<T>, String> {
+        f: impl FnOnce(&Statements) -> std::result::Result<T, String>,
+    ) -> Result<Option<T>> {
         let Some(unit) = self.unit(symbol)? else {
             return Ok(None);
         };
         let st = Statements::new(&unit);
-        f(&st).map(Some)
+        Ok(f(&st).map(Some)?)
     }
 
     /// Statement-level backward slice of an effect's call site; None without statement analysis.
@@ -198,7 +253,7 @@ impl<'w> SourceView<'w> {
         &self,
         symbol: &SymbolFact,
         effect: &EffectFact,
-    ) -> Result<Option<IntraSlice>, String> {
+    ) -> Result<Option<IntraSlice>> {
         let (line, col) = (
             effect.call_site.start_line as usize,
             effect.call_site.start_col as usize,
@@ -216,7 +271,7 @@ impl<'w> SourceView<'w> {
     }
 
     /// Statement-level backward slices of the outermost calls starting on a line inside the symbol.
-    pub fn line_slices(&self, symbol: &SymbolFact, line: usize) -> Result<Vec<IntraSlice>, String> {
+    pub fn line_slices(&self, symbol: &SymbolFact, line: usize) -> Result<Vec<IntraSlice>> {
         Ok(self
             .with(symbol, |st| {
                 Ok(outermost(&st.calls_at(line, None))
@@ -228,7 +283,7 @@ impl<'w> SourceView<'w> {
     }
 
     /// Conditions deciding whether the first call on a line of the symbol runs; empty when no call starts there.
-    pub fn conditions(&self, symbol: &SymbolFact, line: usize) -> Result<Vec<Condition>, String> {
+    pub fn conditions(&self, symbol: &SymbolFact, line: usize) -> Result<Vec<Condition>> {
         Ok(self
             .with(symbol, |st| {
                 Ok(st
@@ -247,7 +302,7 @@ impl<'w> SourceView<'w> {
         symbol: &SymbolFact,
         line: usize,
         col: Option<usize>,
-    ) -> Result<Option<CallValues>, String> {
+    ) -> Result<Option<CallValues>> {
         Ok(self
             .with(symbol, |st| {
                 let calls = outermost(&st.calls_at(line, col));
@@ -298,7 +353,7 @@ impl<'w> SourceView<'w> {
         symbol: &SymbolFact,
         line: usize,
         col: usize,
-    ) -> Result<Option<Vec<(String, CallValues)>>, String> {
+    ) -> Result<Option<Vec<(String, CallValues)>>> {
         Ok(self
             .with(symbol, |st| {
                 Ok(st
@@ -311,15 +366,110 @@ impl<'w> SourceView<'w> {
             .flatten())
     }
 
-    /// Raw text of one line.
-    pub fn line(&self, file: &str, n: usize) -> String {
-        self.lines(file)
-            .get(n.wrapping_sub(1))
-            .cloned()
-            .unwrap_or_default()
+    /// The parameter slots of callee filled by the arguments of its call on a line of caller whose values keep accepts;
+    /// None without statement analysis of either, unless exactly one call on the line names callee with positional
+    /// arguments no more than it takes, or when its receiver is unclear.
+    pub fn arg_slots(
+        &self,
+        caller: &SymbolFact,
+        line: usize,
+        callee: &SymbolFact,
+        keep: &dyn Fn(&CallValues) -> bool,
+    ) -> Result<Option<std::collections::BTreeSet<usize>>> {
+        let Some(unit) = self.unit(callee)? else {
+            return Ok(None);
+        };
+        let offset = match unit.receiver {
+            super::stmt::Receiver::Absent => 0,
+            super::stmt::Receiver::First => 1,
+            super::stmt::Receiver::Unclear => return Ok(None),
+        };
+        Ok(self
+            .with(caller, |st| {
+                let mut found = st
+                    .calls_at(line, None)
+                    .into_iter()
+                    .filter(|c| super::deps::called_name(&c.callee) == callee.name);
+                let (Some(call), None) = (found.next(), found.next()) else {
+                    return Ok(None);
+                };
+                let Some(args) = st.arg_values(call) else {
+                    return Ok(None);
+                };
+                if args.len() + offset > unit.slot_count() {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    args.iter()
+                        .enumerate()
+                        .filter(|(_, v)| keep(v))
+                        .map(|(i, _)| i + offset)
+                        .collect(),
+                ))
+            })?
+            .flatten())
     }
 
-    pub fn flow(&self, symbol: &SymbolFact) -> Result<Vec<FlowNode>, String> {
+    /// What a delivery reaches in a callee when the caller calls it on a line: the parameter slots the call's
+    /// arguments feed from it, composed through the arguments of that call. The call-site summary of the caller is
+    /// derived from its flow graph on the first path that goes through the line and kept for every other path; no
+    /// work is done for an unknown delivery or a callee without statement analysis.
+    pub fn deliver(
+        &self,
+        from: &Delivery,
+        caller: &SymbolFact,
+        line: usize,
+        callee: &SymbolFact,
+    ) -> Result<Delivery> {
+        if *from == Delivery::Unknown {
+            return Ok(Delivery::Unknown);
+        }
+        let Some(callee_unit) = self.unit(callee)? else {
+            return Ok(Delivery::Unknown);
+        };
+        let key = (caller.id.clone(), line);
+        let kept = self.sites.borrow().get(&key).cloned();
+        let sites = match kept {
+            Some(s) => s,
+            None => {
+                let Some(sites) = self.with(caller, |st| Ok(st.call_sites_at(line)))? else {
+                    return Ok(Delivery::Unknown);
+                };
+                self.derived.set(self.derived.get() + 1);
+                let sites = Rc::new(sites);
+                self.sites.borrow_mut().insert(key, sites.clone());
+                sites
+            }
+        };
+        Ok(from.into_callee(&sites, &callee.name, &callee_unit))
+    }
+
+    /// The call of a callee on a line of a symbol (its callee text is the name or ends with .name): the call's text and
+    /// the conditions deciding whether it runs. None without statement analysis or without such a call.
+    pub fn call_on_line(
+        &self,
+        symbol: &SymbolFact,
+        line: usize,
+        name: &str,
+    ) -> Result<Option<(String, Vec<Condition>)>> {
+        let dotted = format!(".{name}");
+        Ok(self
+            .with(symbol, |st| {
+                Ok(st
+                    .calls_at(line, None)
+                    .into_iter()
+                    .find(|c| c.callee == name || c.callee.ends_with(&dotted))
+                    .map(|c| (c.text.clone(), st.conditions_of(c))))
+            })?
+            .flatten())
+    }
+
+    /// Text of one line of an indexed file, verified; "" past its end.
+    pub fn line(&self, file: &str, n: usize) -> Result<String> {
+        self.sources.line(file, n)
+    }
+
+    pub fn flow(&self, symbol: &SymbolFact) -> Result<Vec<FlowNode>> {
         Ok(self
             .with(symbol, |st| Ok(st.flow_map()))?
             .unwrap_or_default())
@@ -332,8 +482,8 @@ mod tests {
 
     use super::super::stmt::json;
     use super::*;
-    use crate::js::Value;
     use crate::tmpdir::TmpDir;
+    use skim_core::js::Value;
 
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -414,10 +564,12 @@ mod tests {
             let tmp = _guard.to_path_buf();
             copy_dir(&repo.join(&dir), &tmp);
             let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
-            let view = SourceView::new(&ws);
+            let store = crate::store::open_database(":memory:").unwrap();
+            crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
+            let view = SourceView::new(&ws, &store);
             for e in entries.as_array().unwrap() {
                 let o = e.as_object().unwrap();
-                let symbol = crate::model::from_js::symbol(o.get("symbol").unwrap());
+                let symbol = skim_core::model::from_js::symbol(o.get("symbol").unwrap());
                 assert!(view.has_statements(&symbol.file));
                 checked += 1;
                 if lang::is_typescript_family(language_of(&symbol.file)) {
@@ -426,7 +578,8 @@ mod tests {
                 let tag = format!("{dir} {}", symbol.id);
                 let unit = match view.unit(&symbol) {
                     Err(err) => {
-                        if o.get("error").and_then(Value::as_str) != Some(err.as_str()) {
+                        if o.get("error").and_then(Value::as_str) != Some(err.to_string().as_str())
+                        {
                             failures.push(format!("{tag}: error {err} want {:?}", o.get("error")));
                         }
                         continue;

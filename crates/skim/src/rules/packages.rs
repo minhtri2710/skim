@@ -2,17 +2,19 @@
 //! packages missing from the nearest package.json, of devDependencies from production code and of installed
 //! packages without types. Files without a package.json above them are not checked against a manifest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::config_ast::build_facts;
 use super::imports::{ImportEdge, import_edges};
 use crate::config::RulesConfig;
-use crate::js::{Object, Value};
-use crate::jsre::JsRegex;
 use crate::manifests::{Installed, ManifestIndex};
-use crate::model::{FindingFact, finding_id};
+use crate::nav::files::{read_text, workspace_files};
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{FindingFact, finding_id};
 
 /// Dependency types that make a package available in production installs.
 const PRODUCTION: &[&str] = &["npm", "npm-optional", "npm-peer"];
@@ -49,7 +51,7 @@ fn has_types(
         .get("main")
         .and_then(Value::as_str)
         .unwrap_or("index.js");
-    let stem = crate::re!(r"\.[cm]?js$").replace_first(main, "");
+    let stem = skim_core::re!(r"\.[cm]?js$").replace_first(main, "");
     for c in ["index.d.ts".to_string(), format!("{stem}.d.ts")] {
         if Path::new(&installed.dir).join(c).exists() {
             return Ok(true);
@@ -59,7 +61,7 @@ fn has_types(
 }
 
 fn is_data_import(e: &ImportEdge) -> bool {
-    crate::re!(r"^[^ ]+\/[^ /]+\.(json|jsonc|wasm|txt|toml|ya?ml|css|scss|svg|png|jpe?g|gif|webp|woff2?|ttf|html|md)( |$)").test(&e.edge.provenance.detail)
+    skim_core::re!(r"^[^ ]+\/[^ /]+\.(json|jsonc|wasm|txt|toml|ya?ml|css|scss|svg|png|jpe?g|gif|webp|woff2?|ttf|html|md)( |$)").test(&e.edge.provenance.detail)
 }
 
 fn finding(
@@ -134,6 +136,93 @@ fn severity_of(config: &RulesConfig, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Files only a bundler call builds: those a statically named bundler entry reaches through value imports, minus any
+/// that a file outside the bundle also imports as a value (that file runs them without the bundler). Test files, tool
+/// configs and the scripts that call a bundler are not consumers: they run at build or test time.
+fn bundle_only_files(
+    ws: &Workspace,
+    edges: &[ImportEdge],
+    tests: &JsRegex,
+    tool_config: &skim_core::jsre::JsRegex,
+) -> Result<HashSet<String>, String> {
+    let all = workspace_files(ws)?;
+    let known: HashSet<String> = all.iter().cloned().collect();
+    let mut roots: Vec<String> = Vec::new();
+    let mut builders: HashSet<String> = HashSet::new();
+    for f in all
+        .iter()
+        .filter(|f| skim_core::re!(r"\.[cm]?[jt]sx?$").test(f))
+    {
+        let Some(text) = read_text(ws, f) else {
+            continue;
+        };
+        if !(text.contains("entrypoints") || text.contains("entryPoints")) {
+            continue;
+        }
+        if let Some(b) = build_facts(f, &text, &known)
+            && !b.bundled.is_empty()
+        {
+            roots.extend(b.bundled);
+            builders.insert(f.clone());
+        }
+    }
+    if roots.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let runtime = super::unused::runtime_roots(ws, &all, &known);
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in edges {
+        if let Some(to) = e.to_file.as_deref()
+            && !e.dependency_types().iter().any(|t| t == "type-only")
+        {
+            next.entry(&e.from).or_default().push(to);
+        }
+    }
+    let mut bundle: HashSet<&str> = roots.iter().map(String::as_str).collect();
+    let mut queue: Vec<&str> = bundle.iter().copied().collect();
+    while let Some(f) = queue.pop() {
+        for to in next.get(f).map(Vec::as_slice).unwrap_or(&[]) {
+            if bundle.insert(to) {
+                queue.push(to);
+            }
+        }
+    }
+    // a runtime consumer shares its imports with the bundle: what it reaches is not bundle-only
+    let consumer = |f: &str| {
+        !bundle.contains(f) && !builders.contains(f) && !tests.test(f) && !tool_config.test(f)
+    };
+    let mut shared: HashSet<&str> = HashSet::new();
+    let mut queue: Vec<&str> = Vec::new();
+    for e in edges {
+        if let Some(to) = e.to_file.as_deref()
+            && bundle.contains(to)
+            && consumer(&e.from)
+            && !e.dependency_types().iter().any(|t| t == "type-only")
+            && shared.insert(to)
+        {
+            queue.push(to);
+        }
+    }
+    // a package entry or script runs without the bundler even when nothing imports it
+    for r in &runtime {
+        if bundle.contains(r.as_str()) && shared.insert(r) {
+            queue.push(r);
+        }
+    }
+    while let Some(f) = queue.pop() {
+        for to in next.get(f).map(Vec::as_slice).unwrap_or(&[]) {
+            if shared.insert(to) {
+                queue.push(to);
+            }
+        }
+    }
+    Ok(bundle
+        .into_iter()
+        .filter(|f| !shared.contains(f))
+        .map(str::to_string)
+        .collect())
+}
+
 pub fn package_findings(
     store: &Store,
     ws: &Workspace,
@@ -154,7 +243,7 @@ pub fn package_findings(
     }
     let index = ManifestIndex::new(ws);
     let tests = JsRegex::new(config.get("testFiles").as_str().unwrap_or(""), "")?;
-    let tool_config = crate::re!(r"(^|\/)[^/]+\.config\.[cm]?[jt]s$");
+    let tool_config = skim_core::re!(r"(^|\/)[^/]+\.config\.[cm]?[jt]s$");
     let languages: HashMap<String, String> = store
         .files()
         .map_err(|e| e.to_string())?
@@ -162,7 +251,13 @@ pub fn package_findings(
         .map(|f| (f.path.clone(), f.language.clone()))
         .collect();
     let mut out = Vec::new();
-    for e in import_edges(&store.import_facts().map_err(|e| e.to_string())?) {
+    let edges = import_edges(&store.import_facts().map_err(|e| e.to_string())?);
+    let bundle_only = if dev_in_prod.is_some() {
+        bundle_only_files(ws, &edges, &tests, tool_config)?
+    } else {
+        HashSet::new()
+    };
+    for e in edges {
         let Some(pkg) = e.to_package.as_deref() else {
             continue;
         };
@@ -200,6 +295,8 @@ pub fn package_findings(
             && !types.iter().any(|t| PRODUCTION.contains(&t.as_str()));
         if let (Some(sev), Some(m)) = (&dev_in_prod, &manifest)
             && dev_only
+            && !types.iter().any(|t| t == "type-only")
+            && !bundle_only.contains(&e.from)
             && !tests.test(&e.from)
             && !tool_config.test(&e.from)
         {

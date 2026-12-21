@@ -7,13 +7,13 @@ use super::iac::{
 };
 use super::secrets::{SecretOptions, env_file_hit, is_env_file, scan_secrets};
 use super::{ScanHit, hit_to_finding};
-use crate::js::{Object, Value};
-use crate::jsre::JsRegex;
-use crate::model::{FindingFact, sha256};
 use crate::nav::files::{read_text, workspace_files};
 use crate::rules::cache::{CheckCache, PhaseFindings};
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::{FindingFact, sha256};
 
 /// Env files tracked by git in the project directories (an untracked .env is the intended setup).
 fn tracked_env_files(ws: &Workspace, candidates: &[&String]) -> Result<Vec<String>, String> {

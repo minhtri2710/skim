@@ -13,13 +13,13 @@ use std::sync::LazyLock;
 use indexmap::IndexMap;
 
 use crate::fsx;
-use crate::js;
-use crate::jsre::JsRegex;
-use crate::model::{
-    EdgeFact, EffectFact, EntryPointFact, Provenance, RouteFact, ServiceFact, SymbolFact, route_key,
-};
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js;
+use skim_core::jsre::JsRegex;
+use skim_core::model::{
+    EdgeFact, EffectFact, EntryPointFact, Provenance, RouteFact, ServiceFact, SymbolFact, route_key,
+};
 
 use catalog::{Catalog, read_catalog};
 use openapi::{declared_routes, is_api_spec};
@@ -51,6 +51,19 @@ pub struct Links {
     pub edges: Vec<EdgeFact>,
     /// API documents and catalog files that could not be used, as caveats.
     pub warnings: Vec<String>,
+}
+
+impl Links {
+    /// A digest of everything replace_links stores, to tell whether the stored links are these.
+    pub fn key(&self) -> String {
+        let part = |v: Vec<js::Value>| js::Value::Array(v).to_json();
+        skim_core::model::sha256(&format!(
+            "[{},{},{}]",
+            part(self.services.iter().map(ServiceFact::to_js).collect()),
+            part(self.routes.iter().map(RouteFact::to_js).collect()),
+            part(self.edges.iter().map(EdgeFact::to_js).collect()),
+        ))
+    }
 }
 
 /// How a call's host was resolved.
@@ -120,6 +133,14 @@ pub fn http_calls(
     ws: &Workspace,
     services: &[ServiceFact],
 ) -> Result<Vec<HttpCall>> {
+    http_calls_from(&store.list_effects().map_err(se)?, ws, services)
+}
+
+fn http_calls_from(
+    effects: &[EffectFact],
+    ws: &Workspace,
+    services: &[ServiceFact],
+) -> Result<Vec<HttpCall>> {
     let mut hosts: HashMap<String, String> = HashMap::new();
     for (service, list) in &ws.service_hosts {
         if !services.iter().any(|s| &s.name == service) {
@@ -134,7 +155,7 @@ pub fn http_calls(
         }
     }
     let mut out = Vec::new();
-    for effect in store.list_effects().map_err(se)? {
+    for effect in effects {
         if effect.kind != "http-out" {
             continue;
         }
@@ -151,7 +172,7 @@ pub fn http_calls(
             Some(effect.operation.to_uppercase())
         };
         out.push(HttpCall {
-            effect,
+            effect: effect.clone(),
             service,
             method,
             target,
@@ -251,7 +272,7 @@ fn rkey(r: &RouteFact) -> String {
 
 /// uses-table edges: from each symbol with a database effect on a named table to the table and view symbols
 /// .sql files declare with that name (case-insensitive; an unqualified name also matches qualified ones).
-fn table_edges(store: &Store) -> Result<Vec<EdgeFact>> {
+fn table_edges(store: &Store, effects: &[EffectFact]) -> Result<Vec<EdgeFact>> {
     let mut by_name: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     for t in store.list_tables().map_err(se)? {
         let qualified = js::to_lower(&t.id[t.id.find('#').map_or(0, |i| i + 1)..]);
@@ -267,7 +288,7 @@ fn table_edges(store: &Store) -> Result<Vec<EdgeFact>> {
         }
     }
     let mut edges: IndexMap<String, EdgeFact> = IndexMap::new();
-    for e in store.list_effects().map_err(se)? {
+    for e in effects {
         if (e.kind != "db-read" && e.kind != "db-write") || e.target == "?" {
             continue;
         }
@@ -315,7 +336,7 @@ fn table_edges(store: &Store) -> Result<Vec<EdgeFact>> {
                 kind: "uses-table".into(),
                 dependency_types: None,
                 provenance: located(
-                    &e,
+                    e,
                     &e.provenance.source,
                     prev.map_or(1.0, |p| p.provenance.confidence)
                         .min(confidence),
@@ -339,6 +360,16 @@ pub struct Consumer {
 
 /// Queue consumers by topic: entry points (handler symbols) and queue-consume effects of symbols that register none.
 pub fn consumers_by_topic(store: &Store) -> Result<IndexMap<String, Vec<Consumer>>> {
+    let entries = store.list_entry_points().map_err(se)?;
+    let effects = store.list_effects().map_err(se)?;
+    consumers_by_topic_from(store, &entries, &effects)
+}
+
+fn consumers_by_topic_from(
+    store: &Store,
+    entries: &[EntryPointFact],
+    effects: &[EffectFact],
+) -> Result<IndexMap<String, Vec<Consumer>>> {
     let mut out: IndexMap<String, Vec<Consumer>> = IndexMap::new();
     let mut add = |topic: String, c: Consumer| {
         let list = out.entry(topic).or_default();
@@ -346,8 +377,7 @@ pub fn consumers_by_topic(store: &Store) -> Result<IndexMap<String, Vec<Consumer
             list.push(c);
         }
     };
-    let entries = store.list_entry_points().map_err(se)?;
-    for e in &entries {
+    for e in entries {
         if e.kind != "queue" {
             continue;
         }
@@ -375,7 +405,7 @@ pub fn consumers_by_topic(store: &Store) -> Result<IndexMap<String, Vec<Consumer
             .filter(|e| e.kind == "queue")
             .map(|e| e.symbol_id.clone()),
     );
-    for e in store.list_effects().map_err(se)? {
+    for e in effects {
         if e.kind != "queue-consume" || registering.contains(&e.symbol_id) {
             continue;
         }
@@ -501,6 +531,73 @@ fn api_note(matched: &[&RouteFact], services: &[ServiceFact]) -> String {
     format!("; api {}{owner}", join(&apis))
 }
 
+/// A digest of the workspace-level inputs to build_links (outside stored code facts): workspace service_hosts,
+/// discovered service manifest paths, catalog-info.yaml files (and any local definition files they reference),
+/// and OpenAPI/Swagger documents. When facts are unchanged and this digest matches the stored meta("links_inputs"),
+/// build_links would produce the exact same Links and warnings, so a clean read can skip rebuilding them.
+pub fn links_inputs_key(ws: &Workspace, files: &[String]) -> Result<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut hosts: Vec<(&str, &[String])> = ws
+        .service_hosts
+        .iter()
+        .map(|(svc, list)| (svc.as_str(), list.as_slice()))
+        .collect();
+    hosts.sort_by(|a, b| js::cmp_utf16(a.0, b.0));
+    for (svc, list) in hosts {
+        parts.push(format!(
+            "host:{}=[{}]",
+            js::quote(svc),
+            list.iter()
+                .map(|h| js::quote(h))
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    let catalog = read_catalog(ws, files)?;
+    let mut by_entity: HashSet<String> = HashSet::new();
+    let mut catalog_files: Vec<String> = Vec::new();
+    for f in files {
+        let base = catalog::basename(f);
+        if matches!(base, "package.json" | "go.mod" | "pyproject.toml") {
+            parts.push(format!("manifest:{}", js::quote(f)));
+        }
+        if base == "catalog-info.yaml" || base == "catalog-info.yml" {
+            let text = fsx::read_utf8(Path::new(&ws.abs_path(f)?))?;
+            catalog_files.push(format!(
+                "catalog:{}={}",
+                js::quote(f),
+                skim_core::model::sha256(&text)
+            ));
+        }
+    }
+    parts.extend(catalog_files);
+    let mut apis: Vec<_> = catalog.apis.values().collect();
+    apis.sort_by(|a, b| js::cmp_utf16(&a.name, &b.name));
+    for api in apis {
+        if let Some(def) = &api.definition
+            && def.file != api.provenance.file
+        {
+            by_entity.insert(def.file.clone());
+            parts.push(format!(
+                "def:{}={}",
+                js::quote(&def.file),
+                skim_core::model::sha256(&def.text)
+            ));
+        }
+    }
+    for f in files
+        .iter()
+        .filter(|f| is_api_spec(f) && !by_entity.contains(*f))
+    {
+        let digest = match fsx::read_utf8(Path::new(&ws.abs_path(f)?)) {
+            Ok(t) => format!("ok:{}", skim_core::model::sha256(&t)),
+            Err(m) => format!("err:{m}"),
+        };
+        parts.push(format!("api:{}={}", js::quote(f), js::quote(&digest)));
+    }
+    Ok(skim_core::model::sha256(&parts.join("\n")))
+}
+
 /// Services, routes (code and OpenAPI) and the edges linking them.
 pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Links> {
     let catalog = read_catalog(ws, files)?;
@@ -517,7 +614,9 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
             }
         }
     }
-    let mut routes = code_routes(&store.list_entry_points().map_err(se)?, &services)?;
+    let entries = store.list_entry_points().map_err(se)?;
+    let effects = store.list_effects().map_err(se)?;
+    let mut routes = code_routes(&entries, &services)?;
     routes.extend(declared_routes_of(
         ws,
         files,
@@ -526,7 +625,7 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
         &mut warnings,
     )?);
     let mut edges = Vec::new();
-    for call in http_calls(store, ws, &services)? {
+    for call in http_calls_from(&effects, ws, &services)? {
         let matched = match_routes(&call, &routes);
         let mut keys: Vec<String> = Vec::new();
         for r in &matched {
@@ -568,9 +667,9 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
             });
         }
     }
-    edges.extend(table_edges(store)?);
-    let consumers = consumers_by_topic(store)?;
-    for e in store.list_effects().map_err(se)? {
+    edges.extend(table_edges(store, &effects)?);
+    let consumers = consumers_by_topic_from(store, &entries, &effects)?;
+    for e in &effects {
         if e.kind != "queue-publish" {
             continue;
         }
@@ -584,7 +683,7 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
                     to_id: c.id.clone(),
                     kind: "publishes-to".into(),
                     dependency_types: None,
-                    provenance: located(&e, &e.provenance.source, 1.0, topic.clone()),
+                    provenance: located(e, &e.provenance.source, 1.0, topic.clone()),
                 });
             }
         }
@@ -600,10 +699,10 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::js::Value;
-    use crate::model::{FileFact, ProjectFact, from_js};
     use crate::tmpdir::TmpDir;
     use crate::workspace::load_workspace;
+    use skim_core::js::Value;
+    use skim_core::model::{FileFact, ProjectFact, from_js};
 
     fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
         v.as_object()
@@ -666,9 +765,8 @@ mod tests {
                             merkle_hash: "m".into(),
                         })?;
                     }
-                    for s in &syms {
-                        store.upsert_symbol(s)?;
-                    }
+                    let symbols: Vec<(&SymbolFact, &str)> = syms.iter().map(|s| (s, "")).collect();
+                    store.upsert_symbols(&symbols)?;
                     for e in arr(facts, "effects") {
                         store.upsert_effect(&from_js::effect(e))?;
                     }

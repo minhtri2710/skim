@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 
 use super::refs::refs;
-use crate::js::Value;
 use crate::nav::context::NavContext;
 use crate::nav::nav_tests::{at, fixture, indexed};
 use crate::slice::graph::CallGraph;
 use crate::tmpdir::TmpDir;
+use skim_core::js::Value;
 
 /// A temporary workspace of the given files plus the app fixture's tsconfig.
 fn workspace(name: &str, files: &[(&str, &str)]) -> TmpDir {
@@ -61,11 +61,7 @@ macro_rules! ctx_of {
     ($root:expr, $ctx:ident) => {
         let (ws, store) = indexed(&$root);
         let graph = CallGraph::new(&store);
-        let $ctx = NavContext {
-            store: &store,
-            workspace: &ws,
-            graph: &graph,
-        };
+        let $ctx = NavContext::new(&store, &ws, &graph);
     };
 }
 

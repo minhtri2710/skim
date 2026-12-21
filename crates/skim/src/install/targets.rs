@@ -9,8 +9,8 @@
 
 use std::path::Path;
 
-use crate::js::{Object, Value};
 use crate::npath;
+use skim_core::js::{Object, Value};
 
 pub const TARGETS: &[&str] = &[
     "claude-code",

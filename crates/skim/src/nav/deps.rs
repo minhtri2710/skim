@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use super::context::NavContext;
 use crate::error::{Result, target};
-use crate::js::{self, Value};
-use crate::model::module_id;
-use crate::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 use crate::slice::target::normalize_file;
+use skim_core::js::{self, Value};
+use skim_core::model::module_id;
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 
 #[derive(Clone)]
 struct DepEdge {
@@ -147,7 +147,11 @@ pub fn deps(ctx: &NavContext, file_text: &str) -> Result<Packet> {
                 imports.iter().map(&edge_line).collect()
             },
             essential: false,
-        },
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
+        }
+        .items(&["imports"], 0, 0..imports.len()),
         Section {
             title: format!("External ({})", external.len()),
             priority: 1,
@@ -160,27 +164,40 @@ pub fn deps(ctx: &NavContext, file_text: &str) -> Result<Packet> {
                     .collect()
             },
             essential: false,
-        },
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
+        }
+        .items(&["external"], 0, 0..external.len()),
     ];
     if !unresolved.is_empty() {
-        sections.push(Section::new(
-            format!("Unresolved ({})", unresolved.len()),
-            unresolved
-                .iter()
-                .map(|d| format!("{}  at {}", d.0, at(&d.1)))
-                .collect(),
-        ));
+        sections.push(
+            Section::new(
+                format!("Unresolved ({})", unresolved.len()),
+                unresolved
+                    .iter()
+                    .map(|d| format!("{}  at {}", d.0, at(&d.1)))
+                    .collect(),
+            )
+            .items(&["unresolved"], 0, 0..unresolved.len()),
+        );
     }
-    sections.push(Section {
-        title: format!("Dependents ({})", dependents.len()),
-        priority: 2,
-        lines: if dependents.is_empty() {
-            vec!["no project file imports it".into()]
-        } else {
-            dependents.iter().map(&edge_line).collect()
-        },
-        essential: false,
-    });
+    sections.push(
+        Section {
+            title: format!("Dependents ({})", dependents.len()),
+            priority: 2,
+            lines: if dependents.is_empty() {
+                vec!["no project file imports it".into()]
+            } else {
+                dependents.iter().map(&edge_line).collect()
+            },
+            essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
+        }
+        .items(&["dependents"], 0, 0..dependents.len()),
+    );
     let mut next = vec![NextStep::new(
         "outline",
         vec![("file", Value::str(file.clone()))],

@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
+use crate::config::input::{Input, diagnostic};
 use crate::config::{self, RulesConfig};
-use crate::js::{self, Object, Value};
-use crate::jsre::JsRegex;
-use crate::zod::{self, Issue};
 use crate::{fsx, npath};
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
 
 pub const WORKSPACE_FILE: &str = "skim.workspace.yaml";
 
@@ -23,7 +22,7 @@ const WALK_SKIP: &[&str] = &[
     "target",
 ];
 /// Path segments that are never project files, even when git tracks them.
-const NEVER: &[&str] = &["node_modules", ".skim"];
+pub const NEVER: &[&str] = &["node_modules", ".skim"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceProject {
@@ -75,29 +74,74 @@ fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn read_workspace_file(root: &str) -> Result<Option<Value>, String> {
+#[derive(Default)]
+struct WorkspaceFile {
+    projects: Vec<Project>,
+    services: Vec<(String, Vec<String>)>,
+}
+
+#[derive(Default)]
+struct Project {
+    name: String,
+    path: String,
+}
+
+fn project(i: &mut Input) -> Project {
+    i.object(|i| Project {
+        name: i.field("name", |i| {
+            let s = i.string();
+            if !i.malformed
+                && !(s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+            {
+                i.error("use letters, digits, '.', '_' or '-', starting with a letter or digit")
+            }
+            s
+        }),
+        path: i.field("path", |i| i.text()),
+    })
+}
+
+fn workspace_file(i: &mut Input) -> WorkspaceFile {
+    let file = i.object(|i| WorkspaceFile {
+        projects: i.field("projects", |i| i.nonempty_list(project)),
+        services: i
+            .optional("services", |i| i.record(|_, i| i.list(|i| i.text())))
+            .unwrap_or_default(),
+    });
+    if !i.malformed {
+        let mut seen = std::collections::HashSet::new();
+        for (index, p) in file.projects.iter().enumerate() {
+            if !seen.insert(&p.name) {
+                i.at(
+                    &format!("projects.{index}.name"),
+                    format!("duplicate project name \"{}\"", p.name),
+                );
+            }
+        }
+    }
+    file
+}
+
+fn read_workspace_file(root: &str) -> Result<WorkspaceFile, String> {
     let file = npath::join(&[root, WORKSPACE_FILE]);
     if !Path::new(&file).exists() {
-        return Ok(None);
+        return Ok(WorkspaceFile {
+            projects: vec![Project {
+                name: String::new(),
+                path: ".".into(),
+            }],
+            services: vec![],
+        });
     }
-    let raw = crate::yaml::parse(&fsx::read_utf8(Path::new(&file))?)?;
+    let raw = skim_core::yaml::parse(&fsx::read_utf8(Path::new(&file))?)?;
     let raw = if raw == Value::Null {
         Value::Object(Object::new())
     } else {
         raw
     };
-    zod::safe_parse(&config::workspace_file_schema(), Some(raw))
-        .map(Some)
-        .map_err(|issues| {
-            format!(
-                "invalid {WORKSPACE_FILE}:\n{}",
-                issues
-                    .iter()
-                    .map(Issue::line)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        })
+    Input::read(&raw, workspace_file).map_err(|e| diagnostic(WORKSPACE_FILE, e))
 }
 
 fn is_dir(p: &str) -> bool {
@@ -107,32 +151,12 @@ fn is_dir(p: &str) -> bool {
 /// Loads the workspace at root: <root>/skim.workspace.yaml, or the implicit workspace of one project "" at ".".
 pub fn load_workspace(root_dir: &str) -> Result<Workspace, String> {
     let root = path_str(&fsx::realpath(Path::new(root_dir))?);
-    let file = read_workspace_file(&root)?;
-    let declared: Vec<(String, String)> = match &file {
-        Some(v) => v
-            .as_object()
-            .and_then(|o| o.get("projects"))
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .map(|p| {
-                let o = p.as_object().unwrap();
-                (
-                    o.get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    o.get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                )
-            })
-            .collect(),
-        None => vec![(String::new(), ".".into())],
-    };
+    let WorkspaceFile {
+        projects: declared,
+        services: service_hosts,
+    } = read_workspace_file(&root)?;
     let mut projects = Vec::new();
-    for (name, path) in declared {
+    for Project { name, path } in declared {
         let dir = npath::resolve(&[&root, &path]);
         if !is_dir(&dir) {
             return Err(format!(
@@ -164,26 +188,6 @@ pub fn load_workspace(root_dir: &str) -> Result<Workspace, String> {
         }
     }
     let config = config::load_rules_config(Path::new(&root))?;
-    let service_hosts = file
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .and_then(|o| o.get("services"))
-        .and_then(Value::as_object)
-        .map(|s| {
-            s.iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        v.as_array()
-                            .unwrap_or_default()
-                            .iter()
-                            .filter_map(|h| h.as_str().map(str::to_string))
-                            .collect(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     Ok(Workspace {
         root,
         projects,
@@ -232,49 +236,59 @@ impl Workspace {
     }
 }
 
+/// The files git lists in dir (tracked, and untracked but not ignored), or None when dir is not in a work tree. Both git
+/// calls share one listing of the configuration (each listing is a git process).
 fn git_files(dir: &str) -> Result<Option<Vec<String>>, String> {
-    let probe = match Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-    {
-        Ok(o) => o,
-        Err(_) => return Ok(None),
+    use crate::git::{GitError, Hardened};
+    let Ok(g) = Hardened::new(dir) else {
+        return Ok(None);
     };
-    if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim() != "true" {
+    if g.try_git(&["rev-parse", "--is-inside-work-tree"])
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some("true")
+    {
         return Ok(None);
     }
-    let r = Command::new("git")
-        .args([
+    let out = g
+        .git(&[
             "ls-files",
             "-z",
             "--cached",
             "--others",
             "--exclude-standard",
         ])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !r.status.success() {
-        return Err(format!(
-            "git ls-files failed in {dir}: {}",
-            String::from_utf8_lossy(&r.stderr).trim()
-        ));
-    }
+        .map_err(|e| match e {
+            GitError::Failed(m) => format!(
+                "git ls-files failed in {dir}: {}",
+                m.split_once("failed: ").map_or(m.as_str(), |x| x.1)
+            ),
+            GitError::Spawn(m) => m,
+        })?;
     Ok(Some(
-        js::utf8_lossy(&r.stdout)
-            .split('\0')
+        out.split('\0')
             .filter(|f| !f.is_empty() && !f.ends_with('/'))
-            .filter(|f| std::fs::metadata(npath::join(&[dir, f])).is_ok_and(|m| m.is_file()))
+            .filter(|f| contained_file(dir, &npath::join(&[dir, f])))
             .map(str::to_string)
             .collect(),
     ))
 }
 
+/// A regular file that is the path itself or, through symbolic links, a file inside the project directory dir (its
+/// real path): a link out of the project is not a file of the workspace, so nothing outside it is indexed or shown.
+fn contained_file(dir: &str, path: &str) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => true,
+        Ok(m) if m.is_symlink() => std::fs::canonicalize(path).is_ok_and(|real| {
+            real.starts_with(dir) && std::fs::metadata(&real).is_ok_and(|m| m.is_file())
+        }),
+        _ => false,
+    }
+}
+
 fn walk_files(dir: &str) -> Result<Vec<String>, String> {
-    fn walk(abs: &str, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+    fn walk(root: &str, abs: &str, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
         let entries = std::fs::read_dir(abs)
             .map_err(|e| fsx::message(&e, "scandir", Some(Path::new(abs))))?;
         for entry in entries {
@@ -289,18 +303,16 @@ fn walk_files(dir: &str) -> Result<Vec<String>, String> {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
                 if !WALK_SKIP.contains(&name.as_str()) {
-                    walk(&child_abs, &child_rel, out)?;
+                    walk(root, &child_abs, &child_rel, out)?;
                 }
-            } else if ft.is_file()
-                || (ft.is_symlink() && std::fs::metadata(&child_abs).is_ok_and(|m| m.is_file()))
-            {
+            } else if ft.is_file() || (ft.is_symlink() && contained_file(root, &child_abs)) {
                 out.push(child_rel);
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(dir, "", &mut out)?;
+    walk(dir, dir, "", &mut out)?;
     Ok(out)
 }
 
@@ -352,6 +364,24 @@ fn list_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>,
 mod tests {
     use super::*;
     use crate::tmpdir::TmpDir;
+    use std::process::Command;
+
+    #[test]
+    fn workspace_reports_all_invalid_names_hosts_and_duplicates_in_order() {
+        let dir = TmpDir::new("workspace-invalid");
+        std::fs::write(dir.join(WORKSPACE_FILE),
+            "projects: [{name: '-x', path: ''}, {name: '-x', path: .}]\nservices: {api: ['']}\nunknown: true").unwrap();
+        assert_eq!(
+            load_workspace(dir.str()).unwrap_err(),
+            r#"invalid skim.workspace.yaml:
+  projects.0.name: use letters, digits, '.', '_' or '-', starting with a letter or digit
+  projects.0.path: Too small: expected string to have >=1 characters
+  projects.1.name: use letters, digits, '.', '_' or '-', starting with a letter or digit
+  services.api.0: Too small: expected string to have >=1 characters
+  (root): Unrecognized key: "unknown"
+  projects.1.name: duplicate project name "-x""#
+        );
+    }
 
     /// p.slice(dir.length), as the generator computed it.
     fn rel(dir: &str, p: &str) -> String {

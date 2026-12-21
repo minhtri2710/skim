@@ -8,20 +8,23 @@ pub struct TmpDir {
     path: PathBuf,
 }
 
+fn fresh(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("skim-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
 impl TmpDir {
     /// A fresh empty `<temp>/skim-<label>-<pid>`; `label` must be unique per test within one process.
     pub fn new(label: &str) -> TmpDir {
-        let path = std::env::temp_dir().join(format!("skim-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        TmpDir { path }
+        TmpDir { path: fresh(label) }
     }
 
     /// Like `new`, with the symlinks of the path resolved (the temp directory is one on macOS).
     pub fn canonical(label: &str) -> TmpDir {
-        let t = TmpDir::new(label);
         TmpDir {
-            path: std::fs::canonicalize(&t.path).unwrap(),
+            path: std::fs::canonicalize(fresh(label)).unwrap(),
         }
     }
 

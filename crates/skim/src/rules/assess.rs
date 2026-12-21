@@ -5,20 +5,17 @@ use std::collections::HashMap;
 use super::owners::{Owner, Owners};
 use super::taint::symbol_at;
 use super::triage::{TriageEntry, load_triage, triage_map};
-use crate::decide::decide::{CurrentVerdict, current_verdict};
-use crate::js::{self, Value};
-use crate::model::{FindingFact, SymbolFact};
 use crate::slice::graph::{CallGraph, Direction};
 use crate::slice::slice::DEFAULT_DEPTH;
-use crate::slice::source::SourceView;
 use crate::store::Store;
 use crate::workspace::Workspace;
+use skim_core::js::{self, Value};
+use skim_core::model::{FindingFact, SymbolFact};
 
 /// A finding with what routing and prioritizing need; none of it is part of the finding id.
 #[derive(Clone, Debug)]
 pub struct AssessedFinding {
     pub finding: FindingFact,
-    pub verdict: Option<CurrentVerdict>,
     pub owner: Option<Owner>,
     /// 0-100: severity weight x reachability x confidence.
     pub risk: i64,
@@ -57,17 +54,14 @@ fn evidence_confidence(f: &FindingFact) -> f64 {
         ))
 }
 
-pub struct AssessContext<'a, 'w> {
+pub struct AssessContext<'a> {
     pub ws: &'a Workspace,
     pub store: &'a Store,
     pub graph: &'a CallGraph<'a>,
-    pub source: &'a SourceView<'w>,
-    pub decision_enabled: bool,
 }
 
 /// Owner, risk and triage for each finding, sorted by risk (highest first), then id. Reachable: the evidence says so
 /// (vulnerabilities), or the backward slice from the innermost symbol at the finding reaches an entry point.
-/// Confidence is P(real) of a current decision verdict when there is one.
 pub fn assess(
     findings: &[FindingFact],
     ctx: &AssessContext,
@@ -128,15 +122,7 @@ pub fn assess(
                 }
             }
         };
-        let verdict = if ctx.decision_enabled {
-            current_verdict(f, ctx.store, ctx.ws, ctx.source).map_err(se)?
-        } else {
-            None
-        };
-        let confidence = match &verdict {
-            Some(v) if !v.stale => v.verdict.probability,
-            _ => evidence_confidence(f),
-        };
+        let confidence = evidence_confidence(f);
         let risk = js::math_round(
             100.0
                 * severity_weight(&f.severity)
@@ -145,7 +131,6 @@ pub fn assess(
         ) as i64;
         out.push(AssessedFinding {
             finding: f.clone(),
-            verdict,
             owner: owners.of(&f.location.file)?,
             risk,
             reachable: reach,

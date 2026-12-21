@@ -1,6 +1,6 @@
 //! Import edges of the indexed modules (src/rules/imports.ts): the importer's file and what the import targets.
 
-use crate::model::{EdgeFact, MODULE_NAME};
+use skim_core::model::{EdgeFact, MODULE_NAME};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportEdge {
@@ -75,8 +75,8 @@ impl ImportEdge {
         self.edge.dependency_types.as_deref().unwrap_or(&[])
     }
 
-    pub fn location(&self) -> crate::model::Location {
-        crate::model::Location {
+    pub fn location(&self) -> skim_core::model::Location {
+        skim_core::model::Location {
             file: self.from.clone(),
             start_line: self.edge.provenance.start_line,
             end_line: self.edge.provenance.end_line,

@@ -9,9 +9,9 @@ use super::slice::{Slice, SliceEntry, backward_slice, forward_slice};
 use super::source::SourceView;
 use super::target::{Lines, display_target, resolve_target};
 use crate::error::Error;
-use crate::js::{self, Object, Value};
-use crate::model::sha256;
 use crate::tmpdir::TmpDir;
+use skim_core::js::{self, Object, Value};
+use skim_core::model::sha256;
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -40,6 +40,28 @@ fn obj(pairs: Vec<(&str, Value)>) -> Value {
 
 fn strs(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::str(s.clone())).collect())
+}
+
+/// got with only the object keys want has: the reference predates the link attribution and path confidence of
+/// query hits (covered by tests/contract_surface.rs), and every field it has must still match.
+fn reference_keys(got: Value, want: &Value) -> Value {
+    match (got, want) {
+        (Value::Object(g), Value::Object(w)) => Value::Object(
+            g.iter()
+                .filter_map(|(k, v)| w.get(&k).map(|wv| (k, reference_keys(v.clone(), wv))))
+                .collect(),
+        ),
+        (Value::Array(g), Value::Array(w)) => Value::Array(
+            g.into_iter()
+                .enumerate()
+                .map(|(i, v)| match w.get(i) {
+                    Some(wv) => reference_keys(v, wv),
+                    None => v,
+                })
+                .collect(),
+        ),
+        (g, _) => g,
+    }
 }
 
 /// The reference's attempt(): {ok} or {error, target} (target: a TargetError).
@@ -108,7 +130,7 @@ fn graph_and_slices_match_reference() {
         let store = crate::store::open_database(":memory:").unwrap();
         crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
         let graph = CallGraph::new(&store);
-        let source = SourceView::new(&ws);
+        let source = SourceView::new(&ws, &store);
         let unroot = |v: Value| js::parse_json(&v.to_json().replace(&root, "<ROOT>")).unwrap();
         let mut check = |what: String, got: Value, want: &Value| {
             let got = unroot(got);
@@ -153,15 +175,17 @@ fn graph_and_slices_match_reference() {
                     .iter()
                     .map(|h| h.to_js())
                     .collect();
+                let want = s
+                    .get("hoods")
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .get(name)
+                    .unwrap();
                 check(
                     format!("{id} neighborhood {name}"),
-                    Value::Array(hood),
-                    s.get("hoods")
-                        .unwrap()
-                        .as_object()
-                        .unwrap()
-                        .get(name)
-                        .unwrap(),
+                    reference_keys(Value::Array(hood), want),
+                    want,
                 );
             }
             check(

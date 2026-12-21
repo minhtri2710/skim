@@ -1,7 +1,7 @@
 use super::*;
-use crate::js::Value;
 use crate::tmpdir::TmpDir;
 use crate::workspace::load_workspace;
+use skim_core::js::Value;
 
 /// Frontend for workspaces without TS/JS or tree-sitter files: nothing to import or extract.
 struct NoCode;
@@ -13,6 +13,9 @@ impl ProjectFrontend for NoCodeProject {
         false
     }
     fn ambient_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn outer_files(&self) -> Vec<String> {
         Vec::new()
     }
     fn imported_files(
@@ -177,6 +180,9 @@ fn a_failure_during_the_update_keeps_the_previous_index() {
         fn ambient_files(&self) -> Vec<String> {
             Vec::new()
         }
+        fn outer_files(&self) -> Vec<String> {
+            Vec::new()
+        }
         fn imported_files(
             &mut self,
             _: &str,
@@ -228,4 +234,117 @@ fn a_failure_during_the_update_keeps_the_previous_index() {
         "disk full"
     );
     assert_eq!(store.dump().unwrap().to_json(), before);
+}
+
+/// A commit by another connection between the plan and the write makes the plan stale: it is made again against
+/// what that connection wrote, and the result equals an index made without the race.
+#[test]
+fn a_plan_made_before_another_commit_is_made_again() {
+    use std::cell::Cell;
+    struct Racing<'a> {
+        db: &'a str,
+        raced: Cell<bool>,
+        plans: Cell<u32>,
+    }
+    impl Frontends for Racing<'_> {
+        fn project<'a>(
+            &'a self,
+            ws: &'a Workspace,
+            wp: &'a WorkspaceProject,
+            files: &[String],
+        ) -> Result<Box<dyn ProjectFrontend + 'a>, String> {
+            self.plans.set(self.plans.get() + 1);
+            if !self.raced.replace(true) {
+                rusqlite::Connection::open(self.db)
+                    .unwrap()
+                    .execute_batch("INSERT INTO meta (key, value) VALUES ('other', 'writer')")
+                    .unwrap();
+            }
+            NoCode.project(ws, wp, files)
+        }
+        fn resolve_lsp(
+            &self,
+            ws: &Workspace,
+            store: &Store,
+            wp: &WorkspaceProject,
+            cx: &LspContext,
+            sites: &[lsp::LspSite],
+        ) -> Result<LspOutcome, String> {
+            NoCode.resolve_lsp(ws, store, wp, cx, sites)
+        }
+    }
+    let root = TmpDir::canonical("idx-race");
+    std::fs::create_dir_all(&*root).unwrap();
+    std::fs::write(root.join("a.css"), "a{}").unwrap();
+    let db = root.join("skim.db").to_string_lossy().into_owned();
+    let store = crate::store::open_database(&db).unwrap();
+    let ws = load_workspace(&root.to_string_lossy()).unwrap();
+    let fe = Racing {
+        db: &db,
+        raced: Cell::new(false),
+        plans: Cell::new(0),
+    };
+    let report = index_workspace(&ws, &store, &fe).unwrap();
+    assert_eq!(fe.plans.get(), 2, "the stale plan was not made again");
+    assert_eq!(report.reextracted, ["a.css"]);
+    let plain = crate::store::open_database(":memory:").unwrap();
+    index_workspace(&ws, &plain, &NoCode).unwrap();
+    for t in crate::store::TABLES {
+        assert_eq!(store.count(t).unwrap(), plain.count(t).unwrap(), "{t}");
+    }
+}
+
+/// Changing the LSP server command for one language (go) invalidates only that language's files, leaving other
+/// languages (python, typescript) untouched.
+#[test]
+fn changing_one_language_lsp_server_only_invalidates_that_language() {
+    let root = TmpDir::canonical("idx-lsp-per-lang-salt");
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{"compilerOptions":{"strict":true},"include":["a.ts"]}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("a.ts"), "export const x = 1;\n").unwrap();
+    std::fs::write(root.join("b.py"), "def f():\n    return 1\n").unwrap();
+    std::fs::write(
+        root.join("c.go"),
+        "package main\nfunc g() int { return 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".skim-rules.yaml"),
+        concat!(
+            "lsp:\n",
+            "  enabled: true\n",
+            "  servers:\n",
+            "    go: { command: [\"skim-missing-gopls-v1\"] }\n",
+            "    python: { command: [\"skim-missing-pyright-v1\"] }\n",
+        ),
+    )
+    .unwrap();
+
+    let store = crate::store::open_database(":memory:").unwrap();
+    let ws1 = load_workspace(&root.to_string_lossy()).unwrap();
+    let first = index_workspace(&ws1, &store, &crate::index::frontend::Native).unwrap();
+    assert_eq!(first.reextracted, ["a.ts", "b.py", "c.go"]);
+
+    // Change only the Go server config; Python and TypeScript files must stay fresh.
+    std::fs::write(
+        root.join(".skim-rules.yaml"),
+        concat!(
+            "lsp:\n",
+            "  enabled: true\n",
+            "  servers:\n",
+            "    go: { command: [\"skim-missing-gopls-v2\"] }\n",
+            "    python: { command: [\"skim-missing-pyright-v1\"] }\n",
+        ),
+    )
+    .unwrap();
+    let ws2 = load_workspace(&root.to_string_lossy()).unwrap();
+    let second = index_workspace(&ws2, &store, &crate::index::frontend::Native).unwrap();
+    assert_eq!(
+        second.reextracted,
+        ["c.go"],
+        "only Go files should be re-extracted when Go's LSP server changes"
+    );
 }

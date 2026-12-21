@@ -264,12 +264,97 @@ fn watch_reindexes_a_changed_file_and_stops_when_stdin_ends() {
             return line.clone();
         }
     };
-    assert!(wait_for("watching").contains("every 100 ms"));
+    assert!(wait_for("watching").contains("reconciling every 100 ms"));
     wait_for("reindexed");
     std::fs::write(fx.root.join("src/extra.ts"), "export const extra = 1;\n").unwrap();
     assert!(wait_for("re-extracted").contains("1 re-extracted (src/extra.ts)"));
     drop(child.stdin.take());
     assert!(wait_for("stopped").contains("stopped"));
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// A watcher and CLI reads on one index: a read never waits for the watcher and never answers from facts older than
+/// the tree, with or without the watcher having seen the edit; a read while another connection holds the index's
+/// write lock answers from the snapshot when it is current; and the watcher stops on SIGTERM.
+#[test]
+fn reads_beside_a_watcher_answer_from_the_tree_on_disk_even_when_it_has_not_seen_an_edit() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let fx = Fixture::new("app");
+    fx.commit_all();
+    // a long interval: the watcher sees an edit only through its events
+    let mut child = Command::new(support::BIN)
+        .args(["watch", "--interval", "600000", "--root", fx.path()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, lines) = std::sync::mpsc::channel();
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let wait_for = |needle: &str| loop {
+        let line = lines
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("watch logged no {needle:?}"));
+        if line.contains(needle) {
+            return line;
+        }
+    };
+    wait_for("reindexed");
+    let found = |name: &str| skim(&fx.root, &["discover", name, "--json"]);
+    for round in 0..4 {
+        let name = format!("watchProbe{round}");
+        std::fs::write(
+            fx.root.join(format!("src/probe{round}.ts")),
+            format!("export function {name}() {{ return {round}; }}\n"),
+        )
+        .unwrap();
+        // at once, before the watcher's refresh (due QUIET_MS after the event), and overlapping it; whichever writes the
+        // edit first, the others find the index clean
+        let reads: Vec<_> = (0..3)
+            .map(|_| {
+                let root = fx.root.clone();
+                let name = name.clone();
+                std::thread::spawn(move || skim(&root, &["discover", &name]))
+            })
+            .collect();
+        for r in reads {
+            let r = r.join().unwrap();
+            assert_eq!(r.code, 0, "{round}: {}", r.stderr);
+            assert!(
+                r.stdout.contains(&format!("src/probe{round}.ts:{name}")),
+                "{round}: {}",
+                r.stdout
+            );
+        }
+    }
+    // once the edits are out of the racy window (a file read within 2 s of its mtime is read again and its stat
+    // rewritten) and recorded, the index is clean: with another connection holding the write lock, a read answers
+    // from its snapshot without waiting
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    assert_eq!(found("watchProbe3").code, 0);
+    let held = rusqlite::Connection::open(fx.root.join(".skim/skim.db")).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let r = found("watchProbe3");
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    held.execute_batch("ROLLBACK").unwrap();
+    // a change no event reports (git's exclude file): reads see it at once, without the watcher
+    std::fs::write(fx.root.join(".git/info/exclude"), "src/probe0.ts\n").unwrap();
+    assert_eq!(found("watchProbe0").code, 1, "excluded: no longer found");
+    // SAFETY: kill sends a signal to the child this test spawned.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    wait_for("stopped");
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
@@ -330,4 +415,109 @@ fn export_writes_a_deterministic_scip_file_and_needs_the_format() {
     );
     assert_eq!(again.code, 0);
     assert_eq!(std::fs::read(fx.root.join("second.scip")).unwrap(), bytes);
+}
+
+/// An output that cannot be replaced fails the command and leaves the destination and its directory as they were; one
+/// that can is replaced whole, with no temporary file left beside it.
+#[test]
+fn outputs_are_replaced_whole_and_a_failed_one_leaves_no_trace() {
+    let fx = Fixture::new("app");
+    for (args, out) in [
+        (vec!["export", "--format", "scip"], "index.scip"),
+        (vec!["report"], "report.html"),
+    ] {
+        let mut with_out = args.clone();
+        with_out.extend(["--out", out]);
+        // the destination is a non-empty directory: the replacement cannot succeed
+        std::fs::create_dir_all(fx.root.join(out)).unwrap();
+        std::fs::write(fx.root.join(out).join("keep"), "old").unwrap();
+        let r = skim(&fx.root, &with_out);
+        assert_ne!(r.code, 0, "{out}: {}", r.stdout);
+        assert!(r.stderr.contains(out), "{out}: {}", r.stderr);
+        assert_eq!(
+            std::fs::read_to_string(fx.root.join(out).join("keep")).unwrap(),
+            "old"
+        );
+        let stray: Vec<_> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(stray.is_empty(), "{out}: {stray:?}");
+        std::fs::remove_dir_all(fx.root.join(out)).unwrap();
+
+        std::fs::write(fx.root.join(out), "stale").unwrap();
+        assert_eq!(skim(&fx.root, &with_out).code, 0);
+        assert_ne!(std::fs::read(fx.root.join(out)).unwrap(), b"stale");
+    }
+}
+
+/// A Rust function declared without a body (extern, trait signature) and called from project code: check
+/// run to the end, the call passes its argument's taint through as an external call does (no safety claimed), and
+/// navigation keeps the declaration and its caller.
+#[test]
+fn rust_bodiless_declarations_called_from_project_code_keep_check_and_navigation_working() {
+    let root = skim::tmpdir::TmpDir::canonical("cli-rust-bodiless");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        r#"unsafe extern "C" {
+    fn transform(p: &str) -> &str;
+}
+
+pub trait Port {
+    fn send(&self, m: &str) -> i32;
+}
+
+pub fn handler(req: HttpRequest, port: &dyn Port) {
+    let q = req.query_string();
+    let t = unsafe { transform(q) };
+    port.send(t);
+    std::process::Command::new(t).spawn();
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(skim(&root, &["index"]).code, 0);
+    let r = skim(&root, &["check", "--json"]);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    let findings: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert!(
+        findings.to_string().contains("taint:command-injection"),
+        "the input still reaches the command through the extern: {}",
+        r.stdout
+    );
+    for (args, has) in [
+        (
+            vec!["context", "src/lib.rs:transform"],
+            "fn transform(p: &str) -> &str;",
+        ),
+        (
+            vec!["context", "src/lib.rs:Port.send"],
+            "fn send(&self, m: &str) -> i32;",
+        ),
+        (
+            vec!["context", "src/lib.rs:handler"],
+            "src/lib.rs:transform",
+        ),
+        (vec!["slice", "src/lib.rs:11", "--intra"], "transform(q)"),
+        (
+            vec!["slice", "src/lib.rs:handler", "--forward", "--effects"],
+            "handler",
+        ),
+        (
+            vec!["slice", "src/lib.rs:transform", "--backward"],
+            "src/lib.rs:handler",
+        ),
+    ] {
+        let r = skim(&root, &args);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
+        assert!(r.stdout.contains(has), "{args:?}: {}", r.stdout);
+    }
 }

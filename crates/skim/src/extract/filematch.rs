@@ -3,8 +3,8 @@
 use indexmap::IndexMap;
 use tsrs_core::tspath;
 
-use crate::js;
-use crate::jsre::JsRegex;
+use skim_core::js;
+use skim_core::jsre::JsRegex;
 
 const ALL_SUPPORTED: &[&[&str]] = &[
     &[".ts", ".tsx", ".d.ts", ".js", ".jsx"],

@@ -3,9 +3,11 @@
 //! map. Adapters (stmt_ts for TypeScript, stmt_syntax for tree-sitter languages) reduce a symbol's code to a Unit;
 //! everything here reads only the Unit. Offsets are UTF-16 code units into Unit.text.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::js::{self, Object, Value};
+use super::flow::{Cfg, NodeId};
+use skim_core::js::{self, Object, Value};
 
 /// The binding a read resolves to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +18,12 @@ pub enum Key {
     Outside,
     /// The binding inside the unit.
     Local(String),
+}
+
+/// A statically resolved place, lowered on demand. The frontend owns the binding identity.
+pub(super) struct Access<K> {
+    pub root: K,
+    pub path: Vec<String>,
 }
 
 /// A variable read.
@@ -67,6 +75,8 @@ pub struct Write {
     pub reads: Vec<Ref>,
     /// Conditional expressions around the write inside its statement, outermost first.
     pub controls: Option<Vec<Header>>,
+    /// A write into the variable's value (x.f = 1, x.push(1)): earlier definitions stay visible after it.
+    pub weak: bool,
 }
 
 /// A condition inside an expression or a case label: the span shown and the values it reads.
@@ -93,6 +103,9 @@ pub struct Call {
     /// The values bound to the statement the call passes, in order: the items of a list literal argument or the
     /// arguments after the statement text. None when the arguments do not show them as a list.
     pub binds: Option<Vec<Bind>>,
+    /// The positional arguments in order; None when a spread, a keyword or named argument or a piped value leaves
+    /// their positions unknown.
+    pub args: Option<Vec<Bind>>,
 }
 
 /// One value bound to a statement placeholder.
@@ -152,6 +165,17 @@ impl StmtKind {
     }
 }
 
+/// How the branches of a decision are chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cases {
+    /// One of the branches runs (an if, a match): a break leaves the enclosing loop.
+    Arms,
+    /// A switch whose cases do not run into the next one.
+    Switch,
+    /// A switch whose case runs into the next one unless it exits (C, Java, JavaScript, PHP).
+    Fallthrough,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stmt {
     pub kind: StmtKind,
@@ -170,6 +194,9 @@ pub struct Stmt {
     /// Calls in the header or simple statement, not in branches.
     pub calls: Vec<Call>,
     pub branches: Vec<Branch>,
+    /// A loop that tests its condition after the body (do-while, repeat-until).
+    pub post_test: bool,
+    pub cases: Cases,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +206,42 @@ pub struct Unit {
     pub entry: Option<Span>,
     pub params: Vec<Write>,
     pub body: Vec<Stmt>,
+    pub receiver: Receiver,
+    /// Lines end at every ECMAScript line terminator (\n, \r\n, a lone \r, U+2028, U+2029), as the index counts them for
+    /// TypeScript and JavaScript; otherwise at \n.
+    pub ecma_lines: bool,
+}
+
+/// Whether a function's first parameter is the object it is called on (self, cls, a Go or Rust receiver) rather than an
+/// argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receiver {
+    Absent,
+    First,
+    /// A method whose decorators may change what its first parameter is.
+    Unclear,
+}
+
+impl Unit {
+    /// The slot of each parameter write, in order: the names a destructured parameter binds share one.
+    fn param_slots(&self) -> Vec<usize> {
+        let mut starts: Vec<usize> = Vec::new();
+        self.params
+            .iter()
+            .map(|p| match starts.iter().position(|s| *s == p.start) {
+                Some(i) => i,
+                None => {
+                    starts.push(p.start);
+                    starts.len() - 1
+                }
+            })
+            .collect()
+    }
+
+    /// The number of parameter slots, the receiver's included.
+    pub fn slot_count(&self) -> usize {
+        self.param_slots().last().map_or(0, |s| s + 1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +301,34 @@ pub struct Condition {
     pub deps: Vec<SliceLine>,
 }
 
+/// The parameters of its unit a value derives from: what the function received.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Origin {
+    /// Slots of the unit's own parameters (the names a destructured parameter binds share one).
+    pub params: BTreeSet<usize>,
+    /// A parameter of a function nested in the unit.
+    pub inner: bool,
+}
+
+impl Origin {
+    pub fn is_input(&self) -> bool {
+        self.inner || !self.params.is_empty()
+    }
+
+    /// True when it derives from a parameter in slots.
+    pub fn from_slots(&self, slots: &BTreeSet<usize>) -> bool {
+        self.params.iter().any(|p| slots.contains(p))
+    }
+}
+
+/// A call of a unit: its callee text and the parameters of the unit each positional argument derives from; None
+/// when a spread, keyword, named or piped argument leaves the positions of the arguments unknown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallSite {
+    pub callee: String,
+    pub args: Option<Vec<Origin>>,
+}
+
 /// A value a call's arguments are built from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallValue {
@@ -245,15 +336,15 @@ pub struct CallValue {
     pub binding: Option<String>,
     /// The access path read ("evt.id"), or the binding's name when it is read whole.
     pub access: String,
-    /// True when it derives from a parameter of the unit: what the function received.
-    pub from_input: bool,
+    /// The parameters it derives from: what the function received.
+    pub origin: Origin,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Definition {
     pub start_line: usize,
     pub text: String,
-    pub from_input: bool,
+    pub origin: Origin,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -305,17 +396,25 @@ enum Id {
     Header(*const Header),
 }
 
-/// A condition on the way from the unit to a statement: a compound statement's header, a case label or a
-/// conditional expression.
+/// A condition a statement depends on: a compound statement's header, a case label, a conditional expression, or
+/// an earlier decision that may leave before the statement runs (a guard).
 #[derive(Clone)]
 struct Control<'u> {
     key: Id,
     start: usize,
     end: usize,
     reads: &'u [Ref],
-    is_loop: bool,
-    /// End of the controlled statement, for loops.
-    stmt_end: usize,
+    /// "control": encloses the statement; "guard": decides earlier whether it is reached.
+    reason: Reason,
+    /// Where its reads happen.
+    at: At,
+}
+
+/// A place in the flow graph: a node and an offset in it, where a read sees the definitions that reach it.
+#[derive(Clone, Copy)]
+struct At {
+    node: NodeId,
+    point: usize,
 }
 
 struct Seed<'u> {
@@ -324,17 +423,17 @@ struct Seed<'u> {
     end: usize,
     reason: Reason,
     reads: &'u [Ref],
+    at: At,
     controls: Vec<Control<'u>>,
 }
 
 struct Place<'u> {
     /// Enclosing (statement, branch) pairs, outermost first.
     path: Vec<(&'u Stmt, &'u Branch)>,
-    /// The statement list holding the statement.
-    siblings: &'u [Stmt],
 }
 
-/// One unit with its indexes: statement places, every write and every call.
+/// One unit with its indexes: statement places, every write and every call; its control-flow graph is built
+/// on first use.
 pub struct Statements<'u> {
     pub unit: &'u Unit,
     units: Vec<u16>,
@@ -343,6 +442,9 @@ pub struct Statements<'u> {
     owners: HashMap<*const Write, Option<&'u Stmt>>,
     writes: Vec<&'u Write>,
     calls: Vec<(&'u Call, &'u Stmt)>,
+    /// Slot of each parameter of the unit.
+    param_of: HashMap<*const Write, usize>,
+    cfg: OnceCell<Cfg<'u>>,
 }
 
 impl<'u> Statements<'u> {
@@ -350,7 +452,14 @@ impl<'u> Statements<'u> {
         let units: Vec<u16> = unit.text.encode_utf16().collect();
         let mut line_starts = vec![0];
         for (i, &c) in units.iter().enumerate() {
-            if c == 10 {
+            let ends = match c {
+                10 => true,
+                13 | 0x2028 | 0x2029 => {
+                    unit.ecma_lines && (c != 13 || units.get(i + 1) != Some(&10))
+                }
+                _ => false,
+            };
+            if ends {
                 line_starts.push(i + 1);
             }
         }
@@ -362,6 +471,13 @@ impl<'u> Statements<'u> {
             owners: HashMap::new(),
             writes: Vec::new(),
             calls: Vec::new(),
+            param_of: unit
+                .params
+                .iter()
+                .zip(unit.param_slots())
+                .map(|(p, s)| (p as *const Write, s))
+                .collect(),
+            cfg: OnceCell::new(),
         };
         for p in &unit.params {
             st.add_write(p, None);
@@ -379,13 +495,8 @@ impl<'u> Statements<'u> {
 
     fn index(&mut self, stmts: &'u [Stmt], path: Vec<(&'u Stmt, &'u Branch)>) {
         for s in stmts {
-            self.places.insert(
-                s as *const Stmt,
-                Place {
-                    path: path.clone(),
-                    siblings: stmts,
-                },
-            );
+            self.places
+                .insert(s as *const Stmt, Place { path: path.clone() });
             for w in &s.writes {
                 self.add_write(w, Some(s));
             }
@@ -401,6 +512,10 @@ impl<'u> Statements<'u> {
                 self.index(&b.stmts, p);
             }
         }
+    }
+
+    fn cfg(&self) -> &Cfg<'u> {
+        self.cfg.get_or_init(|| Cfg::build(self.unit, &self.writes))
     }
 
     pub fn line(&self, offset: usize) -> usize {
@@ -459,24 +574,28 @@ impl<'u> Statements<'u> {
             .1
     }
 
-    fn stmt_control(s: &'u Stmt) -> Control<'u> {
+    /// A condition of a statement: its header, read where the statement runs.
+    fn stmt_control(&self, s: &'u Stmt, reason: Reason) -> Control<'u> {
         Control {
             key: Id::Stmt(s),
             start: s.start,
             end: s.control_end.unwrap_or(s.header_end),
             reads: &s.reads,
-            is_loop: s.kind == StmtKind::Loop,
-            stmt_end: s.end,
+            reason,
+            at: At {
+                node: self.cfg().node_of(s),
+                point: s.start,
+            },
         }
     }
 
-    /// Conditions deciding whether a statement runs, innermost first.
+    /// Conditions enclosing a statement, innermost first.
     fn controls_of(&self, s: &'u Stmt) -> Vec<Control<'u>> {
         let mut out = Vec::new();
         let path = &self.places[&(s as *const Stmt)].path;
         for &(stmt, branch) in path.iter().rev() {
             if branch.role == Role::Closure {
-                out.extend(Self::headers(branch.controls.as_deref()));
+                out.extend(self.headers(branch.controls.as_deref(), self.cfg().node_of(stmt)));
             }
             if branch.role != Role::Controlled {
                 continue;
@@ -487,16 +606,20 @@ impl<'u> Statements<'u> {
                     start: l.start,
                     end: l.end,
                     reads: &l.reads,
-                    is_loop: false,
-                    stmt_end: l.end,
+                    reason: Reason::Control,
+                    at: At {
+                        node: self.cfg().node_of(stmt),
+                        point: l.start,
+                    },
                 });
             }
-            out.push(Self::stmt_control(stmt));
+            out.push(self.stmt_control(stmt, Reason::Control));
         }
         out
     }
 
-    fn headers(hs: Option<&'u [Header]>) -> Vec<Control<'u>> {
+    /// Conditional expressions inside a node, innermost first.
+    fn headers(&self, hs: Option<&'u [Header]>, node: NodeId) -> Vec<Control<'u>> {
         hs.unwrap_or(&[])
             .iter()
             .rev()
@@ -505,15 +628,19 @@ impl<'u> Statements<'u> {
                 start: h.start,
                 end: h.end,
                 reads: &h.reads,
-                is_loop: false,
-                stmt_end: h.end,
+                reason: Reason::Control,
+                at: At {
+                    node,
+                    point: h.start,
+                },
             })
             .collect()
     }
 
     fn call_controls(&self, call: &'u Call) -> Vec<Control<'u>> {
-        let mut out = Self::headers(Some(&call.controls));
-        out.extend(self.controls_of(self.stmt_of(call)));
+        let s = self.stmt_of(call);
+        let mut out = self.headers(Some(&call.controls), self.cfg().node_of(s));
+        out.extend(self.controls_of(s));
         out
     }
 
@@ -523,48 +650,41 @@ impl<'u> Statements<'u> {
             .is_some_and(|l| matches!(l.kind, StmtKind::Return | StmtKind::Throw | StmtKind::Jump))
     }
 
-    /// Earlier statements in the enclosing statement lists that may exit before the statement runs.
-    fn guards_before(&self, s: &'u Stmt) -> Vec<&'u Stmt> {
-        let mut out = Vec::new();
-        let mut current = s;
-        loop {
-            let place = &self.places[&(current as *const Stmt)];
-            for sib in place.siblings {
-                if std::ptr::eq(sib, current) {
-                    break;
-                }
-                if sib.is_if
-                    && sib
-                        .branches
-                        .iter()
-                        .any(|b| b.role == Role::Controlled && Self::exits(b))
-                {
-                    out.push(sib);
-                }
-            }
-            match place.path.last() {
-                None => return out,
-                Some(&(parent, _)) => current = parent,
-            }
+    /// Decisions and loops that do not enclose the statement but may leave before it runs: an if that returns,
+    /// a case that breaks, a continue in a loop, found as the control dependences of the flow graph. Only those
+    /// before the statement: one after it in a loop decides whether the next pass reaches it, which the loop's own
+    /// condition already shows, and the first pass does not wait for it.
+    fn guards_of(&self, s: &'u Stmt) -> Vec<&'u Stmt> {
+        let path = &self.places[&(s as *const Stmt)].path;
+        let enclosing: HashSet<*const Stmt> = path.iter().map(|(p, _)| *p as *const Stmt).collect();
+        let mut out = self.cfg().controllers_of(s);
+        // a nested function is a region of its own: what decides whether it was reached is found at the
+        // statement that holds it
+        if let Some((holder, _)) = path.iter().rev().find(|(_, b)| b.role == Role::Closure) {
+            out.extend(self.guards_of(holder));
         }
+        out.retain(|g| !enclosing.contains(&(*g as *const Stmt)) && g.start < s.start);
+        out.sort_by_key(|g| (g.start, g.end));
+        out.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        out
     }
 
-    fn exit_statement(g: &'u Stmt) -> &'u Stmt {
-        let b = g
-            .branches
+    /// The statement that leaves from the first branch of a guard that ends in an exit.
+    fn exit_statement(g: &'u Stmt) -> Option<&'u Stmt> {
+        g.branches
             .iter()
             .find(|x| x.role == Role::Controlled && Self::exits(x))
-            .unwrap();
-        b.stmts.last().unwrap()
+            .and_then(|b| b.stmts.last())
     }
 
-    /// Def-use closure of the seeds, for values as they are when the sink runs.
-    fn backward(&self, sink: &'u Call, seeds: Vec<Seed<'u>>) -> (Vec<SliceLine>, Vec<String>) {
+    /// Def-use closure of the seeds, for values as they are when the sink runs: each read sees the definitions
+    /// that reach it.
+    fn backward(&self, seeds: Vec<Seed<'u>>) -> (Vec<SliceLine>, Vec<String>) {
         struct Walk<'a, 'u> {
             st: &'a Statements<'u>,
             lines: Vec<((usize, usize), SliceLine)>,
             seen: HashSet<Id>,
-            work: Vec<&'u Ref>,
+            work: Vec<(&'u Ref, At)>,
         }
         impl<'u> Walk<'_, 'u> {
             fn add(&mut self, start: usize, end: usize, reason: Reason) {
@@ -593,36 +713,31 @@ impl<'u> Statements<'u> {
             fn include(
                 &mut self,
                 key: Id,
-                start: usize,
-                end: usize,
+                span: (usize, usize),
                 reason: Reason,
                 reads: &'u [Ref],
+                at: At,
                 controls: &[Control<'u>],
             ) {
                 if !self.seen.insert(key) {
                     return;
                 }
-                self.add(start, end, reason);
-                self.work.extend(reads.iter());
+                self.add(span.0, span.1, reason);
+                self.work.extend(reads.iter().map(|r| (r, at)));
                 for (i, c) in controls.iter().enumerate() {
                     self.include(
                         c.key,
-                        c.start,
-                        c.end,
+                        (c.start, c.end),
                         Reason::Control,
                         c.reads,
+                        c.at,
                         &controls[i + 1..],
                     );
                 }
             }
         }
-        let loops_around_sink: Vec<Control> = self
-            .call_controls(sink)
-            .into_iter()
-            .filter(|c| c.is_loop)
-            .collect();
         let mut inputs: Vec<String> = Vec::new();
-        let mut seen_keys: HashSet<&str> = HashSet::new();
+        let mut read: HashSet<*const Ref> = HashSet::new();
         let mut w = Walk {
             st: self,
             lines: Vec::new(),
@@ -630,9 +745,19 @@ impl<'u> Statements<'u> {
             work: Vec::new(),
         };
         for s in &seeds {
-            w.include(s.key, s.start, s.end, s.reason, s.reads, &s.controls);
+            w.include(
+                s.key,
+                (s.start, s.end),
+                s.reason,
+                s.reads,
+                s.at,
+                &s.controls,
+            );
         }
-        while let Some(r) = w.work.pop() {
+        while let Some((r, at)) = w.work.pop() {
+            if !read.insert(r) {
+                continue;
+            }
             let key = match &r.key {
                 Key::Unknown => continue,
                 Key::Outside => {
@@ -643,26 +768,10 @@ impl<'u> Statements<'u> {
                 }
                 Key::Local(k) => k.as_str(),
             };
-            if !seen_keys.insert(key) {
-                continue;
-            }
-            for &wr in &self.writes {
-                if wr.key != key {
-                    continue;
-                }
-                let owner = self.owners[&(wr as *const Write)];
-                let mut controls = Self::headers(wr.controls.as_deref());
-                if let Some(o) = owner {
+            for wr in self.reaching(key, at) {
+                let mut controls = self.headers(wr.controls.as_deref(), self.cfg().write_node(wr));
+                if let Some(o) = self.owners[&(wr as *const Write)] {
                     controls.extend(self.controls_of(o));
-                }
-                if wr.kind == WriteKind::Assign {
-                    let before = wr.at < sink.start;
-                    let in_loop = loops_around_sink
-                        .iter()
-                        .any(|l| l.start <= wr.at && wr.at < l.stmt_end);
-                    if !before && !in_loop {
-                        continue;
-                    }
                 }
                 let reason = match wr.kind {
                     WriteKind::Param => Reason::Param,
@@ -671,10 +780,10 @@ impl<'u> Statements<'u> {
                 };
                 w.include(
                     Id::Write(wr),
-                    wr.start,
-                    wr.end,
+                    (wr.start, wr.end),
                     reason,
                     &wr.reads,
+                    self.write_at(wr),
                     &controls,
                 );
             }
@@ -689,36 +798,58 @@ impl<'u> Statements<'u> {
         (lines, inputs)
     }
 
+    /// The definitions of a variable that a read at a place may see.
+    fn reaching(&self, key: &str, at: At) -> Vec<&'u Write> {
+        self.cfg().defs(key, at.node, at.point, false)
+    }
+
+    /// Where the reads of a write happen: in its statement (or region entry), at the write.
+    fn write_at(&self, w: &Write) -> At {
+        At {
+            node: self.cfg().write_node(w),
+            point: w.at,
+        }
+    }
+
     /// Backward slice of a call site: data dependences, parameters, enclosing conditions and early-exit guards.
     pub fn intra_slice(&self, sink: &'u Call) -> IntraSlice {
+        let stmt = self.stmt_of(sink);
         let mut seeds = vec![Seed {
             key: Id::Call(sink),
             start: sink.start,
             end: sink.end,
             reason: Reason::Sink,
             reads: &sink.reads,
+            at: At {
+                node: self.cfg().node_of(stmt),
+                point: sink.start,
+            },
             controls: self.call_controls(sink),
         }];
-        for g in self.guards_before(self.stmt_of(sink)) {
-            let exit = Self::exit_statement(g);
+        for g in self.guards_of(stmt) {
+            let c = self.stmt_control(g, Reason::Guard);
             seeds.push(Seed {
                 key: Id::Stmt(g),
                 start: g.start,
                 end: g.header_end,
                 reason: Reason::Guard,
                 reads: &g.reads,
+                at: c.at,
                 controls: self.controls_of(g),
             });
-            seeds.push(Seed {
-                key: Id::Stmt(exit),
-                start: exit.start,
-                end: exit.header_end,
-                reason: Reason::Guard,
-                reads: &[],
-                controls: self.controls_of(exit),
-            });
+            if let Some(exit) = Self::exit_statement(g) {
+                seeds.push(Seed {
+                    key: Id::Stmt(exit),
+                    start: exit.start,
+                    end: exit.header_end,
+                    reason: Reason::Guard,
+                    reads: &[],
+                    at: self.stmt_control(exit, Reason::Guard).at,
+                    controls: self.controls_of(exit),
+                });
+            }
         }
-        let (lines, inputs) = self.backward(sink, seeds);
+        let (lines, inputs) = self.backward(seeds);
         IntraSlice {
             sink: SinkLines {
                 start_line: self.line(sink.start),
@@ -732,34 +863,33 @@ impl<'u> Statements<'u> {
 
     /// Conditions that decide whether the call runs, each with its own backward slice.
     pub fn conditions_of(&self, sink: &'u Call) -> Vec<Condition> {
+        let stmt = self.stmt_of(sink);
         let all = self.call_controls(sink);
-        let mut nodes: Vec<(Control<'u>, Reason, Vec<Control<'u>>)> = all
+        let mut nodes: Vec<(Control<'u>, Vec<Control<'u>>)> = all
             .iter()
             .enumerate()
-            .map(|(i, c)| (c.clone(), Reason::Control, all[i + 1..].to_vec()))
+            .map(|(i, c)| (c.clone(), all[i + 1..].to_vec()))
             .collect();
-        for g in self.guards_before(self.stmt_of(sink)) {
-            nodes.push((Self::stmt_control(g), Reason::Guard, self.controls_of(g)));
+        for g in self.guards_of(stmt) {
+            nodes.push((self.stmt_control(g, Reason::Guard), self.controls_of(g)));
         }
         let mut out: Vec<Condition> = nodes
             .into_iter()
-            .map(|(c, kind, controls)| Condition {
-                kind,
+            .map(|(c, controls)| Condition {
+                kind: c.reason,
                 start_line: self.line(c.start),
                 end_line: self.line(c.end),
                 text: flat(&self.slice(c.start, c.end), MAX_TEXT),
                 deps: self
-                    .backward(
-                        sink,
-                        vec![Seed {
-                            key: c.key,
-                            start: c.start,
-                            end: c.end,
-                            reason: kind,
-                            reads: c.reads,
-                            controls,
-                        }],
-                    )
+                    .backward(vec![Seed {
+                        key: c.key,
+                        start: c.start,
+                        end: c.end,
+                        reason: c.reason,
+                        reads: c.reads,
+                        at: c.at,
+                        controls,
+                    }])
                     .0,
             })
             .collect();
@@ -767,24 +897,37 @@ impl<'u> Statements<'u> {
         out
     }
 
-    /// True when the binding is a parameter or a local definition of it reads, transitively, a parameter.
-    fn from_input(&self, key: &str, seen: &mut HashSet<String>) -> bool {
-        if !seen.insert(key.to_string()) {
-            return false;
+    /// Adds the parameters a definition is, or reads transitively, to the origin.
+    fn def_origin(&self, w: &'u Write, seen: &mut HashSet<*const Write>, out: &mut Origin) {
+        if !seen.insert(w as *const Write) {
+            return;
         }
-        self.writes.iter().any(|w| {
-            w.key == key
-                && (w.kind == WriteKind::Param
-                    || w.reads
-                        .iter()
-                        .any(|r| matches!(&r.key, Key::Local(k) if self.from_input(k, seen))))
-        })
+        if w.kind == WriteKind::Param {
+            match self.param_of.get(&(w as *const Write)) {
+                Some(slot) => {
+                    out.params.insert(*slot);
+                }
+                None => out.inner = true,
+            }
+            return;
+        }
+        self.reads_origin(&w.reads, self.write_at(w), seen, out);
     }
 
-    fn reads_input(&self, reads: &[Ref]) -> bool {
-        reads
-            .iter()
-            .any(|x| matches!(&x.key, Key::Local(k) if self.from_input(k, &mut HashSet::new())))
+    fn reads_origin(
+        &self,
+        reads: &'u [Ref],
+        at: At,
+        seen: &mut HashSet<*const Write>,
+        out: &mut Origin,
+    ) {
+        for r in reads {
+            if let Key::Local(k) = &r.key {
+                for d in self.reaching(k, at) {
+                    self.def_origin(d, seen, out);
+                }
+            }
+        }
     }
 
     /// The values a call's arguments are built from: every access path read, and through the local definitions of
@@ -795,67 +938,138 @@ impl<'u> Statements<'u> {
                 || call.callee.starts_with(&format!("{}.", r.access))
                 || call.callee == format!("new {}", r.access)
         };
+        let at = At {
+            node: self.cfg().node_of(self.stmt_of(call)),
+            point: call.start,
+        };
         self.values_of(
-            call.reads.iter().filter(|r| !is_callee(r)).collect(),
-            call.start,
+            call.reads
+                .iter()
+                .filter(|r| !is_callee(r))
+                .map(|r| (r, at))
+                .collect(),
         )
     }
 
     /// The values each bound argument of a call is built from, in bind order; None when the call shows no bind list.
     pub fn bind_values(&self, call: &'u Call) -> Option<Vec<(&'u Bind, CallValues)>> {
         let binds = call.binds.as_ref()?;
+        let at = At {
+            node: self.cfg().node_of(self.stmt_of(call)),
+            point: call.start,
+        };
         Some(
             binds
                 .iter()
-                .map(|b| (b, self.values_of(b.reads.iter().collect(), call.start)))
+                .map(|b| (b, self.values_of(b.reads.iter().map(|r| (r, at)).collect())))
                 .collect(),
         )
     }
 
-    fn values_of(&self, mut work: Vec<&'u Ref>, call_start: usize) -> CallValues {
+    /// The values each positional argument of a call is built from, in order; None when the positions of the arguments
+    /// are unknown.
+    pub fn arg_values(&self, call: &'u Call) -> Option<Vec<CallValues>> {
+        let at = At {
+            node: self.cfg().node_of(self.stmt_of(call)),
+            point: call.start,
+        };
+        Some(
+            call.args
+                .as_ref()?
+                .iter()
+                .map(|a| self.values_of(a.reads.iter().map(|r| (r, at)).collect()))
+                .collect(),
+        )
+    }
+
+    /// The parameters of the unit each positional argument of a call derives from, in order; None when the
+    /// positions of the arguments are unknown. A value of no known binding derives from none.
+    fn arg_origins(&self, call: &'u Call) -> Option<Vec<Origin>> {
+        let at = At {
+            node: self.cfg().node_of(self.stmt_of(call)),
+            point: call.start,
+        };
+        Some(
+            call.args
+                .as_ref()?
+                .iter()
+                .map(|a| {
+                    let mut o = Origin::default();
+                    for r in &a.reads {
+                        if let Key::Local(k) = &r.key {
+                            for d in self.cfg().defs(k, at.node, at.point, true) {
+                                self.def_origin(d, &mut HashSet::new(), &mut o);
+                            }
+                        }
+                    }
+                    o
+                })
+                .collect(),
+        )
+    }
+
+    /// The calls starting on a line with the parameters each positional argument derives from, by the reaching
+    /// definitions of the flow graph.
+    pub fn call_sites_at(&self, line: usize) -> Vec<CallSite> {
+        self.calls_at(line, None)
+            .into_iter()
+            .map(|c| CallSite {
+                callee: c.callee.clone(),
+                args: self.arg_origins(c),
+            })
+            .collect()
+    }
+
+    fn values_of(&self, mut work: Vec<(&'u Ref, At)>) -> CallValues {
         let mut values: Vec<(String, CallValue)> = Vec::new();
         let mut definitions: Vec<Definition> = Vec::new();
-        let mut expanded: HashSet<&str> = HashSet::new();
-        while let Some(r) = work.pop() {
-            let binding = match &r.key {
+        let mut expanded: HashSet<*const Write> = HashSet::new();
+        while let Some((r, at)) = work.pop() {
+            let key = match &r.key {
                 Key::Unknown => continue,
                 Key::Outside => None,
                 Key::Local(k) => Some(k.as_str()),
             };
-            let from_input = binding.is_some_and(|b| self.from_input(b, &mut HashSet::new()));
+            let defs = key.map(|k| self.reaching(k, at)).unwrap_or_default();
+            // what the call's own out-parameters take from its arguments counts for where a value comes from
+            let mut origin = Origin::default();
+            if let Some(k) = key {
+                for d in self.cfg().defs(k, at.node, at.point, true) {
+                    self.def_origin(d, &mut HashSet::new(), &mut origin);
+                }
+            }
             let access = r.keyed.clone().unwrap_or_else(|| r.access.clone());
-            let id = format!("{access}\0{}", binding.unwrap_or("null"));
+            let id = format!("{access}\0{}", key.unwrap_or("null"));
             let v = CallValue {
-                binding: binding.map(str::to_string),
+                binding: key.map(str::to_string),
                 access: access.clone(),
-                from_input,
+                origin,
             };
             match values.iter_mut().find(|(k, _)| *k == id) {
                 Some((_, e)) => *e = v,
                 None => values.push((id, v)),
             }
-            let Some(binding) = binding else { continue };
-            if access != r.name || !expanded.insert(binding) {
+            if key.is_none() || access != r.name {
                 continue;
             }
-            for &w in &self.writes {
-                if w.key != binding
-                    || w.kind == WriteKind::Param
-                    || (w.kind == WriteKind::Assign && w.at >= call_start)
-                {
+            for w in defs {
+                if w.kind == WriteKind::Param || !expanded.insert(w as *const Write) {
                     continue;
                 }
                 let line = self.line(w.start);
+                let mut origin = Origin::default();
+                self.reads_origin(&w.reads, self.write_at(w), &mut HashSet::new(), &mut origin);
                 let d = Definition {
                     start_line: line,
                     text: flat(&self.line_text(w.start, w.end), MAX_TEXT),
-                    from_input: self.reads_input(&w.reads),
+                    origin,
                 };
                 match definitions.iter_mut().find(|x| x.start_line == line) {
                     Some(e) => *e = d,
                     None => definitions.push(d),
                 }
-                work.extend(w.reads.iter());
+                let at = self.write_at(w);
+                work.extend(w.reads.iter().map(|r| (r, at)));
             }
         }
         let mut values: Vec<CallValue> = values.into_iter().map(|(_, v)| v).collect();
@@ -1089,7 +1303,7 @@ impl CallValues {
                                     v.binding.clone().map_or(Value::Null, Value::String),
                                 ),
                                 ("access", Value::str(v.access.clone())),
-                                ("fromInput", Value::Bool(v.from_input)),
+                                ("fromInput", Value::Bool(v.origin.is_input())),
                             ])
                         })
                         .collect(),
@@ -1104,7 +1318,7 @@ impl CallValues {
                             obj(vec![
                                 ("startLine", n(d.start_line)),
                                 ("text", Value::str(d.text.clone())),
-                                ("fromInput", Value::Bool(d.from_input)),
+                                ("fromInput", Value::Bool(d.origin.is_input())),
                             ])
                         })
                         .collect(),
@@ -1318,6 +1532,7 @@ pub mod json {
             at: num(v, "at"),
             reads: refs_of(v, "reads"),
             controls: headers_of(v, "controls"),
+            weak: false,
         }
     }
     pub fn call_of(v: &Value) -> Call {
@@ -1330,6 +1545,7 @@ pub mod json {
             reads: refs_of(v, "reads"),
             controls: headers_of(v, "controls").unwrap_or_default(),
             binds: None,
+            args: None,
         }
     }
     pub fn branch_of(v: &Value) -> Branch {
@@ -1368,6 +1584,8 @@ pub mod json {
             writes: arr(v, "writes").iter().map(write_of).collect(),
             calls: arr(v, "calls").iter().map(call_of).collect(),
             branches: arr(v, "branches").iter().map(branch_of).collect(),
+            post_test: false,
+            cases: Cases::Arms,
         }
     }
     pub fn unit_of(v: &Value) -> Unit {
@@ -1381,6 +1599,8 @@ pub mod json {
                 }),
             params: arr(v, "params").iter().map(write_of).collect(),
             body: arr(v, "body").iter().map(stmt_of).collect(),
+            receiver: Receiver::Absent,
+            ecma_lines: true,
         }
     }
 }

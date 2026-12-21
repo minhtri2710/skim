@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 
-use crate::js;
-use crate::jsre::JsRegex;
+use skim_core::js;
+use skim_core::jsre::JsRegex;
 
 /// Extension of a package's files for languages whose files see their package siblings without imports.
 pub fn package_ext(lang: &str) -> Option<&'static str> {

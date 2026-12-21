@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use super::context::NavContext;
 use super::files::{in_scope, workspace_files};
 use crate::error::Result;
-use crate::js::{self, Value};
 use crate::lang::depth_of;
-use crate::model::ServiceFact;
-use crate::output::packet::{NextStep, Packet, Section, obj};
 use crate::slice::target::display_target;
+use skim_core::js::{self, Value};
+use skim_core::model::ServiceFact;
+use skim_core::output::packet::{NextStep, Packet, Section, obj};
 
 const DIRS: usize = 30;
 const ENTRIES: usize = 30;
@@ -195,7 +195,8 @@ pub fn overview(ctx: &NavContext, scope: &str) -> Result<Packet> {
             .collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| js::cmp_utf16(&a.0, &b.0)));
         top.truncate(MODULES);
-        let in_p = |e: &crate::model::EffectFact| own_files.contains(e.provenance.file.as_str());
+        let in_p =
+            |e: &skim_core::model::EffectFact| own_files.contains(e.provenance.file.as_str());
         let mut fx: Vec<(String, usize, usize)> =
             count(effects.iter().filter(|e| in_p(e)).map(|e| e.kind.clone()))
                 .into_iter()
@@ -237,7 +238,9 @@ pub fn overview(ctx: &NavContext, scope: &str) -> Result<Packet> {
         });
     }
     let mut sections: Vec<Section> = Vec::new();
-    for p in &projects {
+    for (at, p) in projects.iter().enumerate() {
+        let at = at.to_string();
+        let of = |key: &'static str| ["projects", at.as_str(), key];
         let name = if p.name.is_empty() {
             String::new()
         } else {
@@ -253,88 +256,121 @@ pub fn overview(ctx: &NavContext, scope: &str) -> Result<Packet> {
                     || s.provides_apis.len() + s.consumes_apis.len() > 0
             })
             .collect();
-        sections.push(Section {
-            title: format!(
-                "{name}{} files{}",
-                p.files,
-                if p.owner.is_empty() {
-                    String::new()
-                } else {
-                    format!(", owner {}", p.owner)
-                }
-            ),
-            priority: 3,
-            lines: p
-                .languages
-                .iter()
-                .map(|l| format!("{}: {} files ({})", l.0, l.1, l.2))
-                .collect(),
-            essential: false,
-        });
-        if !declared.is_empty() {
-            sections.push(Section {
-                title: format!("{name}Services ({})", p.services.len()),
-                priority: 2,
-                lines: p.services.iter().map(service_line).collect(),
+        sections.push(
+            Section {
+                title: format!(
+                    "{name}{} files{}",
+                    p.files,
+                    if p.owner.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", owner {}", p.owner)
+                    }
+                ),
+                priority: 3,
+                lines: p
+                    .languages
+                    .iter()
+                    .map(|l| format!("{}: {} files ({})", l.0, l.1, l.2))
+                    .collect(),
                 essential: false,
-            });
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&of("languages"), 0, 0..p.languages.len()),
+        );
+        if !declared.is_empty() {
+            sections.push(
+                Section {
+                    title: format!("{name}Services ({})", p.services.len()),
+                    priority: 2,
+                    lines: p.services.iter().map(service_line).collect(),
+                    essential: false,
+                    citations: Vec::new(),
+                    claim: None,
+                    ..Section::default()
+                }
+                .items(&of("services"), 0, 0..p.services.len()),
+            );
         }
-        sections.push(Section::new(
-            format!("{name}Directories ({})", p.directories.len()),
-            p.directories
-                .iter()
-                .take(DIRS)
-                .map(|d| format!("{}/  {} files", d.0, d.1))
-                .collect(),
-        ));
-        sections.push(Section {
-            title: format!("{name}Entry points ({})", p.entry_points.len()),
-            priority: 2,
-            lines: if p.entry_points.is_empty() {
-                vec!["none found".into()]
-            } else {
-                p.entry_points
+        sections.push(
+            Section::new(
+                format!("{name}Directories ({})", p.directories.len()),
+                p.directories
                     .iter()
-                    .take(ENTRIES)
-                    .map(|e| {
-                        format!(
-                            "{} {}{}  -> {}",
-                            e.1,
-                            e.2,
-                            if e.3 { " (retryable)" } else { "" },
-                            e.0
-                        )
-                    })
-                    .collect()
-            },
-            essential: false,
-        });
-        sections.push(Section {
-            title: format!("{name}Most imported modules"),
-            priority: 1,
-            lines: if p.top_modules.is_empty() {
-                vec!["no internal imports".into()]
-            } else {
-                p.top_modules
-                    .iter()
-                    .map(|m| format!("{}  {} dependents", m.0, m.1))
-                    .collect()
-            },
-            essential: false,
-        });
-        sections.push(Section {
-            title: format!("{name}Side effects"),
-            priority: 1,
-            lines: if p.effects.is_empty() {
-                vec!["none found".into()]
-            } else {
-                p.effects
-                    .iter()
-                    .map(|e| format!("{}: {} call sites, {} not idempotent", e.0, e.1, e.2))
-                    .collect()
-            },
-            essential: false,
-        });
+                    .take(DIRS)
+                    .map(|d| format!("{}/  {} files", d.0, d.1))
+                    .collect(),
+            )
+            .items(&of("directories"), 0, 0..p.directories.len().min(DIRS)),
+        );
+        sections.push(
+            Section {
+                title: format!("{name}Entry points ({})", p.entry_points.len()),
+                priority: 2,
+                lines: if p.entry_points.is_empty() {
+                    vec!["none found".into()]
+                } else {
+                    p.entry_points
+                        .iter()
+                        .take(ENTRIES)
+                        .map(|e| {
+                            format!(
+                                "{} {}{}  -> {}",
+                                e.1,
+                                e.2,
+                                if e.3 { " (retryable)" } else { "" },
+                                e.0
+                            )
+                        })
+                        .collect()
+                },
+                essential: false,
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&of("entryPoints"), 0, 0..p.entry_points.len().min(ENTRIES)),
+        );
+        sections.push(
+            Section {
+                title: format!("{name}Most imported modules"),
+                priority: 1,
+                lines: if p.top_modules.is_empty() {
+                    vec!["no internal imports".into()]
+                } else {
+                    p.top_modules
+                        .iter()
+                        .map(|m| format!("{}  {} dependents", m.0, m.1))
+                        .collect()
+                },
+                essential: false,
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&of("topModules"), 0, 0..p.top_modules.len()),
+        );
+        sections.push(
+            Section {
+                title: format!("{name}Side effects"),
+                priority: 1,
+                lines: if p.effects.is_empty() {
+                    vec!["none found".into()]
+                } else {
+                    p.effects
+                        .iter()
+                        .map(|e| format!("{}: {} call sites, {} not idempotent", e.0, e.1, e.2))
+                        .collect()
+                },
+                essential: false,
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&of("effects"), 0, 0..p.effects.len()),
+        );
     }
     let mut next: Vec<NextStep> = Vec::new();
     if let Some(first) = projects.first() {

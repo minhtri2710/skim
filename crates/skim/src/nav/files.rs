@@ -3,7 +3,7 @@
 use crate::workspace::{Workspace, discovered_files};
 
 /// Larger files are not read as text (generated bundles, data dumps).
-const MAX_TEXT_BYTES: u64 = 1_000_000;
+pub const MAX_TEXT_BYTES: u64 = 1_000_000;
 
 /// Every discovered file of every project as sorted logical paths (all file types, not only indexed languages).
 pub fn workspace_files(ws: &Workspace) -> Result<Vec<String>, String> {
@@ -15,7 +15,7 @@ pub fn workspace_files(ws: &Workspace) -> Result<Vec<String>, String> {
                 .map(|f| format!("{}{f}", p.prefix)),
         );
     }
-    crate::js::sort_strings(&mut out);
+    skim_core::js::sort_strings(&mut out);
     Ok(out)
 }
 
@@ -34,35 +34,19 @@ pub fn read_text(ws: &Workspace, file: &str) -> Option<String> {
 }
 
 /// Lines of a text without the empty string after a final newline.
-pub fn split_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = crate::re!(r"\r?\n")
-        .split(text)
-        .into_iter()
-        .map(Option::unwrap_or_default)
-        .collect();
+/// The lines of a file as its index facts count them (crate::cite::lines_of), without a last empty one.
+pub fn split_lines(file: &str, text: &str) -> Vec<String> {
+    let mut lines = crate::cite::lines_of(file, text);
     if lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
     lines
 }
 
-/// Lines start..end (1-based, inclusive) prefixed with right-aligned line numbers.
-pub fn numbered(lines: &[String], start: usize, end: usize) -> Vec<String> {
-    let width = end.to_string().len();
-    (start..=end)
-        .map(|n| {
-            format!(
-                "{n:>width$}| {}",
-                lines.get(n.wrapping_sub(1)).map_or("", String::as_str)
-            )
-        })
-        .collect()
-}
-
 /// A scope as a logical path without "./" or a trailing slash; "" (also for ".") is the whole workspace.
 pub fn normalize_scope(scope: &str) -> String {
-    let s = crate::re!(r"^(\.\/)+").replace_first(scope, "");
-    let s = crate::re!(r"\/+$").replace_first(&s, "");
+    let s = skim_core::re!(r"^(\.\/)+").replace_first(scope, "");
+    let s = skim_core::re!(r"\/+$").replace_first(&s, "");
     if s == "." { String::new() } else { s }
 }
 

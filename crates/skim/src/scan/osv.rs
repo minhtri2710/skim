@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::lockfiles::Ecosystem;
-use crate::js::{self, Object, Value};
-use crate::model::sha256;
 use crate::store::SKIM_DIR;
+use skim_core::js::{self, Object, Value};
+use skim_core::model::sha256;
 
 const OSV_URL: &str = "https://api.osv.dev";
 /// OSV accepts at most 1000 queries per batch.
@@ -71,7 +71,7 @@ fn query_key(q: &PackageQuery) -> String {
 }
 
 fn safe_id(id: &str) -> String {
-    crate::re!(r"[^\w.-]").replace_all(id, "_")
+    skim_core::re!(r"[^\w.-]").replace_all(id, "_")
 }
 
 impl OsvCache {
@@ -89,10 +89,9 @@ impl OsvCache {
     fn write(&self, path: &Path, value: &Value) -> Result<(), String> {
         let parent = path.parent().ok_or("cache path has no parent")?;
         crate::fsx::mkdir_all(parent)?;
-        let tmp = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
-        std::fs::write(&tmp, format!("{}\n", value.to_json()))
-            .map_err(|e| crate::fsx::message(&e, "write", Some(&tmp)))?;
-        std::fs::rename(&tmp, path).map_err(|e| crate::fsx::message(&e, "rename", Some(path)))
+        let data = format!("{}\n", value.to_json());
+        crate::fsx::write_atomic(path, data.as_bytes())
+            .map_err(|e| crate::fsx::message(&e, "write", Some(path)))
     }
 
     pub fn query(&self, q: &PackageQuery) -> Option<QueryResult> {
@@ -165,8 +164,13 @@ pub fn base_url() -> String {
     url.trim_end_matches('/').to_string()
 }
 
-fn truncate300(text: &str) -> String {
-    js::slice_utf16(text, 0, 300)
+/// Validates an OSV server root with the same policy as System-1 and embeddings:
+/// http(s) without credentials/query/fragment, and plain http only on loopback.
+pub fn validate_base_url(input: &str) -> Result<String, String> {
+    let trimmed = js::trim(input);
+    let (root, _) =
+        crate::url::server_root(trimmed).map_err(|why| format!("SKIM_OSV_URL {why}"))?;
+    Ok(root)
 }
 
 fn request(method: &str, url: &str, body: Option<String>) -> Result<Value, String> {
@@ -179,15 +183,15 @@ fn request(method: &str, url: &str, body: Option<String>) -> Result<Value, Strin
         .map_err(|e| format!("OSV request to {url} failed: {e}"))?;
     if !(200..300).contains(&res.status) {
         return Err(format!(
-            "OSV request to {url} failed with HTTP {}: {}",
+            "OSV request to {url} failed with HTTP {} ({} byte body not shown)",
             res.status,
-            truncate300(&res.body)
+            res.body.len()
         ));
     }
     js::parse_json(&res.body).map_err(|_| {
         format!(
-            "OSV response from {url} is not JSON: {}",
-            truncate300(&res.body)
+            "OSV response from {url} is not JSON ({} byte body not shown)",
+            res.body.len()
         )
     })
 }
@@ -230,6 +234,7 @@ pub fn query_packages(
     refresh: bool,
     stats: &mut OsvStats,
 ) -> Result<Vec<QueryResult>, String> {
+    let base = validate_base_url(base)?;
     let mut out: HashMap<String, QueryResult> = HashMap::new();
     let mut todo: Vec<&PackageQuery> = Vec::new();
     for q in packages {
@@ -382,6 +387,7 @@ pub fn fetch_vulns(
     refresh: bool,
     stats: &mut OsvStats,
 ) -> Result<HashMap<String, CachedVuln>, String> {
+    let base = validate_base_url(base)?;
     let mut out = HashMap::new();
     let unique: BTreeSet<&String> = ids.iter().collect();
     let mut sorted: Vec<&String> = unique.into_iter().collect();
@@ -427,7 +433,7 @@ fn encode_uri_component(s: &str) -> String {
 
 /// CVSS v3.x base score of a vector, or None when it is not a complete v3 vector.
 pub fn cvss3_score(vector: &str) -> Option<f64> {
-    if !crate::re!(r"^CVSS:3\.[01]/").test(vector) {
+    if !skim_core::re!(r"^CVSS:3\.[01]/").test(vector) {
         return None;
     }
     let m: HashMap<&str, &str> = vector
@@ -714,9 +720,63 @@ mod tests {
         let mut refreshed = OsvStats::default();
         query_packages(&base, &cache, &pkgs, true, &mut refreshed).unwrap();
         assert_eq!(refreshed.batch_requests, 2);
-        // an unknown vulnerability is an HTTP error that names the status
+        // an unknown vulnerability is an HTTP error that names the status without echoing body
         let err =
             fetch_vulns(&base, &cache, &["CVE-0".to_string()], false, &mut again).unwrap_err();
-        assert!(err.contains("failed with HTTP 404: no"), "{err}");
+        assert!(
+            err.contains("failed with HTTP 404 (2 byte body not shown)"),
+            "{err}"
+        );
+        assert!(!err.contains(": no"), "{err}");
+    }
+
+    #[test]
+    fn base_url_policy_and_error_body_redaction() {
+        assert_eq!(
+            validate_base_url("https://api.osv.dev/").unwrap(),
+            "https://api.osv.dev"
+        );
+        assert_eq!(
+            validate_base_url("http://127.0.0.1:8080/").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            validate_base_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080"
+        );
+        assert!(validate_base_url("http://osv.example.com").is_err());
+        assert!(validate_base_url("https://user:pass@api.osv.dev").is_err());
+        assert!(validate_base_url("https://api.osv.dev?q=1").is_err());
+        assert!(validate_base_url("https://api.osv.dev#frag").is_err());
+        assert!(validate_base_url("file:///etc/passwd").is_err());
+
+        let mock = serve(|_method, path, _body| match path {
+            "/v1/vulns/ERR-1" => (500, "SECRET_HTML_CANARY".into()),
+            "/v1/vulns/BAD-1" => (200, "<html>NOT_JSON_CANARY</html>".into()),
+            _ => (404, "not found".into()),
+        });
+        let dir = TmpDir::new("osv-err");
+        let cache = OsvCache::new(dir.str());
+        let mut stats = OsvStats::default();
+
+        let err500 =
+            fetch_vulns(&mock.url, &cache, &["ERR-1".to_string()], false, &mut stats).unwrap_err();
+        assert!(err500.contains("HTTP 500"), "{err500}");
+        assert!(!err500.contains("SECRET_HTML_CANARY"), "{err500}");
+
+        let err_json =
+            fetch_vulns(&mock.url, &cache, &["BAD-1".to_string()], false, &mut stats).unwrap_err();
+        assert!(err_json.contains("is not JSON"), "{err_json}");
+        assert!(!err_json.contains("NOT_JSON_CANARY"), "{err_json}");
+
+        let rejected = query_packages(
+            "http://osv.example.com",
+            &cache,
+            &[q("pkg", "1.0.0")],
+            false,
+            &mut stats,
+        )
+        .unwrap_err();
+        assert!(rejected.contains("SKIM_OSV_URL"), "{rejected}");
     }
 }

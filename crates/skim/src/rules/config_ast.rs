@@ -3,15 +3,15 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use tsrs_ast::{self as ast, Kind, Node, SourceFileParseOptions};
+use tsrs_ast::{self as ast, Kind, Node, NodeFlags, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind, tspath};
 
 use crate::extract::util::children;
-use crate::js::{self, Value};
 use crate::npath;
+use skim_core::js::{self, Value};
 
 pub fn is_config_file(file: &str) -> bool {
-    crate::re!(r"(^|\/)([^/]+\.config(\.[\w-]+)*\.([cm]?[jt]s|json)|\.[\w-]+rc(\.(json|ya?ml|[cm]?[jt]s))?|[jt]sconfig(\.[\w-]+)*\.json|project\.json|nx\.json|vitest\.workspace\.[cm]?[jt]s)$").test(file)
+    skim_core::re!(r"(^|\/)([^/]+\.config(\.[\w-]+)*\.([cm]?[jt]s|json)|\.[\w-]+rc(\.(json|ya?ml|[cm]?[jt]s))?|[jt]sconfig(\.[\w-]+)*\.json|project\.json|nx\.json|vitest\.workspace\.[cm]?[jt]s)$").test(file)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -65,7 +65,7 @@ fn tool_of(file: &str) -> String {
     let base = npath::basename(file);
     let base = base.strip_prefix('.').unwrap_or(&base);
     let first = base.split('.').next().unwrap_or("");
-    crate::re!(r"rc$").replace_first(first, "")
+    skim_core::re!(r"rc$").replace_first(first, "")
 }
 
 fn package_name(spec: &str) -> String {
@@ -77,7 +77,7 @@ fn package_name(spec: &str) -> String {
 
 /// Packages a string may name in a tool's config: the package itself, its shorthand expansions, and a webpack loader.
 fn packages_of(text: &str, tool: &str) -> Vec<String> {
-    let bare = crate::re!(
+    let bare = skim_core::re!(
         r"^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(\/[\w.@/-]*)?$|^@[a-z0-9][\w.-]*$",
         "i"
     );
@@ -121,7 +121,7 @@ fn packages_of(text: &str, tool: &str) -> Vec<String> {
 
 fn parse(file: &str, text: &str) -> Option<(P<tsrs_ast::SourceFile>, tsrs_core::arena::Region)> {
     let base = npath::basename(file);
-    let ext = if crate::re!(r"^\.[\w-]+rc$").test(&base) {
+    let ext = if skim_core::re!(r"^\.[\w-]+rc$").test(&base) {
         String::new()
     } else {
         npath::extname(file)
@@ -130,20 +130,20 @@ fn parse(file: &str, text: &str) -> Option<(P<tsrs_ast::SourceFile>, tsrs_core::
         return None;
     }
     let region = tsrs_core::arena::Region::new_scratch(64 << 10);
-    let (source, kind) = if crate::re!(r"^\.[cm]?[jt]s$").test(&ext) {
+    let (source, kind) = if skim_core::re!(r"^\.[cm]?[jt]s$").test(&ext) {
         (
             text.to_string(),
-            if crate::re!(r"^\.[cm]?ts$").test(&ext) {
+            if skim_core::re!(r"^\.[cm]?ts$").test(&ext) {
                 ScriptKind::TS
             } else {
                 ScriptKind::JS
             },
         )
-    } else if ext == ".json" || (ext.is_empty() && crate::re!(r"^\s*[{[]").test(text)) {
+    } else if ext == ".json" || (ext.is_empty() && skim_core::re!(r"^\s*[{[]").test(text)) {
         (text.to_string(), ScriptKind::JSON)
     } else if ext == ".yaml" || ext == ".yml" || ext.is_empty() {
         // a YAML document parses to a JSON text, as the reference stringifies it (undefined becomes null)
-        match crate::yaml::parse(text) {
+        match skim_core::yaml::parse(text) {
             Ok(v) => (v.try_to_json().ok()?, ScriptKind::JSON),
             Err(_) => return None,
         }
@@ -250,7 +250,32 @@ fn is_here(e: P<Node>) -> bool {
         return false;
     }
     let pa = x.as_property_access_expression();
-    pa.expression.kind() == Kind::MetaProperty && matches!(pa.name.text(), "dirname" | "url")
+    pa.expression.kind() == Kind::MetaProperty
+        && matches!(pa.name.text(), "dirname" | "dir" | "url")
+}
+
+/// The file itself: __filename, import.meta.path, import.meta.filename, fileURLToPath(import.meta.url).
+fn is_this_file(e: P<Node>) -> bool {
+    let x = unwrap(e);
+    match x.kind() {
+        Kind::Identifier => x.text() == "__filename",
+        Kind::PropertyAccessExpression => {
+            let pa = x.as_property_access_expression();
+            pa.expression.kind() == Kind::MetaProperty
+                && matches!(pa.name.text(), "path" | "filename")
+        }
+        Kind::CallExpression => {
+            let callee = unwrap(crate::extract::util::expression(x).expect("callee"));
+            let args = x.arguments();
+            callee.kind() == Kind::Identifier
+                && callee.text() == "fileURLToPath"
+                && args.len() == 1
+                && unwrap(args[0]).kind() == Kind::PropertyAccessExpression
+                && is_here(args[0])
+                && unwrap(args[0]).as_property_access_expression().name.text() == "url"
+        }
+        _ => false,
+    }
 }
 
 fn join_all(parts: &[&str]) -> String {
@@ -349,6 +374,9 @@ fn paths_of(e: P<Node>, consts: &HashMap<String, P<Node>>, depth: usize) -> Vec<
                     Vec::new()
                 };
             }
+            if name == "dirname" && args.len() == 1 && is_this_file(args[0]) {
+                return vec![".".into()];
+            }
             if name == "URL" && args.len() == 2 && is_here(args[1]) {
                 return rec(args[0]);
             }
@@ -446,13 +474,8 @@ impl Visitor<'_> {
     }
 }
 
-/// Entries and packages of one config file; None when it does not parse.
-pub fn config_facts(file: &str, text: &str, known: &HashSet<String>) -> Option<ConfigFacts> {
-    let (sf, _region) = parse(file, text)?;
-    let tool = tool_of(file);
-    let d = npath::dirname(file);
-    let dir = if d == "." { String::new() } else { d };
-    let root = sf.as_node();
+/// The top-level const and let bindings of a file with their initializers.
+fn top_consts(root: P<Node>) -> HashMap<String, P<Node>> {
     let mut consts: HashMap<String, P<Node>> = HashMap::new();
     for s in root.statements() {
         if s.kind() != Kind::VariableStatement {
@@ -473,6 +496,42 @@ pub fn config_facts(file: &str, text: &str, known: &HashSet<String>) -> Option<C
             }
         }
     }
+    consts
+}
+
+/// The top-level const bindings whose name nothing else in the file declares: an identifier elsewhere may be a
+/// shadowing parameter or local, so only these name a known initializer.
+fn unique_consts(root: P<Node>, declared: &HashMap<String, usize>) -> HashMap<String, P<Node>> {
+    let mut consts = HashMap::new();
+    for s in root.statements() {
+        if s.kind() != Kind::VariableStatement {
+            continue;
+        }
+        let list = s.as_variable_statement().declaration_list;
+        if !ast::get_combined_node_flags(list).intersects(NodeFlags::Const) {
+            continue;
+        }
+        for decl in list.as_variable_declaration_list().declarations.nodes() {
+            let name = decl.name().expect("name");
+            if name.kind() == Kind::Identifier
+                && declared.get(name.text()) == Some(&1)
+                && let Some(init) = crate::extract::util::initializer(*decl)
+            {
+                consts.insert(name.text().to_string(), init);
+            }
+        }
+    }
+    consts
+}
+
+/// Entries and packages of one config file; None when it does not parse.
+pub fn config_facts(file: &str, text: &str, known: &HashSet<String>) -> Option<ConfigFacts> {
+    let (sf, _region) = parse(file, text)?;
+    let tool = tool_of(file);
+    let d = npath::dirname(file);
+    let dir = if d == "." { String::new() } else { d };
+    let root = sf.as_node();
+    let consts = top_consts(root);
     let mut v = Visitor {
         tool: &tool,
         dir: &dir,
@@ -497,4 +556,356 @@ pub fn config_facts(file: &str, text: &str, known: &HashSet<String>) -> Option<C
     js::sort_strings(&mut entries);
     js::sort_strings(&mut packages);
     Some(ConfigFacts { entries, packages })
+}
+
+/// What a script statically hands to a bundler or a worker.
+#[derive(Debug, Default, Clone)]
+pub struct BuildFacts {
+    /// Workspace files a recognised bundler call names as entry points, whatever its options.
+    pub built: Vec<String>,
+    /// The built files whose every reachable import the call inlines into the bundle.
+    pub bundled: Vec<String>,
+    /// Workspace files a Worker is constructed from.
+    pub workers: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bundler {
+    Bun,
+    Esbuild,
+}
+
+/// The local names a file binds to the esbuild package, each only when exactly one declaration owns the name.
+#[derive(Default)]
+struct EsbuildBindings {
+    /// Namespace or default locals (import * as esbuild, const esbuild = require("esbuild")).
+    namespaces: HashSet<String>,
+    /// Locals of build and buildSync.
+    builds: HashSet<String>,
+}
+
+/// How many declarations bind each name in a file (imports, variables, parameters, functions, classes, destructured
+/// names). A name bound more than once may be shadowed, so it does not identify a bundler.
+fn declared_names(root: P<Node>) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if matches!(
+            n.kind(),
+            Kind::VariableDeclaration
+                | Kind::Parameter
+                | Kind::FunctionDeclaration
+                | Kind::FunctionExpression
+                | Kind::ClassDeclaration
+                | Kind::ClassExpression
+                | Kind::EnumDeclaration
+                | Kind::ModuleDeclaration
+                | Kind::BindingElement
+                | Kind::ImportSpecifier
+                | Kind::ImportClause
+                | Kind::NamespaceImport
+                | Kind::ImportEqualsDeclaration
+        ) && let Some(name) = crate::extract::util::decl_name(n)
+            && name.kind() == Kind::Identifier
+        {
+            *out.entry(name.text().to_string()).or_default() += 1;
+        }
+        stack.extend(children(n));
+    }
+    out
+}
+
+/// The module a require("x") or import("x") expression (possibly awaited) names.
+fn required_module(e: P<Node>) -> Option<String> {
+    let mut x = unwrap(e);
+    if x.kind() == Kind::AwaitExpression {
+        x = unwrap(crate::extract::util::expression(x)?);
+    }
+    if x.kind() != Kind::CallExpression {
+        return None;
+    }
+    let callee = unwrap(crate::extract::util::expression(x)?);
+    let is_load = callee.kind() == Kind::ImportKeyword
+        || (callee.kind() == Kind::Identifier && callee.text() == "require");
+    let args = x.arguments();
+    (is_load && args.len() == 1 && ast::is_string_literal_like(args[0]))
+        .then(|| args[0].text().to_string())
+}
+
+fn esbuild_bindings(root: P<Node>, declared: &HashMap<String, usize>) -> EsbuildBindings {
+    let mut out = EsbuildBindings::default();
+    let unique = |n: P<Node>| n.kind() == Kind::Identifier && declared.get(n.text()) == Some(&1);
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            Kind::ImportDeclaration => {
+                let d = n.as_import_declaration();
+                if let Some(clause) = d.import_clause
+                    && ast::is_string_literal_like(d.module_specifier)
+                    && d.module_specifier.text() == "esbuild"
+                {
+                    let c = clause.as_import_clause();
+                    if let Some(ns) = c.name()
+                        && unique(ns)
+                    {
+                        out.namespaces.insert(ns.text().to_string());
+                    }
+                    if let Some(b) = c.named_bindings() {
+                        if b.kind() == Kind::NamespaceImport {
+                            let ns = b.as_namespace_import().name();
+                            if unique(ns) {
+                                out.namespaces.insert(ns.text().to_string());
+                            }
+                        } else if b.kind() == Kind::NamedImports {
+                            for &e in b.elements() {
+                                let s = e.as_import_specifier();
+                                let imported = s.property_name().unwrap_or_else(|| s.name());
+                                if !s.is_type_only
+                                    && matches!(imported.text(), "build" | "buildSync")
+                                    && unique(s.name())
+                                {
+                                    out.builds.insert(s.name().text().to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Kind::VariableDeclaration => {
+                if let Some(init) = crate::extract::util::initializer(n)
+                    && required_module(init).as_deref() == Some("esbuild")
+                    && let Some(name) = n.name()
+                {
+                    if unique(name) {
+                        out.namespaces.insert(name.text().to_string());
+                    } else if name.kind() == Kind::ObjectBindingPattern {
+                        for el in name.elements() {
+                            let Some(local) = el.name() else { continue };
+                            let imported = el.property_name().unwrap_or(local);
+                            if property_name(imported)
+                                .is_some_and(|i| i == "build" || i == "buildSync")
+                                && unique(local)
+                            {
+                                out.builds.insert(local.text().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.extend(children(n));
+    }
+    out
+}
+
+/// The name and value of each property of an options object; None when a spread, computed key, method or accessor
+/// leaves some option unknown.
+fn static_options(obj: P<Node>) -> Option<Vec<(String, P<Node>)>> {
+    obj.properties()
+        .iter()
+        .map(|p| match p.kind() {
+            Kind::PropertyAssignment => Some((property_name(p.name()?)?, p.initializer()?)),
+            Kind::ShorthandPropertyAssignment => Some((p.name()?.text().to_string(), p.name()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The options of esbuild's build and Bun.build that change neither which imports are inlined nor how paths resolve.
+/// Any other option (plugins, alias, conditions, absWorkingDir, one not yet known) may externalize or redirect an
+/// import, so a call using one does not certainly inline its entries.
+const INERT_OPTIONS: [&str; 24] = [
+    "bundle",
+    "outfile",
+    "outdir",
+    "outbase",
+    "root",
+    "format",
+    "platform",
+    "target",
+    "minify",
+    "minifyWhitespace",
+    "minifyIdentifiers",
+    "minifySyntax",
+    "sourcemap",
+    "write",
+    "metafile",
+    "logLevel",
+    "splitting",
+    "treeShaking",
+    "naming",
+    "banner",
+    "footer",
+    "define",
+    "keepNames",
+    "legalComments",
+];
+
+fn is_true(e: P<Node>, consts: &HashMap<String, P<Node>>) -> bool {
+    let x = unwrap(e);
+    match x.kind() {
+        Kind::TrueKeyword => true,
+        Kind::Identifier => consts
+            .get(x.text())
+            .is_some_and(|c| unwrap(*c).kind() == Kind::TrueKeyword),
+        _ => false,
+    }
+}
+
+/// The bundler a call invokes, when the file binds it unambiguously: Bun.build with Bun the global, or esbuild's
+/// build and buildSync through a uniquely declared import of the package.
+fn bundler_of(
+    callee: P<Node>,
+    declared: &HashMap<String, usize>,
+    b: &EsbuildBindings,
+) -> Option<Bundler> {
+    let callee = unwrap(callee);
+    match callee.kind() {
+        Kind::Identifier => b.builds.contains(callee.text()).then_some(Bundler::Esbuild),
+        Kind::PropertyAccessExpression => {
+            let pa = callee.as_property_access_expression();
+            let obj = unwrap(pa.expression);
+            if obj.kind() != Kind::Identifier {
+                return None;
+            }
+            match (obj.text(), pa.name.text()) {
+                ("Bun", "build") => (!declared.contains_key("Bun")).then_some(Bundler::Bun),
+                (ns, "build" | "buildSync") if b.namespaces.contains(ns) => Some(Bundler::Esbuild),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The files a bundler call's options name as entries, and whether the call certainly inlines every import they
+/// reach: Bun.build unless bundle is set to anything but true, esbuild only with bundle: true. External, packages, a
+/// spread or computed option leave some imports to the runtime, so the entries are built but not bundled.
+fn build_entries(
+    bundler: Bundler,
+    options: P<Node>,
+    consts: &HashMap<String, P<Node>>,
+    dir: &str,
+    known: &HashSet<String>,
+) -> (Vec<String>, bool) {
+    let props = static_options(options);
+    let get = |key: &str| {
+        props
+            .iter()
+            .flatten()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| *v)
+    };
+    let (bundle, key) = match bundler {
+        Bundler::Esbuild => (
+            get("bundle").is_some_and(|v| is_true(v, consts)),
+            "entryPoints",
+        ),
+        Bundler::Bun => (
+            get("bundle").is_none_or(|v| is_true(v, consts)),
+            "entrypoints",
+        ),
+    };
+    // absWorkingDir moves what the entry paths are relative to
+    if get("absWorkingDir").is_some() {
+        return (Vec::new(), false);
+    }
+    let certain = bundle
+        && props.as_ref().is_some_and(|ps| {
+            ps.iter()
+                .all(|(k, _)| k == key || INERT_OPTIONS.contains(&k.as_str()))
+        });
+    let Some(entries) = get(key).map(unwrap) else {
+        return (Vec::new(), false);
+    };
+    let mut paths = Vec::new();
+    if entries.kind() == Kind::ArrayLiteralExpression {
+        for el in entries.elements() {
+            let el = unwrap(*el);
+            if el.kind() == Kind::ObjectLiteralExpression {
+                // esbuild's { in, out } entry
+                for p in el.properties() {
+                    if p.kind() == Kind::PropertyAssignment
+                        && p.name().and_then(property_name).as_deref() == Some("in")
+                    {
+                        paths.extend(paths_of(p.initializer().expect("initializer"), consts, 0));
+                    }
+                }
+            } else {
+                paths.extend(paths_of(el, consts, 0));
+            }
+        }
+    } else {
+        paths.extend(paths_of(entries, consts, 0));
+    }
+    let files = paths
+        .iter()
+        .filter_map(|p| file_at(dir, dir, p, known))
+        .collect();
+    (files, certain)
+}
+
+/// Files a bundler call or a new Worker names by a path the syntax resolves (literals, join/resolve with the file's
+/// directory, const bindings). The bundler must be one the file binds unambiguously (Bun.build, esbuild's build) and
+/// must certainly bundle (see bundled_entries).
+pub fn build_facts(file: &str, text: &str, known: &HashSet<String>) -> Option<BuildFacts> {
+    let (sf, _region) = parse(file, text)?;
+    let d = npath::dirname(file);
+    let dir = if d == "." { String::new() } else { d };
+    let root = sf.as_node();
+    let declared = declared_names(root);
+    let consts = unique_consts(root, &declared);
+    let bindings = esbuild_bindings(root, &declared);
+    let mut out = BuildFacts::default();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            Kind::CallExpression => {
+                let args = n.arguments();
+                if let Some(first) = args.first().map(|a| unwrap(*a))
+                    && first.kind() == Kind::ObjectLiteralExpression
+                    && let Some(bundler) = bundler_of(
+                        crate::extract::util::expression(n).expect("callee"),
+                        &declared,
+                        &bindings,
+                    )
+                {
+                    let (files, certain) = build_entries(bundler, first, &consts, &dir, known);
+                    if certain {
+                        out.bundled.extend(files.iter().cloned());
+                    }
+                    out.built.extend(files);
+                }
+            }
+            Kind::NewExpression => {
+                let callee = unwrap(crate::extract::util::expression(n).expect("callee"));
+                let name = match callee.kind() {
+                    Kind::Identifier => callee.text().to_string(),
+                    Kind::PropertyAccessExpression => callee
+                        .as_property_access_expression()
+                        .name
+                        .text()
+                        .to_string(),
+                    _ => String::new(),
+                };
+                if name == "Worker"
+                    && let Some(first) = n.arguments().first()
+                {
+                    for p in paths_of(*first, &consts, 0) {
+                        out.workers.extend(file_at(&dir, &dir, &p, known));
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.extend(children(n));
+    }
+    out.built.sort();
+    out.built.dedup();
+    out.bundled.sort();
+    out.bundled.dedup();
+    out.workers.sort();
+    out.workers.dedup();
+    Some(out)
 }

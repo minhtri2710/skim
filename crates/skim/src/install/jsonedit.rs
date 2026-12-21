@@ -2,7 +2,7 @@
 //! other byte of the file as it was (src/install/jsonedit.ts). Files with comments are refused by the caller.
 
 use super::EditError;
-use crate::js::{self, Value};
+use skim_core::js::{self, Value};
 
 #[derive(Clone)]
 struct Member {

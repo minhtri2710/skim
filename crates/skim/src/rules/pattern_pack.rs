@@ -2,7 +2,7 @@
 //! builtinPatterns: false. Each rule names code that is wrong in itself, without data flow; taint rules cover request
 //! input reaching the same sinks.
 
-use crate::js::{self, Value};
+use skim_core::js::{self, Value};
 
 const SQL_VERB: &str = r"(select|insert|update|delete|with)\b";
 /// A $name or ${expr} template substitution of something other than a SCREAMING_CASE constant (Kotlin, Scala, Dart).
@@ -681,20 +681,20 @@ fn inner(s: &str) -> String {
 }
 
 /// The pack's rules, validated as the config validates a pattern rule (defaults filled in).
-pub fn builtin_patterns() -> &'static [Value] {
-    thread_local! {
-        static PACK: &'static [Value] = {
-            let text = RAW.replace("<SQL_VERB>", &inner(SQL_VERB)).replace("<INTERPOLATED>", &inner(INTERPOLATED));
-            let rules = js::parse_json(&text).expect("built-in pattern pack JSON");
-            let schema = crate::config::builtin_pattern_rule();
-            let parsed: Vec<Value> = rules
-                .as_array()
-                .unwrap_or_default()
-                .iter()
-                .map(|r| crate::zod::safe_parse(&schema, Some(r.clone())).unwrap_or_else(|e| panic!("built-in pattern rule: {}", e.iter().map(|i| i.line()).collect::<Vec<_>>().join("; "))))
-                .collect();
-            Box::leak(parsed.into_boxed_slice())
-        };
-    }
-    PACK.with(|p| *p)
+pub(super) fn builtin_patterns() -> &'static [Value] {
+    static PACK: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        let text = RAW
+            .replace("<SQL_VERB>", &inner(SQL_VERB))
+            .replace("<INTERPOLATED>", &inner(INTERPOLATED));
+        let rules: Vec<serde_json::Value> =
+            serde_json::from_str(&text).expect("built-in pattern pack JSON");
+        rules
+            .into_iter()
+            .map(|r| {
+                crate::config::builtin_pattern(&r.into())
+                    .unwrap_or_else(|e| panic!("built-in pattern rule: {e}"))
+            })
+            .collect()
+    });
+    &PACK
 }

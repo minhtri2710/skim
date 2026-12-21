@@ -9,6 +9,10 @@ pub enum Error {
     /// A target, file or range that names nothing in the index (TargetError).
     #[error("{0}")]
     Target(String),
+    /// Source text that is not the text of the index snapshot the answer reads (changed while it was read): nothing
+    /// of it is shown, and the command can be run again.
+    #[error("{0}")]
+    Stale(String),
     #[error("{0}")]
     Other(String),
 }
@@ -17,6 +21,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn target<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Target(message.into()))
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> Self {
+        e.to_string()
+    }
 }
 
 impl From<String> for Error {

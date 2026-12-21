@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use crate::jsre::JsRegex;
+use skim_core::jsre::JsRegex;
 
 /// An outbound HTTP target: host None when it is not a literal (any service may serve it).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ static LEAD: LazyLock<JsRegex> =
 /// path.split(/[?#]/)[0]
 fn before_query(path: &str) -> String {
     match QUERY.exec(path) {
-        Some(m) => crate::js::slice_utf16(path, 0, m.start()),
+        Some(m) => skim_core::js::slice_utf16(path, 0, m.start()),
         None => path.to_string(),
     }
 }
@@ -56,7 +56,7 @@ fn target(path: &str, host: Option<String>) -> Option<HttpTarget> {
 
 /// Host and path of an http-out target as skim records it; None when the URL is not static enough to tell.
 pub fn parse_http_target(text: &str) -> Option<HttpTarget> {
-    let t = crate::js::trim(text);
+    let t = skim_core::js::trim(text);
     if let Some(m) = ABS.exec(t) {
         let host = m.get(1).unwrap();
         let rest = m.get(2).unwrap();
@@ -68,7 +68,7 @@ pub fn parse_http_target(text: &str) -> Option<HttpTarget> {
         let host = if HOST_PARAM.test(&host) || host.is_empty() {
             None
         } else {
-            Some(crate::js::to_lower(&host))
+            Some(skim_core::js::to_lower(&host))
         };
         return target(&rest, host);
     }

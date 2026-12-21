@@ -10,12 +10,12 @@ pub mod scip;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::error::Result;
-use crate::model::{MODULE_NAME, SymbolFact};
 use crate::ops::Session;
 use scip::{
     Document, Index, Occurrence, ROLE_DEFINITION, ROLE_IMPORT, ROLE_READ, ROLE_WRITE, Relationship,
     SymbolInformation,
 };
+use skim_core::model::{MODULE_NAME, SymbolFact};
 
 /// scip.SymbolInformation.Kind values of skim's symbol kinds.
 fn information_kind(kind: &str) -> i32 {
@@ -101,7 +101,7 @@ fn symbol_string(project: &str, s: &SymbolFact) -> String {
 }
 
 /// 0-based SCIP range of a 1-based range.
-fn scip_range(r: &crate::model::Range) -> Vec<i32> {
+fn scip_range(r: &skim_core::model::Range) -> Vec<i32> {
     let (l, c) = (
         r.start_line.max(1) as i32 - 1,
         r.start_col.max(1) as i32 - 1,

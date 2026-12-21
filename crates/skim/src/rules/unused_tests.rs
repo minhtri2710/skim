@@ -58,7 +58,7 @@ fn unused(name: &str, files: &Files) -> Vec<String> {
             )
         })
         .collect();
-    out.sort_by(|a, b| crate::js::cmp_utf16(a, b));
+    out.sort_by(|a, b| skim_core::js::cmp_utf16(a, b));
     out
 }
 
@@ -812,5 +812,200 @@ fn github_workflow_run_commands_use_scripts_files_and_tools() {
     assert!(
         unused("workflow-uses", &files)
             .contains(&"unused:dependency package.json:5 prettier".to_string())
+    );
+}
+
+fn only(findings: Vec<String>, rule: &str) -> Vec<String> {
+    findings
+        .into_iter()
+        .filter(|x| x.starts_with(rule))
+        .collect()
+}
+
+#[test]
+fn go_embedded_files_are_read_at_run_time_and_unembedded_ones_are_not() {
+    let files = vec![
+        f("go.mod", "module ex.com/app\n\ngo 1.21\n"),
+        f("tsconfig.json", &tsconfig()),
+        f("package.json", "{\"name\":\"app\"}"),
+        f(
+            "pkg/embed.go",
+            "package pkg\n\nimport \"embed\"\n\n//go:embed assets all:hidden single.ts\nvar FS embed.FS\n",
+        ),
+        f("pkg/assets/a.ts", "export const a = 1;\n"),
+        f("pkg/assets/nested/b.ts", "export const b = 1;\n"),
+        f("pkg/assets/_skipped.ts", "export const s = 1;\n"),
+        f("pkg/hidden/_kept.ts", "export const k = 1;\n"),
+        f("pkg/single.ts", "export const one = 1;\n"),
+        f("pkg/other/c.ts", "export const c = 1;\n"),
+        f("cmd/main.go", "package main\n\nfunc main() {}\n"),
+    ];
+    assert_eq!(
+        only(unused("embed", &files), "unused:file"),
+        strs(&[
+            "unused:file pkg/assets/_skipped.ts:1",
+            "unused:file pkg/other/c.ts:1"
+        ])
+    );
+}
+
+#[test]
+fn files_a_static_bundler_call_or_worker_names_are_entries_and_computed_ones_are_not() {
+    let files = vec![
+        f("tsconfig.json", &tsconfig()),
+        f(
+            "package.json",
+            &pretty(json!({ "name": "app", "scripts": { "build": "bun scripts/build.ts" } })),
+        ),
+        f(
+            "scripts/build.ts",
+            "import { join } from \"node:path\";\nconst ui = join(import.meta.dir, \"..\", \"ui\");\nawait Bun.build({ entrypoints: [join(ui, \"main.ts\")], target: \"browser\" });\nawait Bun.build({ entrypoints: [process.argv[2]] });\nnew Worker(new URL(\"./job.ts\", import.meta.url));\n",
+        ),
+        f(
+            "scripts/job.ts",
+            "import { work } from \"../ui/work\";\nwork();\n",
+        ),
+        f("ui/main.ts", "import { view } from \"./view\";\nview();\n"),
+        f("ui/view.ts", "export const view = () => 1;\n"),
+        f("ui/work.ts", "export const work = () => 1;\n"),
+        f("ui/computed.ts", "export const lost = 1;\n"),
+    ];
+    assert_eq!(
+        only(unused("bundle", &files), "unused:file"),
+        strs(&["unused:file ui/computed.ts:1"])
+    );
+}
+
+#[test]
+fn only_a_recognised_bundler_call_names_entry_files_whatever_its_options() {
+    let files = vec![
+        f("tsconfig.json", &tsconfig()),
+        f(
+            "package.json",
+            &pretty(json!({ "name": "app", "scripts": { "build": "bun scripts/build.ts" } })),
+        ),
+        f(
+            "scripts/build.ts",
+            "import { build } from \"esbuild\";\nawait build({ entryPoints: [\"../ui/plain.ts\"] });\nawait Bun.build({ entrypoints: [\"../ui/external.ts\"], external: [\"x\"] });\nregister({ entrypoints: [\"../ui/stranger.ts\"] });\n",
+        ),
+        f("ui/plain.ts", "export const a = 1;\n"),
+        f("ui/external.ts", "export const b = 1;\n"),
+        f("ui/stranger.ts", "export const c = 1;\n"),
+    ];
+    assert_eq!(
+        only(unused("recognised", &files), "unused:file"),
+        strs(&["unused:file ui/stranger.ts:1"])
+    );
+}
+
+#[test]
+fn a_dependency_provided_through_a_locked_peer_or_a_locked_bin_is_used() {
+    let lock = r#"{ "lockfileVersion": 1, "packages": {
+      "typescript": ["typescript@5.0.0", "", { "bin": { "tsc": "bin/tsc" } }, "x"],
+      "ui-lib": ["ui-lib@1.0.0", "", { "peerDependencies": { "styles-peer": "*" } }, "x"] } }"#;
+    let manifest = f(
+        "package.json",
+        &pretty(
+            json!({ "name": "app", "scripts": { "typecheck": "tsc --noEmit", "ui": "ui-lib" },
+            "devDependencies": { "typescript": "5", "styles-peer": "1", "ui-lib": "1", "stray": "1" } }),
+        ),
+    );
+    let mut files = with(&base(), vec![manifest]);
+    files.retain(|(p, _)| !p.starts_with("node_modules/"));
+    let names = |files: &Files| -> Vec<String> {
+        only(unused("lock", files), "unused:dependency")
+            .iter()
+            .map(|x| x.rsplit(' ').next().unwrap().to_string())
+            .collect()
+    };
+    // the script runs tsc, the bin of typescript, and a locked package asks the project to install styles-peer; stray
+    // is named nowhere
+    assert_eq!(names(&with(&files, vec![f("bun.lock", lock)])), ["stray"]);
+    // without a lockfile neither is known: tsc is not the name of its package and the peer is just an unused dependency
+    assert_eq!(names(&files), ["stray", "typescript", "styles-peer"]);
+}
+
+fn go_module() -> Files {
+    vec![
+        f("go.mod", "module ex.com/app\n\ngo 1.21\n"),
+        f("cmd/main.go", "package main\n\nfunc main() {}\n"),
+        f(
+            "lib/lib.go",
+            "package lib\n\nfunc Internal() int { return 1 }\nfunc Tested() int { return 2 }\nfunc Dead() int { return 3 }\nfunc Caller() int { return Internal() }\n",
+        ),
+        f(
+            "lib/lib_test.go",
+            "package lib\n\nimport \"testing\"\n\nfunc TestIt(t *testing.T) { _ = Tested() }\n",
+        ),
+    ]
+}
+
+#[test]
+fn go_exports_report_whether_the_package_or_only_its_tests_use_them() {
+    let root = workspace("goviz", &go_module());
+    let (ws, store) = indexed(root.str());
+    let graph = CallGraph::new(&store);
+    let mut seen: Vec<String> = run_checks(&ws, &store, &ws.root, &graph)
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.rule_id == "unused:export")
+        .map(|x| {
+            format!(
+                "{}:{} {}",
+                x.location.file,
+                x.location.start_line,
+                at(&x.evidence, &["visibility"]).as_str().unwrap()
+            )
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "lib/lib.go:3 package-internal",
+            "lib/lib.go:4 test-only",
+            "lib/lib.go:5 unreferenced",
+            "lib/lib.go:6 unreferenced"
+        ]
+    );
+}
+
+#[test]
+fn a_go_export_used_through_an_alias_or_a_callback_is_used_and_an_unreferenced_one_is_not() {
+    let mut files = go_module();
+    files.extend(vec![
+        f(
+            "cmd/main.go",
+            "package main\n\nimport l \"ex.com/app/lib\"\n\nfunc run(f func() int) int { return f() }\n\nfunc main() { _ = run(l.Internal) }\n",
+        ),
+    ]);
+    // Internal is passed as a value through an alias import; Dead is referenced nowhere
+    let got = only(unused("goalias", &files), "unused:export");
+    assert!(!got.iter().any(|x| x.ends_with("lib/lib.go:3")), "{got:?}");
+    assert!(
+        got.contains(&"unused:export lib/lib.go:5".to_string()),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_same_named_method_of_another_type_keeps_an_unresolved_name_mention_conservative() {
+    let mut files = go_module();
+    files.extend(vec![
+        f(
+            "cmd/main.go",
+            "package main\n\ntype other struct{}\n\nfunc (other) Dead() int { return 0 }\n\nfunc main() { _ = other{}.Dead() }\n",
+        ),
+    ]);
+    // the name Dead is mentioned in another package: the finding is withheld, not guessed (it stays silent until the
+    // resolver binds the mention to its own type)
+    let got = only(unused("golookalike", &files), "unused:export");
+    assert!(
+        !got.contains(&"unused:export lib/lib.go:5".to_string()),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&"unused:export lib/lib.go:6".to_string()),
+        "{got:?}"
     );
 }

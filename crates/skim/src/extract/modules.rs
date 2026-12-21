@@ -10,10 +10,10 @@ use super::program::Project;
 use super::symbols::Checkers;
 use super::util::{children, decl_name, line_of, start, text_of};
 use crate::config::DEPENDENCY_TYPES;
-use crate::js;
 use crate::manifests::ManifestIndex;
-use crate::model::{EdgeFact, Provenance, module_id};
-use crate::sort::sort_by;
+use skim_core::js;
+use skim_core::model::{EdgeFact, Provenance, module_id};
+use skim_core::sort::sort_by;
 
 /// node:module's builtinModules without the internal (_-prefixed) ones, as the reference's runtime lists them.
 const BUILTINS: &[&str] = &[
@@ -108,7 +108,7 @@ pub fn package_of_declaration(display_path: &str, decl: Option<P<Node>>) -> Stri
         }
         n = x.parent();
     }
-    if crate::re!(r"^lib(\.[\w-]+)*\.d\.ts$").test(display_path) {
+    if skim_core::re!(r"^lib(\.[\w-]+)*\.d\.ts$").test(display_path) {
         return "global".into();
     }
     let segs: Vec<&str> = display_path.split('/').collect();
@@ -541,7 +541,6 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
     /// Sorted imports edges from a module to project modules and ext:<pkg>#<module>.
     pub fn edges(&self, file: &str, cx: &Checkers) -> Result<Vec<EdgeFact>, String> {
         let sf = self.project.source_file(file)?;
-        let program = self.project.program(file)?;
         let specs = specifier_nodes(sf, cx.of(file)?.c(), &self.exotic);
         let from = module_id(file);
         let mut order: Vec<String> = Vec::new();
@@ -549,37 +548,40 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
             HashMap::new();
         for Specifier { node: spec, mode } in specs {
             let text = spec.text();
-            let (to_id, detail, confidence, base) =
-                match self.resolve(file, text, program.get_mode_for_usage_location(sf, spec))? {
-                    Resolved::Other => continue,
-                    Resolved::Project(f) => {
-                        // a bare specifier reaching a project file went through tsconfig paths or package.json imports (#subpath)
-                        let base = if is_relative(text) {
-                            vec!["local"]
-                        } else {
-                            vec!["local", "aliased"]
-                        };
-                        (module_id(&f), text.to_string(), 1.0, base)
-                    }
-                    Resolved::Unresolved => (
-                        format!("unresolved:{text}"),
-                        format!("unresolved {text}"),
-                        0.5,
-                        vec!["unknown"],
-                    ),
-                    Resolved::External { pkg, resolved_file } => {
-                        let (detail, confidence) = match &resolved_file {
-                            Some(r) => (format!("{text} -> {r}"), 1.0),
-                            None => (format!("{text} (unresolved)"), 0.5),
-                        };
-                        (
-                            external_module_id(&pkg),
-                            detail,
-                            confidence,
-                            self.manifests.package_types(file, &pkg)?,
-                        )
-                    }
-                };
+            let (to_id, detail, confidence, base) = match self.resolve(
+                file,
+                text,
+                self.project.mode_for_usage_location(file, sf, spec)?,
+            )? {
+                Resolved::Other => continue,
+                Resolved::Project(f) => {
+                    // a bare specifier reaching a project file went through tsconfig paths or package.json imports (#subpath)
+                    let base = if is_relative(text) {
+                        vec!["local"]
+                    } else {
+                        vec!["local", "aliased"]
+                    };
+                    (module_id(&f), text.to_string(), 1.0, base)
+                }
+                Resolved::Unresolved => (
+                    format!("unresolved:{text}"),
+                    format!("unresolved {text}"),
+                    0.5,
+                    vec!["unknown"],
+                ),
+                Resolved::External { pkg, resolved_file } => {
+                    let (detail, confidence) = match &resolved_file {
+                        Some(r) => (format!("{text} -> {r}"), 1.0),
+                        None => (format!("{text} (unresolved)"), 0.5),
+                    };
+                    (
+                        external_module_id(&pkg),
+                        detail,
+                        confidence,
+                        self.manifests.package_types(file, &pkg)?,
+                    )
+                }
+            };
             let line = line_of(sf, start(spec));
             let key = format!("{to_id}|{line}");
             if let Some(seen) = edges.get_mut(&key) {
@@ -617,7 +619,7 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
             })
             .collect();
         Ok(sort_by(typed, |e| {
-            crate::keys![&e.to_id, e.provenance.start_line]
+            skim_core::keys![&e.to_id, e.provenance.start_line]
         }))
     }
 }
@@ -911,9 +913,9 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::js::{Object, Value};
     use crate::tmpdir::TmpDir;
     use crate::workspace::{discover_files, load_workspace};
+    use skim_core::js::{Object, Value};
 
     /// Import edges and pre-parsed imports of synthetic workspaces against the reference's ModuleResolver
     /// (tests/fixtures/modules.json from yp/modgen.ts).

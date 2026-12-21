@@ -4,13 +4,13 @@
 use super::context::{NavContext, symbol_evidence};
 use super::outline::effect_text;
 use crate::error::Result;
-use crate::js::{self, Value};
 use crate::link::services::service_of;
-use crate::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 use crate::slice::graph::Direction;
 use crate::slice::query::neighborhood;
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::target::{display_target, resolve_target};
+use skim_core::js::{self, Value};
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 
 struct Side {
     target: String,
@@ -186,6 +186,9 @@ pub fn compare(ctx: &NavContext, a_text: &str, b_text: &str) -> Result<Packet> {
             priority: 3,
             lines: shape_lines,
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         },
         Section::new("Callers", rows("callers", &a.callers, &b.callers)),
         Section::new("Callees", rows("callees", &a.callees, &b.callees)),
@@ -194,6 +197,9 @@ pub fn compare(ctx: &NavContext, a_text: &str, b_text: &str) -> Result<Packet> {
             priority: 1,
             lines: rows("effects", &a.effects, &b.effects),
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         },
     ];
     let shared = |x: &[String], y: &[String]| -> Vec<String> {

@@ -1,16 +1,14 @@
 //! Every indexed reference to a symbol (src/refs/refs.ts).
 
-use std::collections::BTreeMap;
-
 use crate::error::{Result, target};
-use crate::js::{self, Value};
 use crate::lang::occurrences::is_ref_language;
 use crate::lang::{is_typescript_family, language_of};
 use crate::lsp::{LSP_CONFIDENCE, lsp_references};
-use crate::model::{REF_KINDS, RefFact, SymbolFact};
 use crate::nav::context::{NavContext, symbol_evidence};
-use crate::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 use crate::slice::target::{display_target, resolve_target};
+use skim_core::js::{self, Value};
+use skim_core::model::{REF_KINDS, RefFact, SymbolFact};
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 
 /// Caveat for languages whose references are only resolved calls.
 const CALLS_ONLY: &str = "references in this language are resolved calls only: reads, writes and type names are indexed for TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart and C/C++";
@@ -51,56 +49,25 @@ pub fn is_ref_filter(kind: &str) -> bool {
     kind == "all" || REF_KINDS.contains(&kind)
 }
 
-fn split_lines(text: &str) -> Vec<String> {
-    crate::re!(r"\r?\n")
-        .split(text)
-        .into_iter()
-        .map(Option::unwrap_or_default)
-        .collect()
+/// Raw line n (1-based) of a workspace file, verified; "" past its end or for a file that is not text.
+fn raw_line(ctx: &NavContext, file: &str, n: i64) -> Result<String> {
+    Ok(match ctx.sources.text(file)? {
+        Some(t) if n >= 1 => t.lines.get(n as usize - 1).cloned().unwrap_or_default(),
+        _ => String::new(),
+    })
 }
 
-/// Lines of workspace files, read once each.
-struct LineCache<'a> {
-    ctx: &'a NavContext<'a>,
-    texts: BTreeMap<String, Vec<String>>,
-}
-
-impl LineCache<'_> {
-    fn lines(&mut self, file: &str) -> &Vec<String> {
-        if !self.texts.contains_key(file) {
-            let lines = self
-                .ctx
-                .workspace
-                .abs_path(file)
-                .ok()
-                .and_then(|p| std::fs::read(p).ok())
-                .map(|b| split_lines(&String::from_utf8_lossy(&b)))
-                .unwrap_or_default();
-            self.texts.insert(file.to_string(), lines);
-        }
-        &self.texts[file]
-    }
-
-    fn line_text(&mut self, file: &str, line: i64) -> String {
-        let l = if line >= 1 {
-            self.lines(file)
-                .get(line as usize - 1)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        js::slice_utf16(js::trim(&l), 0, 160)
-    }
+/// The trimmed text of line n, as a reference shows it.
+fn line_text(ctx: &NavContext, file: &str, n: i64) -> Result<String> {
+    Ok(js::slice_utf16(js::trim(&raw_line(ctx, file, n)?), 0, 160))
 }
 
 /// 0-based position of a symbol's name in its declaration, for a language server.
-fn name_position(text: &str, symbol: &SymbolFact) -> Option<(i64, i64)> {
-    let lines = split_lines(text);
-    let escaped = crate::re!(r"[$()*+.?\[\\\]^{|}]").replace_with(&symbol.name, |m| {
+fn name_position(lines: &[String], symbol: &SymbolFact) -> Option<(i64, i64)> {
+    let escaped = skim_core::re!(r"[$()*+.?\[\\\]^{|}]").replace_with(&symbol.name, |m| {
         format!("\\{}", m.get(0).unwrap_or_default())
     });
-    let word = crate::jsre::JsRegex::new(&format!("\\b{escaped}\\b"), "").ok()?;
+    let word = skim_core::jsre::JsRegex::new(&format!("\\b{escaped}\\b"), "").ok()?;
     let mut l = symbol.range.start_line - 1;
     while (l as usize) < lines.len().min(symbol.range.end_line as usize) {
         let from = if l == symbol.range.start_line - 1 {
@@ -145,10 +112,6 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             own.push((r, Some(display_target(&base))));
         }
     }
-    let mut cache = LineCache {
-        ctx,
-        texts: BTreeMap::new(),
-    };
     let mut hits: Vec<(String, RefHit)> = Vec::new();
     for (r, via) in own {
         let h = RefHit {
@@ -164,7 +127,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             },
             via,
             source: r.provenance.source.clone(),
-            text: cache.line_text(&r.provenance.file, r.range.start_line),
+            text: line_text(ctx, &r.provenance.file, r.range.start_line)?,
         };
         let key = format!("{}:{}:{}", h.file, h.line, h.col);
         if !hits.iter().any(|(k, _)| *k == key) {
@@ -174,8 +137,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
 
     let mut caveats = vec![STATIC_CAVEAT.to_string()];
     let lang = language_of(&symbol.file);
-    let lang_name = lang.and_then(|l| l.name());
-    if !is_typescript_family(lang) && !lang_name.is_some_and(is_ref_language) {
+    if !is_typescript_family(lang) && !lang.is_some_and(is_ref_language) {
         caveats.push(CALLS_ONLY.to_string());
     }
     let lsp = ctx.workspace.config.get("lsp");
@@ -183,12 +145,11 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
         lsp.as_object().and_then(|o| o.get("enabled")),
         Some(Value::Bool(true))
     );
-    if let (true, Some(name), false) = (lsp_on, lang_name, is_typescript_family(lang)) {
+    if let (true, Some(name), false) = (lsp_on, lang, is_typescript_family(lang)) {
         let wp = ctx.workspace.project_of(&symbol.file);
         let abs = ctx.workspace.abs_path(&symbol.file)?;
-        let text =
-            String::from_utf8_lossy(&std::fs::read(&abs).map_err(|e| e.to_string())?).into_owned();
-        if let (Some(wp), Some((al, ac))) = (wp, name_position(&text, &symbol)) {
+        let text = ctx.sources.indexed(&symbol.file)?;
+        if let (Some(wp), Some((al, ac))) = (wp, name_position(&text.lines, &symbol)) {
             let answer = lsp_references(
                 lsp,
                 name,
@@ -213,12 +174,8 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                     .list_symbols(Some(&file))?
                     .into_iter()
                     .rfind(|s| s.range.start_line <= line + 1 && line < s.range.end_line);
-                let after = cache.line_text(&file, line + 1);
-                let raw = cache
-                    .lines(&file)
-                    .get(line as usize)
-                    .cloned()
-                    .unwrap_or_default();
+                let after = line_text(ctx, &file, line + 1)?;
+                let raw = raw_line(ctx, &file, line + 1)?;
                 let rest = js::slice_utf16(
                     &raw,
                     character as usize + js::utf16_len(&symbol.name),
@@ -230,7 +187,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                         file: file.clone(),
                         line: line + 1,
                         col: character + 1,
-                        kind: if crate::re!(r"^\s*\(").test(&rest) {
+                        kind: if skim_core::re!(r"^\s*\(").test(&rest) {
                             "call".into()
                         } else {
                             "read".into()
@@ -267,9 +224,13 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             None => by_file.push((h.file.clone(), vec![h])),
         }
     }
+    // shown is sorted by file, so each file's hits are one run of the refs array
+    let mut first = 0;
     let mut sections: Vec<Section> = by_file
         .iter()
         .map(|(file, list)| {
+            let run = first..first + list.len();
+            first = run.end;
             Section::new(
                 format!("{file} ({})", list.len()),
                 list.iter()
@@ -288,6 +249,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                     })
                     .collect(),
             )
+            .items(&["refs"], 0, run)
         })
         .collect();
     let summary = counts

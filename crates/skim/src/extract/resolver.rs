@@ -1,6 +1,6 @@
 //! Node10 and Classic module resolution with TypeScript 5.9 semantics for tsrs programs.
 //!
-//! tsrs resolves every "node10" and "classic" program as "bundler". skim's options contract keeps the TypeScript 5
+//! tsrs maps Node10 and Classic to Bundler or a modern Node mode. skim's options contract keeps the TypeScript 5
 //! resolution kind in `CompilerOptions::module_resolution`, and this resolver (installed through
 //! `ProgramOptions::create_module_resolver`) honours it: Node10 and Classic requests take the paths below, every
 //! other kind goes to the default tsrs resolver unchanged. TypeScript's `lib` replacement lookups
@@ -8,19 +8,22 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use tsrs_core::collections::OrderedMap;
 use tsrs_core::semver::{self, Version};
-use tsrs_core::tspath::{self, ComparePathsOptions};
+use tsrs_core::tspath::{self, ComparePathsOptions, file_extension_is};
 use tsrs_core::{
     CompilerOptions, ModuleKind, ModuleResolutionKind, P, ResolutionMode, Tristate, alloc_str,
 };
 use tsrs_module::{
-    DefaultResolver, DiagAndArgs, PackageId, ResolutionData, ResolutionHost, ResolvedModule,
-    ResolvedModuleBuilder, ResolvedProjectReference, ResolvedTypeReferenceDirective, Resolver,
-    ResolverOptions,
+    DefaultResolver, DiagAndArgs, INFERRED_TYPES_CONTAINING_FILE, PackageId, ParsedPatterns,
+    ResolutionData, ResolutionHost, ResolvedModule, ResolvedModuleBuilder,
+    ResolvedProjectReference, ResolvedTypeReferenceDirective, Resolver, ResolverOptions,
+    get_compiler_options_with_redirect, mangle_scoped_package_name, parse_package_name,
 };
 use tsrs_vfs::FS;
 
-use crate::js::{self, Value};
+use super::options::{for_in_keys, member, truthy};
+use skim_core::js::{self, Value};
 
 const EXT_TS: u8 = 1;
 const EXT_JS: u8 = 2;
@@ -34,7 +37,6 @@ const F_EXPORTS: u8 = 8;
 const F_TRAILERS: u8 = 16;
 const F_ALL: u8 = F_IMPORTS | F_SELF_NAME | F_EXPORTS | F_TRAILERS;
 
-const INFERRED_TYPES_CONTAINING_FILE: &str = "__inferred type names__.ts";
 const LIB_LOOKUP_PREFIX: &str = "__lib_node_modules_lookup_";
 
 static TS_VERSION: OnceLock<Version> = OnceLock::new();
@@ -103,13 +105,8 @@ impl SkimResolver {
             cwd: self.host.get_current_directory(),
             case_sensitive: fs.use_case_sensitive_file_names(),
             packages: &self.packages,
+            resolver: &self.inner,
         }
-    }
-
-    fn options_for(&self, redirected: Option<&dyn ResolvedProjectReference>) -> P<CompilerOptions> {
-        redirected
-            .and_then(|r| r.compiler_options())
-            .unwrap_or(self.options)
     }
 
     fn is_lib_lookup(name: &str, containing_file: &str) -> bool {
@@ -166,7 +163,7 @@ impl Resolver for SkimResolver {
                 Vec::new(),
             ));
         }
-        let o = self.options_for(redirected_reference);
+        let o = get_compiler_options_with_redirect(self.options, redirected_reference);
         match kind_of(&o) {
             Some(kind) => {
                 let dir = tspath::get_directory_path(containing_file);
@@ -193,7 +190,7 @@ impl Resolver for SkimResolver {
         match kind_of(&self.options) {
             Some(kind) => Ok((
                 self.resolve_in(
-                    &self.options.clone(),
+                    &self.options,
                     kind,
                     module_name,
                     containing_directory,
@@ -216,7 +213,7 @@ impl Resolver for SkimResolver {
         resolution_mode: ResolutionMode,
         redirected_reference: Option<&dyn ResolvedProjectReference>,
     ) -> (P<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>) {
-        let o = self.options_for(redirected_reference);
+        let o = get_compiler_options_with_redirect(self.options, redirected_reference);
         let Some(kind) = kind_of(&o) else {
             return self.inner.resolve_type_reference_directive(
                 name,
@@ -262,6 +259,7 @@ impl Resolver for SkimResolver {
 }
 
 struct Env<'a> {
+    resolver: &'a DefaultResolver<'static>,
     fs: &'a dyn FS,
     cwd: &'a str,
     case_sensitive: bool,
@@ -272,7 +270,7 @@ struct Env<'a> {
 /// TypeScript caches on it.
 struct PackageJson {
     content: Value,
-    version_paths: OnceLock<Option<Value>>,
+    version_paths: OnceLock<Option<VersionPaths>>,
     peer_dependencies: OnceLock<Option<String>>,
 }
 
@@ -284,7 +282,7 @@ struct PackageInfo {
 
 impl PackageInfo {
     fn field(&self, name: &str) -> Option<&Value> {
-        own(&self.contents.content, name)
+        member(&self.contents.content, name)
     }
 
     fn string_field(&self, name: &str) -> Option<&str> {
@@ -347,41 +345,8 @@ fn to_package_id(p: &OwnedPackageId) -> PackageId {
 
 // ---- JS value helpers (package.json fields are read with JS property semantics) ----
 
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => *n != 0.0 && !n.is_nan(),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
 fn is_object(v: &Value) -> bool {
     matches!(v, Value::Object(_) | Value::Array(_))
-}
-
-fn own_keys(v: &Value) -> Vec<String> {
-    match v {
-        Value::Object(o) => o.keys(),
-        Value::Array(a) => (0..a.len()).map(|i| i.to_string()).collect(),
-        Value::String(s) => (0..s.encode_utf16().count())
-            .map(|i| i.to_string())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn own<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
-    match v {
-        Value::Object(o) => o.get(key),
-        Value::Array(a) => key
-            .parse::<usize>()
-            .ok()
-            .filter(|i| i.to_string() == key)
-            .and_then(|i| a.get(i)),
-        _ => None,
-    }
 }
 
 /// The elements TypeScript's forEach visits in a paths substitution list (an array; a string's characters).
@@ -443,30 +408,6 @@ fn expand_replacement(out: &mut String, replacement: &str, before: &str, after: 
 
 // ---- path helpers ----
 
-fn file_extension_is(path: &str, ext: &str) -> bool {
-    path.len() > ext.len() && path.ends_with(ext)
-}
-
-const EXTENSIONS_TO_REMOVE: &[&str] = &[
-    ".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx",
-    ".json",
-];
-const TS_IMPLEMENTATION_EXTENSIONS: &[&str] = &[".ts", ".cts", ".mts", ".tsx"];
-const DECLARATION_EXTENSIONS: &[&str] = &[".d.ts", ".d.cts", ".d.mts"];
-const TS_EXTENSIONS_FOR_EXTRACT: &[&str] =
-    &[".d.ts", ".d.cts", ".d.mts", ".cts", ".mts", ".ts", ".tsx"];
-
-fn extension_from_path(path: &str) -> Option<&'static str> {
-    EXTENSIONS_TO_REMOVE
-        .iter()
-        .copied()
-        .find(|e| file_extension_is(path, e))
-}
-
-fn remove_file_extension(path: &str) -> &str {
-    extension_from_path(path).map_or(path, |e| &path[..path.len() - e.len()])
-}
-
 fn extension_is_ok(extensions: u8, ext: &str) -> bool {
     (extensions & EXT_JS != 0 && matches!(ext, ".js" | ".jsx" | ".mjs" | ".cjs"))
         || (extensions & EXT_TS != 0 && matches!(ext, ".ts" | ".tsx" | ".mts" | ".cts"))
@@ -478,58 +419,13 @@ fn path_contains_node_modules(path: &str) -> bool {
     path.contains("/node_modules/")
 }
 
-fn ancestors(dir: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut d = dir.to_string();
-    loop {
-        let parent = tspath::get_directory_path(&d);
-        let done = parent == d;
-        out.push(d);
-        if done {
-            return out;
-        }
-        d = parent;
-    }
-}
-
 fn components(path: &str) -> Vec<String> {
     tspath::get_path_components(path, "")
 }
 
-/// TypeScript's parseNodeModuleFromPath (a file, not a folder): the package directory of a path in node_modules.
-fn package_directory_of(resolved: &str) -> Option<String> {
-    let path = tspath::normalize_path(resolved);
-    let idx = path.rfind("/node_modules/")?;
-    let after_nm = idx + "/node_modules/".len();
-    let next = |prev: usize| {
-        path[(prev + 1).min(path.len())..]
-            .find('/')
-            .map_or(prev, |i| prev + 1 + i)
-    };
-    let mut after_name = next(after_nm);
-    if path.as_bytes().get(after_nm) == Some(&b'@') {
-        after_name = next(after_name);
-    }
-    Some(path[..after_name].to_string())
-}
-
-fn mangle_scoped_package_name(name: &str) -> String {
-    if name.starts_with('@') && name.contains('/') {
-        return name.replacen('/', "__", 1)[1..].to_string();
-    }
-    name.to_string()
-}
-
-fn parse_package_name(name: &str) -> (&str, &str) {
-    let mut idx = name.find('/');
-    if name.starts_with('@') {
-        let from = idx.map_or(0, |i| i + 1);
-        idx = name[from..].find('/').map(|i| i + from);
-    }
-    match idx {
-        None => (name, ""),
-        Some(i) => (&name[..i], &name[i + 1..]),
-    }
+fn package_directory_of(path: &str) -> Option<String> {
+    let dir = tsrs_module::node_module_package_root_for_file(path);
+    (!dir.is_empty()).then_some(dir)
 }
 
 fn normalize_path_for_cjs_resolution(dir: &str, name: &str) -> (String, Vec<String>) {
@@ -551,78 +447,24 @@ fn compare_options(case_sensitive: bool) -> ComparePathsOptions {
     }
 }
 
-/// A paths table: patterns and exact keys in key order, with their substitutions.
-struct PathsTable {
-    entries: Vec<(String, Vec<String>)>,
+type Paths = OrderedMap<String, Option<Vec<String>>>;
+
+struct VersionPaths {
+    paths: Paths,
+    patterns: ParsedPatterns,
 }
 
-enum Matched<'t> {
-    Exact(&'t str),
-    Pattern {
-        key: &'t str,
-        prefix: &'t str,
-        suffix: &'t str,
-    },
-}
-
-impl PathsTable {
-    fn from_options(o: &CompilerOptions) -> Option<PathsTable> {
-        let paths = o.paths.as_ref()?;
-        Some(PathsTable {
-            entries: paths
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone().unwrap_or_default()))
-                .collect(),
-        })
-    }
-
-    fn from_value(v: &Value) -> PathsTable {
-        PathsTable {
-            entries: own_keys(v)
-                .into_iter()
-                .map(|k| {
-                    let s = substitutions(own(v, &k));
-                    (k, s)
-                })
-                .collect(),
-        }
-    }
-
-    fn substitutions(&self, key: &str) -> &[String] {
-        self.entries
-            .iter()
-            .find(|(k, _)| k == key)
-            .map_or(&[], |(_, s)| s.as_slice())
-    }
-
-    /// matchPatternOrExact: an exact key, else the matching pattern with the longest prefix (the first on ties).
-    fn matched<'t>(&'t self, candidate: &str) -> Option<Matched<'t>> {
-        let mut best: Option<Matched<'t>> = None;
-        let mut longest: Option<usize> = None;
-        for (key, _) in &self.entries {
-            let Some(star) = key.find('*') else {
-                if key == candidate {
-                    return Some(Matched::Exact(key));
-                }
-                continue;
-            };
-            if key[star + 1..].contains('*') {
-                continue;
-            }
-            let (prefix, suffix) = (&key[..star], &key[star + 1..]);
-            let matches = candidate.len() >= prefix.len() + suffix.len()
-                && candidate.starts_with(prefix)
-                && candidate.ends_with(suffix);
-            if matches && longest.is_none_or(|l| prefix.len() > l) {
-                longest = Some(prefix.len());
-                best = Some(Matched::Pattern {
-                    key,
-                    prefix,
-                    suffix,
-                });
-            }
-        }
-        best
+impl VersionPaths {
+    fn new(value: &Value) -> Self {
+        let paths: Paths = for_in_keys(value)
+            .into_iter()
+            .map(|key| {
+                let targets = substitutions(member(value, &key));
+                (key, Some(targets))
+            })
+            .collect();
+        let patterns = tsrs_module::try_parse_patterns(Some(&paths));
+        Self { paths, patterns }
     }
 }
 
@@ -669,11 +511,6 @@ fn conditions_for(kind: Kind, o: &CompilerOptions, mode: ResolutionMode) -> Vec<
     c
 }
 
-fn resolve_json_module(o: &CompilerOptions) -> bool {
-    // the options contract stores TypeScript 5's computed value
-    o.resolve_json_module.is_true()
-}
-
 fn node10_module(
     env: &Env,
     o: &CompilerOptions,
@@ -681,22 +518,18 @@ fn node10_module(
     dir: &str,
     mode: ResolutionMode,
 ) -> Option<(Res, bool)> {
-    let extensions = if o.no_dts_resolution.is_true() {
-        EXT_TS | EXT_JS | if resolve_json_module(o) { EXT_JSON } else { 0 }
-    } else {
-        EXT_TS | EXT_JS | EXT_DTS | if resolve_json_module(o) { EXT_JSON } else { 0 }
-    };
-    let with_mode = mode != ModuleKind::NONE;
-    let conditions = if with_mode {
-        conditions_for(Kind::Node10, o, mode)
-    } else {
-        Vec::new()
-    };
+    let mut extensions = EXT_TS | EXT_JS;
+    if !o.no_dts_resolution.is_true() {
+        extensions |= EXT_DTS;
+    }
+    if o.resolve_json_module.is_true() {
+        extensions |= EXT_JSON;
+    }
     let mut st = St {
         env,
         o,
-        features: if with_mode { F_ALL } else { 0 },
-        conditions,
+        features: if mode != ModuleKind::NONE { F_ALL } else { 0 },
+        conditions: conditions_for(Kind::Node10, o, mode),
         request_dir: Some(dir.to_string()),
         from_package_field: false,
     };
@@ -712,13 +545,14 @@ fn classic_module(env: &Env, o: &CompilerOptions, name: &str, dir: &str) -> Opti
         request_dir: Some(dir.to_string()),
         from_package_field: false,
     };
-    let found = st.classic_try(TYPES, name, dir).or_else(|| {
-        st.classic_try(
-            EXT_JS | if resolve_json_module(o) { EXT_JSON } else { 0 },
-            name,
-            dir,
-        )
-    });
+    let secondary = if o.resolve_json_module.is_true() {
+        EXT_JS | EXT_JSON
+    } else {
+        EXT_JS
+    };
+    let found = st
+        .classic_try(TYPES, name, dir)
+        .or_else(|| st.classic_try(secondary, name, dir));
     let found = found.map(|r| {
         let external = path_contains_node_modules(&r.path);
         (r, external)
@@ -735,30 +569,12 @@ fn type_reference(
     containing_file: Option<&str>,
     mode: ResolutionMode,
 ) -> ResolvedTypeReferenceDirective {
-    let type_roots: Vec<String> = match &o.type_roots {
-        Some(roots) => roots.clone(),
-        None => {
-            let base = if o.config_file_path.is_empty() {
-                env.cwd.to_string()
-            } else {
-                tspath::get_directory_path(&o.config_file_path)
-            };
-            ancestors(&tspath::normalize_path(&base))
-                .iter()
-                .map(|d| tspath::combine_paths(d, &["node_modules", "@types"]))
-                .collect()
-        }
-    };
     let mut features = 0;
-    match raw.0 {
-        Tristate::True => features |= F_EXPORTS,
-        Tristate::False => features &= !F_EXPORTS,
-        Tristate::Unknown => {}
+    if raw.0.is_true() {
+        features |= F_EXPORTS;
     }
-    match raw.1 {
-        Tristate::True => features |= F_IMPORTS,
-        Tristate::False => features &= !F_IMPORTS,
-        Tristate::Unknown => {}
+    if raw.1.is_true() {
+        features |= F_IMPORTS;
     }
     if mode != ModuleKind::NONE {
         features |= F_ALL;
@@ -778,41 +594,28 @@ fn type_reference(
         from_package_field: false,
     };
 
-    let typescript_only = |r: Option<Res>| r.map(|r| (r.path, r.package_id));
-    let mut primary = true;
-    let mut found = None;
-    for root in &type_roots {
-        let candidate = candidate_from_type_root(root, name);
-        let exists = env.fs.directory_exists(root);
-        if o.type_roots.is_some()
-            && let Some(file) = st.load_from_file(EXT_DTS, &candidate, !exists)
-        {
-            let package = package_directory_of(&file.path).and_then(|d| st.package_info(&d, false));
-            found = typescript_only(st.with_package_id(package.as_ref(), Some(file)));
-            break;
+    let (roots, explicit) = o.get_effective_type_roots(env.cwd);
+    let found = st.search_type_roots(name, &roots);
+    let primary = found.is_some();
+    let found = found.or_else(|| {
+        let file = containing_file?;
+        let initial = containing_dir.as_deref()?;
+        if explicit && file.ends_with(INFERRED_TYPES_CONTAINING_FILE) {
+            return None;
         }
-        if let Some(r) =
-            typescript_only(st.load_node_module_from_directory(EXT_DTS, &candidate, !exists, true))
-        {
-            found = Some(r);
-            break;
+        if tspath::is_external_module_name_relative(name) {
+            let (candidate, _) = normalize_path_for_cjs_resolution(initial, name);
+            st.node_load_relative(EXT_DTS, &candidate, false, true)
+        } else {
+            st.nearest_node_modules(EXT_DTS, name, initial, false)
         }
-    }
-    if found.is_none() {
-        primary = false;
-        if let (Some(file), Some(initial)) = (containing_file, containing_dir.as_deref())
-            && (o.type_roots.is_none() || !file.ends_with(INFERRED_TYPES_CONTAINING_FILE))
-        {
-            let r = if !tspath::is_external_module_name_relative(name) {
-                st.nearest_node_modules(EXT_DTS, name, initial, false)
-            } else {
-                let (candidate, _) = normalize_path_for_cjs_resolution(initial, name);
-                st.node_load_relative(EXT_DTS, &candidate, false, true)
-            };
-            found = typescript_only(r);
-        }
-    }
-    let Some((file_name, package_id)) = found else {
+    });
+    let Some(Res {
+        path: file_name,
+        package_id,
+        ..
+    }) = found
+    else {
         return ResolvedTypeReferenceDirective::default();
     };
     let external = path_contains_node_modules(&file_name);
@@ -914,7 +717,7 @@ impl St<'_> {
             }
             let mut r = self.nearest_node_modules(extensions, name, dir, false);
             if extensions & EXT_DTS != 0 && r.is_none() {
-                r = self.from_type_root(name);
+                r = self.search_type_roots(name, self.o.type_roots.as_deref()?);
             }
             return r.map(|r| (r, true));
         }
@@ -933,16 +736,16 @@ impl St<'_> {
             let candidate = tspath::normalize_path(&tspath::combine_paths(dir, &[name]));
             return self.load_from_file(extensions, &candidate, false);
         }
-        for ancestor in ancestors(dir) {
-            let search = tspath::normalize_path(&tspath::combine_paths(&ancestor, &[name]));
-            if let Some(r) = self.load_from_file(extensions, &search, false) {
-                return Some(r);
-            }
+        if let Some(r) = tspath::for_each_ancestor_directory(dir, |ancestor| {
+            let search = tspath::normalize_path(&tspath::combine_paths(ancestor, &[name]));
+            self.load_from_file(extensions, &search, false)
+        }) {
+            return Some(r);
         }
         if extensions & TYPES != 0 {
             let mut r = self.nearest_node_modules(EXT_DTS, name, dir, true);
             if extensions & EXT_DTS != 0 && r.is_none() {
-                r = self.from_type_root(name);
+                r = self.search_type_roots(name, self.o.type_roots.as_deref()?);
             }
             return r;
         }
@@ -959,10 +762,13 @@ impl St<'_> {
         loader: &Loader,
     ) -> Option<Res> {
         if !tspath::path_is_relative(name)
-            && let Some(table) = PathsTable::from_options(self.o)
+            && let Some(paths) = self.o.paths.as_deref()
         {
-            let base = self.paths_base_path();
-            if let Some(v) = self.try_paths(extensions, name, &base, &table, loader, false) {
+            let base = self.o.get_paths_base_path(self.env.cwd);
+            let patterns = self.env.resolver.get_parsed_patterns_for_paths(self.o);
+            if let Some(v) =
+                self.try_paths(extensions, name, &base, (paths, &patterns), loader, false)
+            {
                 return v;
             }
         }
@@ -978,22 +784,11 @@ impl St<'_> {
         self.root_dirs(extensions, name, dir, loader)
     }
 
-    /// getPathsBasePath: baseUrl, else the directory of the config that declares paths, else the current directory.
-    fn paths_base_path(&self) -> String {
-        if !self.o.base_url.is_empty() {
-            return self.o.base_url.clone();
-        }
-        if !self.o.paths_base_path.is_empty() {
-            return self.o.paths_base_path.clone();
-        }
-        self.env.cwd.to_string()
-    }
-
     fn root_dirs(&mut self, extensions: u8, name: &str, dir: &str, loader: &Loader) -> Option<Res> {
-        let root_dirs = self.o.root_dirs.clone()?;
+        let root_dirs = self.o.root_dirs.as_ref()?;
         let candidate = tspath::normalize_path(&tspath::combine_paths(dir, &[name]));
         let mut matched: Option<(&String, String)> = None;
-        for root in &root_dirs {
+        for root in root_dirs {
             let mut normalized = tspath::normalize_path(root);
             if !normalized.ends_with('/') {
                 normalized.push('/');
@@ -1012,7 +807,7 @@ impl St<'_> {
         if let Some(r) = self.run_loader(loader, extensions, &candidate, only) {
             return Some(r);
         }
-        for root in &root_dirs {
+        for root in root_dirs {
             if root == matched_root {
                 continue;
             }
@@ -1031,26 +826,24 @@ impl St<'_> {
         extensions: u8,
         name: &str,
         base: &str,
-        table: &PathsTable,
+        (paths, patterns): (&Paths, &ParsedPatterns),
         loader: &Loader,
         only: bool,
     ) -> Option<Option<Res>> {
-        let matched = table.matched(name)?;
-        let (key, star) = match matched {
-            Matched::Exact(k) => (k, None),
-            Matched::Pattern {
-                key,
-                prefix,
-                suffix,
-            } => (key, Some(&name[prefix.len()..name.len() - suffix.len()])),
-        };
-        for subst in table.substitutions(key) {
-            let path = match star {
-                Some(s) if !s.is_empty() => js_replace_star(subst, s, false),
-                _ => subst.clone(),
+        let matched = tsrs_module::match_pattern_or_exact(patterns, name);
+        if !matched.is_valid() {
+            return None;
+        }
+        let star = matched.matched_text(name);
+        for subst in paths[&matched.text].iter().flatten() {
+            let path = if star.is_empty() {
+                subst.clone()
+            } else {
+                js_replace_star(subst, star, false)
             };
             let candidate = tspath::normalize_path(&tspath::combine_paths(base, &[&path]));
-            if let Some(ext) = extension_from_path(subst)
+            let ext = tspath::try_get_extension_from_path(subst);
+            if !ext.is_empty()
                 && let Some(p) = self.try_file(&candidate, only)
             {
                 return Some(Some(res(p, ext, false)));
@@ -1114,7 +907,7 @@ impl St<'_> {
     fn try_file(&self, file: &str, only: bool) -> Option<String> {
         match self.o.module_suffixes.as_deref() {
             Some(suffixes) if !suffixes.is_empty() => {
-                let ext = extension_from_path(file).unwrap_or("");
+                let ext = tspath::try_get_extension_from_path(file);
                 let stem = &file[..file.len() - ext.len()];
                 suffixes
                     .iter()
@@ -1203,7 +996,7 @@ impl St<'_> {
         if !tspath::get_base_file_name(candidate).contains('.') {
             return None;
         }
-        let mut stem = remove_file_extension(candidate);
+        let mut stem = tspath::remove_file_extension(candidate);
         if stem.len() == candidate.len() {
             stem = &candidate[..candidate.rfind('.').unwrap_or(0)];
         }
@@ -1222,16 +1015,19 @@ impl St<'_> {
         package_value: Option<&str>,
         only: bool,
     ) -> Option<Res> {
-        let is_one_of = |exts: &[&str]| exts.iter().any(|e| file_extension_is(candidate, e));
-        if (extensions & EXT_TS != 0 && is_one_of(TS_IMPLEMENTATION_EXTENSIONS))
-            || (extensions & EXT_DTS != 0 && is_one_of(DECLARATION_EXTENSIONS))
+        if (extensions & EXT_TS != 0
+            && tspath::file_extension_is_one_of(
+                candidate,
+                tspath::SUPPORTED_TS_IMPLEMENTATION_EXTENSIONS,
+            ))
+            || (extensions & EXT_DTS != 0
+                && tspath::file_extension_is_one_of(
+                    candidate,
+                    tspath::SUPPORTED_DECLARATION_EXTENSIONS,
+                ))
         {
             self.try_file(candidate, only)?;
-            let ext = TS_EXTENSIONS_FOR_EXTRACT
-                .iter()
-                .copied()
-                .find(|e| file_extension_is(candidate, e))
-                .unwrap_or("");
+            let ext = tspath::try_extract_ts_extension(candidate);
             return Some(res(
                 candidate.to_string(),
                 ext,
@@ -1291,7 +1087,7 @@ impl St<'_> {
         only: bool,
         package: Option<&PackageInfo>,
     ) -> Option<Res> {
-        let version_paths = package.and_then(|p| self.version_paths(p));
+        let version_paths = package.and_then(Self::version_paths);
         let mut package_file = None;
         if let Some(p) = package
             && tspath::compare_paths(&p.dir, candidate, &compare_options(self.env.case_sensitive))
@@ -1320,12 +1116,11 @@ impl St<'_> {
                 package_file.as_deref().unwrap_or(&index_path),
                 &compare_options(true),
             );
-            let table = PathsTable::from_value(&paths);
             if let Some(r) = self.try_paths(
                 extensions,
                 &module_name,
                 candidate,
-                &table,
+                (&paths.paths, &paths.patterns),
                 &loader,
                 only_for_package_file.unwrap_or(false) || only_for_index,
             ) {
@@ -1388,28 +1183,26 @@ impl St<'_> {
     }
 
     fn package_scope(&self, dir: &str) -> Option<PackageInfo> {
-        ancestors(dir)
-            .iter()
-            .find_map(|d| self.package_info(d, false))
+        tspath::for_each_ancestor_directory(dir, |d| self.package_info(d, false))
     }
 
-    fn version_paths(&self, p: &PackageInfo) -> Option<Value> {
+    fn version_paths(p: &PackageInfo) -> Option<&VersionPaths> {
         p.contents
             .version_paths
             .get_or_init(|| {
                 let tv = p.field("typesVersions").filter(|v| is_object(v))?;
-                for key in own_keys(tv) {
+                for key in for_in_keys(tv) {
                     let Some(range) = semver::try_parse_version_range(&key) else {
                         continue;
                     };
                     if range.test(ts_version()) {
-                        let paths = own(tv, &key)?;
-                        return is_object(paths).then(|| paths.clone());
+                        let paths = member(tv, &key)?;
+                        return is_object(paths).then(|| VersionPaths::new(paths));
                     }
                 }
                 None
             })
-            .clone()
+            .as_ref()
     }
 
     fn peer_dependencies(&self, p: &PackageInfo) -> Option<String> {
@@ -1423,7 +1216,7 @@ impl St<'_> {
                     None => format!("{}/", js::slice_utf16(&real, 0, 11)),
                 };
                 let mut out = String::new();
-                for key in own_keys(peers) {
+                for key in for_in_keys(peers) {
                     if let Some(info) = self.package_info(&format!("{node_modules}{key}"), false) {
                         let version = info
                             .field("version")
@@ -1465,17 +1258,12 @@ impl St<'_> {
         dir: &str,
         types_scope_only: bool,
     ) -> Option<Res> {
-        for ancestor in ancestors(&tspath::normalize_slashes(dir)) {
-            if tspath::get_base_file_name(&ancestor) == "node_modules" {
-                continue;
+        tspath::for_each_ancestor_directory(dir, |ancestor| {
+            if tspath::get_base_file_name(ancestor) == "node_modules" {
+                return None;
             }
-            if let Some(r) =
-                self.immediate_node_modules(extensions, name, &ancestor, types_scope_only)
-            {
-                return Some(r);
-            }
-        }
-        None
+            self.immediate_node_modules(extensions, name, ancestor, types_scope_only)
+        })
     }
 
     fn immediate_node_modules(
@@ -1551,15 +1339,14 @@ impl St<'_> {
         let loader = Loader::NodeModules(package.clone());
         if !rest.is_empty()
             && let Some(p) = &package
-            && let Some(paths) = self.version_paths(p)
+            && let Some(paths) = Self::version_paths(p)
         {
             let package_exists = exists && self.dir_exists(&package_directory);
-            let table = PathsTable::from_value(&paths);
             if let Some(r) = self.try_paths(
                 extensions,
                 rest,
                 &package_directory,
-                &table,
+                (&paths.paths, &paths.patterns),
                 &loader,
                 !package_exists,
             ) {
@@ -1569,12 +1356,14 @@ impl St<'_> {
         self.run_loader(&loader, extensions, &candidate, !exists)
     }
 
-    fn from_type_root(&mut self, name: &str) -> Option<Res> {
-        let roots = self.o.type_roots.clone()?;
-        for root in &roots {
+    // Explicit roots may name loose declarations; automatic @types roots only supply packages.
+    fn search_type_roots(&mut self, name: &str, roots: &[String]) -> Option<Res> {
+        for root in roots {
             let candidate = candidate_from_type_root(root, name);
             let exists = self.dir_exists(root);
-            if let Some(file) = self.load_from_file(EXT_DTS, &candidate, !exists) {
+            if self.o.type_roots.is_some()
+                && let Some(file) = self.load_from_file(EXT_DTS, &candidate, !exists)
+            {
                 let package =
                     package_directory_of(&file.path).and_then(|d| self.package_info(&d, false));
                 return self.with_package_id(package.as_ref(), Some(file));
@@ -1641,15 +1430,15 @@ impl St<'_> {
         if subpath == "." {
             let main = match &exports {
                 Value::String(_) | Value::Array(_) => Some(exports.clone()),
-                Value::Object(_) if own_keys(&exports).iter().all(|k| !k.starts_with('.')) => {
+                Value::Object(_) if for_in_keys(&exports).iter().all(|k| !k.starts_with('.')) => {
                     Some(exports.clone())
                 }
-                _ => own(&exports, ".").cloned(),
+                _ => member(&exports, ".").cloned(),
             };
             if let Some(main) = main.filter(truthy) {
                 return self.load_target(extensions, scope, false, &main, "", false);
             }
-        } else if own_keys(&exports).iter().all(|k| k.starts_with('.')) {
+        } else if for_in_keys(&exports).iter().all(|k| k.starts_with('.')) {
             if !is_object(&exports) {
                 return Some(None);
             }
@@ -1689,18 +1478,18 @@ impl St<'_> {
     ) -> Option<Option<Res>> {
         if !name.ends_with('/')
             && !name.contains('*')
-            && let Some(target) = own(table, name)
+            && let Some(target) = member(table, name)
         {
             let target = target.clone();
             return self.load_target(extensions, scope, is_imports, &target, "", false);
         }
-        let mut keys: Vec<String> = own_keys(table)
+        let mut keys: Vec<String> = for_in_keys(table)
             .into_iter()
             .filter(|k| has_one_asterisk(k) || k.ends_with('/'))
             .collect();
         keys.sort_by(|a, b| tsrs_module::compare_pattern_keys(a, b));
         for key in keys {
-            let target = own(table, &key).cloned().unwrap_or(Value::Null);
+            let target = member(table, &key).cloned().unwrap_or(Value::Null);
             if self.features & F_TRAILERS != 0 && matches_pattern_with_trailer(&key, name) {
                 let star = key.find('*').unwrap_or(0);
                 let (mut start, mut end) = (star, name.len() - (key.len() - 1 - star));
@@ -1855,27 +1644,29 @@ impl St<'_> {
         }
         let cwd = self.env.cwd;
         let abs = |p: &str| tspath::get_normalized_absolute_path(p, cwd);
-        let canonical = |c: &str| {
-            if self.env.case_sensitive {
-                c.to_string()
-            } else {
-                tspath::to_file_name_lower_case(c)
-            }
-        };
         let package_path = tspath::combine_paths(&scope.dir, &["package.json"]);
         let mut guesses = Vec::new();
         if !self.o.root_dir.is_empty()
             || (self.o.composite.is_true() && !self.o.config_file_path.is_empty())
         {
-            guesses.push(abs(&common_source_directory(self.o, &[], cwd, &canonical)));
+            guesses.push(abs(
+                &tsrs_tsoptions::outputpaths::get_common_source_directory(
+                    self.o,
+                    Vec::new,
+                    cwd,
+                    self.env.case_sensitive,
+                    None,
+                ),
+            ));
         } else if let Some(request_dir) = &self.request_dir {
             let requesting = abs(&tspath::combine_paths(request_dir, &["index.ts"]));
-            let common = abs(&common_source_directory(
-                self.o,
-                &[requesting, abs(&package_path)],
-                cwd,
-                &canonical,
-            ));
+            let common = abs(
+                &tsrs_tsoptions::outputpaths::get_computed_common_source_directory(
+                    &[requesting, abs(&package_path)],
+                    cwd,
+                    self.env.case_sensitive,
+                ),
+            );
             guesses.push(common.clone());
             let mut fragment = tspath::ensure_trailing_directory_separator(&common);
             while fragment.len() > 1 {
@@ -1912,7 +1703,9 @@ impl St<'_> {
                     if !file_extension_is(&input_base, ext) {
                         continue;
                     }
-                    for input_ext in possible_original_input_extensions(&input_base) {
+                    for input_ext in
+                        &tspath::get_possible_original_input_extension_for_extension(&input_base)
+                    {
                         if !extension_is_ok(extensions, input_ext) {
                             continue;
                         }
@@ -1962,73 +1755,6 @@ fn matches_pattern_with_trailer(target: &str, name: &str) -> bool {
     name.starts_with(&target[..star]) && name.ends_with(&target[star + 1..])
 }
 
-fn possible_original_input_extensions(path: &str) -> &'static [&'static str] {
-    let is = |exts: &[&str]| exts.iter().any(|e| file_extension_is(path, e));
-    if is(&[".d.mts", ".mjs", ".mts"]) {
-        &[".mts", ".mjs"]
-    } else if is(&[".d.cts", ".cjs", ".cts"]) {
-        &[".cts", ".cjs"]
-    } else if is(&[".d.json.ts"]) {
-        &[".json"]
-    } else {
-        &[".tsx", ".ts", ".jsx", ".js"]
-    }
-}
-
-/// getCommonSourceDirectory without a program: rootDir, the composite config's directory, or the files' common
-/// directory; with a trailing separator.
-fn common_source_directory(
-    o: &CompilerOptions,
-    files: &[String],
-    cwd: &str,
-    canonical: &dyn Fn(&str) -> String,
-) -> String {
-    let mut dir = if !o.root_dir.is_empty() {
-        tspath::get_normalized_absolute_path(&o.root_dir, cwd)
-    } else if o.composite.is_true() && !o.config_file_path.is_empty() {
-        tspath::get_directory_path(&tspath::normalize_slashes(&o.config_file_path))
-    } else {
-        common_directory_of_files(files, cwd, canonical)
-    };
-    if !dir.is_empty() && !dir.ends_with('/') {
-        dir.push('/');
-    }
-    dir
-}
-
-fn common_directory_of_files(
-    files: &[String],
-    cwd: &str,
-    canonical: &dyn Fn(&str) -> String,
-) -> String {
-    let mut common: Option<Vec<String>> = None;
-    for file in files {
-        let mut parts = tspath::get_normalized_path_components(file, cwd);
-        parts.pop();
-        let Some(c) = &mut common else {
-            common = Some(parts);
-            continue;
-        };
-        let n = c.len().min(parts.len());
-        for i in 0..n {
-            if canonical(&c[i]) != canonical(&parts[i]) {
-                if i == 0 {
-                    return String::new();
-                }
-                c.truncate(i);
-                break;
-            }
-        }
-        if parts.len() < c.len() {
-            c.truncate(parts.len());
-        }
-    }
-    match common {
-        Some(c) => tspath::get_path_from_path_components(&c),
-        None => cwd.to_string(),
-    }
-}
-
 fn read_package_json(fs: &dyn FS, path: &str) -> PackageJson {
     let text = fs.read_file(path).unwrap_or_default();
     let content = if text.is_empty() {
@@ -2071,5 +1797,85 @@ fn from_options_value(v: &tsrs_tsoptions::CompilerOptionsValue) -> Value {
         ),
         C::EmptyStruct => Value::Object(js::Object::new()),
         _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{extract::program::Project, tmpdir::TmpDir, workspace::WorkspaceProject};
+
+    #[test]
+    fn inherited_paths_and_package_versions_select_the_most_specific_target() {
+        let guard = TmpDir::new("resolver-paths");
+        let tmp = std::fs::canonicalize(&guard).unwrap();
+        for (path, text) in [
+            (
+                "tsconfig.json",
+                r#"{"extends":"./config/base","files":["main.js"]}"#,
+            ),
+            (
+                "config/base.json",
+                r#"{"compilerOptions":{
+                    "checkJs":true, "moduleResolution":"node10", "typeRoots":["typings"],
+                    "paths":{
+                        "alias/*":["fallback/*"],
+                        "alias/sub/*":["missing/*","src/*"],
+                        "alias/sub/exact":["direct.ts"]
+                    }
+                }}"#,
+            ),
+            ("main.js", ""),
+            ("config/typings/loose.d.ts", ""),
+            ("config/direct.ts", ""),
+            ("config/src/exact.ts", ""),
+            ("config/src/item.ts", ""),
+            ("config/fallback/sub/item.ts", ""),
+            (
+                "node_modules/@local/pkg/package.json",
+                r#"{"name":"@local/pkg","version":"1.0.0","typesVersions":{">=6":{"*":["modern/*"]},">=5":{"*":["legacy/*"],"sub/*":["special/*"]}}}"#,
+            ),
+            ("node_modules/@local/pkg/modern/sub/item.d.ts", ""),
+            ("node_modules/@local/pkg/legacy/sub/item.d.ts", ""),
+            ("node_modules/@local/pkg/legacy/other.d.ts", ""),
+            ("node_modules/@local/pkg/special/item.d.ts", ""),
+        ] {
+            let file = tmp.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let project = Project::load(
+            &WorkspaceProject {
+                name: String::new(),
+                path: ".".into(),
+                root: tmp.to_str().unwrap().into(),
+                prefix: String::new(),
+            },
+            &["tsconfig.json".into(), "main.js".into()],
+        )
+        .unwrap();
+        for (specifier, expected) in [
+            ("loose", "config/typings/loose.d.ts"),
+            ("alias/sub/exact", "config/direct.ts"),
+            ("alias/sub/item", "config/src/item.ts"),
+            (
+                "@local/pkg/sub/item",
+                "node_modules/@local/pkg/special/item.d.ts",
+            ),
+            (
+                "@local/pkg/other",
+                "node_modules/@local/pkg/legacy/other.d.ts",
+            ),
+        ] {
+            let resolved = project
+                .resolve_module("main.js", specifier, ModuleKind::NONE)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                resolved.resolved_file_name,
+                tmp.join(expected).to_str().unwrap(),
+                "{specifier}"
+            );
+        }
     }
 }

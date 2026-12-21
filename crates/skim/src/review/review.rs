@@ -2,17 +2,17 @@
 
 use crate::blast::git::{Revision, path_map, rev_parse, untracked_files};
 use crate::error::{Error, Result};
-use crate::js::Value;
-use crate::model::FindingFact;
 use crate::nav::outline::outline;
 use crate::ops::{
     BASE_CAVEAT, Session, blast_next, blast_sections, num, resolve_base, short_rev,
     signature_lines, st,
 };
-use crate::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 use crate::review::change::analyze_change;
 use crate::review::drift::ArchitectureDrift;
 use crate::slice::target::line_target;
+use skim_core::js::Value;
+use skim_core::model::FindingFact;
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, STATIC_CAVEAT, Section, obj};
 
 /// worktree: staged and unstaged changes and untracked files against HEAD; staged: the git index against HEAD;
 /// branch: the working tree against the merge-base.
@@ -85,6 +85,9 @@ fn drift_section(d: &ArchitectureDrift) -> Vec<Section> {
         lines,
         priority: 2,
         essential: false,
+        citations: Vec::new(),
+        claim: None,
+        ..Section::default()
     }]
 }
 
@@ -128,11 +131,7 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
         vec![]
     };
     let graph = crate::slice::graph::CallGraph::new(&session.store);
-    let ctx = crate::nav::context::NavContext {
-        store: &session.store,
-        workspace: &session.workspace,
-        graph: &graph,
-    };
+    let ctx = crate::nav::context::NavContext::new(&session.store, &session.workspace, &graph);
     let mut outlines: Vec<(String, Vec<String>)> = Vec::new();
     for file in &untracked {
         match outline(&ctx, file) {
@@ -180,6 +179,9 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
         lines: summary,
         priority: 5,
         essential: false,
+        citations: Vec::new(),
+        claim: None,
+        ..Section::default()
     }];
     if !findings.introduced.is_empty() {
         sections.push(Section {
@@ -187,6 +189,9 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
             lines: findings.introduced.iter().map(finding_line).collect(),
             priority: 4,
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         });
     }
     if !findings.resolved.is_empty() {
@@ -195,6 +200,9 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
             lines: findings.resolved.iter().map(finding_line).collect(),
             priority: 1,
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         });
     }
     sections.push(Section {
@@ -225,6 +233,9 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
                 })
                 .collect()
         },
+        citations: Vec::new(),
+        claim: None,
+        ..Section::default()
     });
     sections.extend(drift_section(drift));
     for (file, lines) in &outlines {
@@ -233,6 +244,9 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
             lines: lines.clone(),
             priority: 2,
             essential: false,
+            citations: Vec::new(),
+            claim: None,
+            ..Section::default()
         });
     }
     sections.extend(blast_sections(report).into_iter().skip(1));

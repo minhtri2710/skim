@@ -7,9 +7,9 @@ use std::sync::LazyLock;
 use indexmap::IndexMap;
 
 use crate::config::RulesConfig;
-use crate::js::Value;
-use crate::jsre::JsRegex;
 use crate::slice::taint_model::*;
+use skim_core::js::Value;
+use skim_core::jsre::JsRegex;
 
 fn rx(s: &str, flags: &str) -> JsRegex {
     JsRegex::new(s, flags).unwrap()

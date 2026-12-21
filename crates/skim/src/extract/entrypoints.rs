@@ -12,15 +12,15 @@ use super::symbols::{Checkers, Ck, SymbolTable};
 use super::util::{
     children, decl_name, decorators, expression, initializer, line_of, skip_cast, start, text_of,
 };
-use crate::js;
 use crate::lang::args::{Arg, Decorator};
 use crate::lang::catalog::{
     Catalog, EntryMatch, EntryView, On, Pattern, match_entries, route_entry,
 };
 use crate::lang::language_of;
-use crate::model::{EdgeFact, EntryPointFact, Provenance, module_id};
-use crate::re;
-use crate::sort::sort_by;
+use skim_core::js;
+use skim_core::model::{EdgeFact, EntryPointFact, Provenance, module_id};
+use skim_core::re;
+use skim_core::sort::sort_by;
 
 const ROUTE_PACKAGES: &[&str] = &[
     "express",
@@ -102,7 +102,7 @@ struct Collector<'x, 'a, 'p> {
     entry_points: IndexMap<String, EntryPointFact>,
     edges: IndexMap<String, EdgeFact>,
     sf: P<tsrs_ast::SourceFile>,
-    ck: Ck,
+    ck: Ck<'x>,
     language: &'static str,
     file: &'x str,
     calls: &'x FileCalls,
@@ -580,13 +580,13 @@ impl Collector<'_, '_, '_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn extract_entry_points(
+pub fn extract_entry_points<'p>(
     project: &Project,
     file: &str,
     calls: &FileCalls,
-    extractor: &CallExtractor,
-    symbols: &SymbolTable,
-    cx: &Checkers,
+    extractor: &CallExtractor<'_, 'p>,
+    symbols: &SymbolTable<'p>,
+    cx: &Checkers<'p>,
     catalog: &Catalog,
 ) -> Result<EntryPointFacts, String> {
     let mut c = Collector {
@@ -594,9 +594,7 @@ pub fn extract_entry_points(
         edges: IndexMap::new(),
         sf: project.source_file(file)?,
         ck: cx.of(file)?,
-        language: language_of(file)
-            .and_then(|l| l.name())
-            .expect("a project file has a language"),
+        language: language_of(file).expect("a project file has a language"),
         file,
         calls,
         extractor,
@@ -611,10 +609,10 @@ pub fn extract_entry_points(
     c.decorated()?;
     Ok(EntryPointFacts {
         entry_points: sort_by(c.entry_points.into_values().collect(), |e| {
-            crate::keys![&e.symbol_id, &e.kind, &e.detail]
+            skim_core::keys![&e.symbol_id, &e.kind, &e.detail]
         }),
         edges: sort_by(c.edges.into_values().collect(), |e| {
-            crate::keys![&e.from_id, &e.to_id, &e.kind, e.provenance.start_line]
+            skim_core::keys![&e.from_id, &e.to_id, &e.kind, e.provenance.start_line]
         }),
     })
 }
@@ -629,11 +627,11 @@ mod tests {
     use crate::extract::refs::RefExtractor;
     use crate::extract::symbols::{Checkers, SymbolTable};
     use crate::extract::testkit::{Scenario, diff_lists};
-    use crate::js::{self, Value};
     use crate::lang::catalog::compile_catalog;
     use crate::manifests::ManifestIndex;
-    use crate::model::{EdgeFact, EffectFact, EntryPointFact, RefFact};
     use crate::workspace::{discover_files, load_workspace};
+    use skim_core::js::{self, Value};
+    use skim_core::model::{EdgeFact, EffectFact, EntryPointFact, RefFact};
     use std::collections::BTreeMap;
 
     /// Edges (imports, calls, entry points), refs, effects and entry points of every project file of the fact
@@ -690,26 +688,6 @@ mod tests {
                         extract_entry_points(&project, f, &fc, &calls, &table, &cx, &catalog)
                             .unwrap();
                     let fx = extract_effects(&project, f, &fc, &calls, &cx, &catalog).unwrap();
-                    // the reference's effect without a kind (an Object.prototype member of a method table)
-                    let kindless = |e: &Value| !e.as_object().unwrap().contains_key("kind");
-                    let want_effects: Vec<Value> = w
-                        .get("effects")
-                        .unwrap()
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter(|e| !kindless(e))
-                        .cloned()
-                        .collect();
-                    let want_kindless = w
-                        .get("effects")
-                        .unwrap()
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(kindless);
-                    assert_eq!(fx.kindless, want_kindless, "{label}: kindless effect");
-                    *counts.entry("kindless").or_default() += usize::from(want_kindless);
                     let edges: Vec<Value> = resolver
                         .edges(f, &cx)
                         .unwrap()
@@ -728,10 +706,7 @@ mod tests {
                                 .map(RefFact::to_js)
                                 .collect(),
                         ),
-                        (
-                            "effects",
-                            fx.effects.iter().map(EffectFact::to_js).collect(),
-                        ),
+                        ("effects", fx.iter().map(EffectFact::to_js).collect()),
                         (
                             "entryPoints",
                             entry
@@ -742,11 +717,7 @@ mod tests {
                         ),
                     ];
                     for (key, got) in got {
-                        let want = if key == "effects" {
-                            &want_effects
-                        } else {
-                            w.get(key).unwrap().as_array().unwrap()
-                        };
+                        let want = w.get(key).unwrap().as_array().unwrap();
                         *counts.entry(key).or_default() += want.len();
                         diff_lists(&format!("{label} {key}"), &got, want, &mut failures);
                     }

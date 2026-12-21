@@ -2,7 +2,7 @@
  {
   "name": "skim_explore",
   "title": "Explore",
-  "description": "Start here. No query: a brief of the repository or of scope (a directory: overview and repo map; a file: outline, imports and dependents, exported symbols by callers and effects). query naming one symbol (a target, or the only symbol of that name under scope): its context, plus references and the file's imports with depth=deep. A name of several symbols lists their targets and chooses none. Any other query: matching symbols, files and lines, with the callers, callees and effects of the best matches and a repo map around them. The answer fits budget (default 2048 tokens brief, 6144 deep).",
+  "description": "Start here. No query: a brief of the repository or of scope (a directory: overview and repo map; a file: outline, imports and dependents, exported symbols by callers and effects). query naming one symbol (a target, or the only symbol of that name under scope): its context, plus references and the file's imports with depth=deep. A name of several symbols lists their targets and chooses none. A workspace file: its brief. Any other query: matching symbols, files and lines, with the callers, callees and effects of the best matches; a description (words with spaces) also gets a repo map around them. data.route says how the query was read. The answer fits budget (default 2048 tokens brief, 6144 deep).",
   "inputSchema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",
@@ -26,7 +26,7 @@
     },
     "reuse": {
      "default": false,
-     "description": "replace sections this session already sent unchanged (same index state) with a reference to the earlier answer; off by default, so every answer stands alone",
+     "description": "replace sections this session already sent unchanged with a reference to the earlier answer; after the index changed, the same request is answered as a delta from the generation of the last whole answer (unchanged sections referenced, changed and added sent, removed sections and invalidated files listed); off by default, so every answer stands alone",
      "type": "boolean"
     },
     "budget": {
@@ -48,7 +48,7 @@
  {
   "name": "skim_discover",
   "title": "Discover",
-  "description": "Find where a name or text occurs: matching symbols first, then file paths, then lines of workspace files classified as code, comment or string. Smart case; zero matches return recovery hints.",
+  "description": "Find where a name or text occurs: matching symbols first, then file paths, then lines of workspace files classified as code, comment or string. Smart case; zero matches return recovery hints. A target is that symbol alone; data.route says how the query was read.",
   "inputSchema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",
@@ -98,19 +98,24 @@
  {
   "name": "skim_context",
   "title": "Symbol context",
-  "description": "Source, flow map (entry/decision/loop/action/return nodes with reads, writes and calls), direct callers and callees, and own and transitive side effects of a target. A line target also returns the statement slice of the calls on that line.",
+  "description": "Source, flow map (entry/decision/loop/action/return nodes with reads, writes and calls), direct callers and callees, and own and transitive side effects of a target. A line target also returns the statement slice of the calls on that line. brief=true gives a surgical brief of the target before a change.",
   "inputSchema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",
    "properties": {
     "target": {
      "type": "string",
-     "minLength": 3,
-     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+     "minLength": 1,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\"; also a file, or a name, qualified name or <relpath>:<name> that exactly one symbol has (several matches are an error listing their targets)"
+    },
+    "brief": {
+     "default": false,
+     "description": "a surgical brief instead: verified source with its guards, callers and callees with link confidence, effects, entry points and tests that reach it, peers and their norms, impact, what is unknown and the commands to expand each, under one budget",
+     "type": "boolean"
     },
     "reuse": {
      "default": false,
-     "description": "replace sections this session already sent unchanged (same index state) with a reference to the earlier answer; off by default, so every answer stands alone",
+     "description": "replace sections this session already sent unchanged with a reference to the earlier answer; after the index changed, the same request is answered as a delta from the generation of the last whole answer (unchanged sections referenced, changed and added sent, removed sections and invalidated files listed); off by default, so every answer stands alone",
      "type": "boolean"
     },
     "budget": {
@@ -173,8 +178,8 @@
    "properties": {
     "target": {
      "type": "string",
-     "minLength": 3,
-     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+     "minLength": 1,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\"; also a file, or a name, qualified name or <relpath>:<name> that exactly one symbol has (several matches are an error listing their targets)"
     },
     "kind": {
      "default": "all",
@@ -210,7 +215,7 @@
  {
   "name": "skim_trace",
   "title": "Trace calls and dependencies",
-  "description": "mode=callers or callees: transitive callers or callees of target up to depth (default 1), with the edge that reached each. mode=path: shortest call path from target to to. mode=deps: project files a file (target) imports, its external modules and the files that import it. mode=graph: dependency graph at level symbol (calls), module (imports, default) or project, as Mermaid (or JSON in structuredContent only), within depth hops (default 2) of target when given.",
+  "description": "mode=callers or callees: transitive callers or callees of target up to depth (default 1), across HTTP route calls and queue topics into other services, with the edge that reached each (a service link names its route or topic, its confidence and the routes an ambiguous call also matches) and the path's lowest confidence and links. mode=path: shortest call path from target to to, across the same links, with their confidence. mode=deps: project files a file (target) imports, its external modules and the files that import it. mode=contract: a symbol's signature, entry points it is or that reach it, effects, callers, dependencies, reaching tests, impact and what is unknown. mode=surface: per service the routes it serves and declares, routes it calls, topics, tables and other entry points, under target (a directory) when given, and what is unknown. mode=graph: dependency graph at level symbol (calls), module (imports, default) or project, as Mermaid (or JSON in structuredContent only), within depth hops (default 2) of target when given.",
   "inputSchema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",
@@ -222,18 +227,20 @@
       "callees",
       "path",
       "deps",
+      "contract",
+      "surface",
       "graph"
      ]
     },
     "target": {
-     "description": "a symbol target (callers, callees, path, graph at symbol level), a file (deps, graph at module level) or a project name (graph at project level)",
+     "description": "a symbol target (callers, callees, path, contract, graph at symbol level), a file (deps, graph at module level), a directory (surface) or a project name (graph at project level)",
      "type": "string",
      "minLength": 1
     },
     "to": {
      "description": "mode=path: the target to reach",
      "type": "string",
-     "minLength": 3
+     "minLength": 1
     },
     "depth": {
      "type": "integer",
@@ -288,8 +295,8 @@
    "properties": {
     "target": {
      "type": "string",
-     "minLength": 3,
-     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\""
+     "minLength": 1,
+     "description": "\"<relpath>:<qualifiedName>\", \"<relpath>:<line>\" or \"<relpath>:<start>-<end>\", e.g. \"src/db.ts:saveOrder\" or \"src/db.ts:8\"; also a file, or a name, qualified name or <relpath>:<name> that exactly one symbol has (several matches are an error listing their targets)"
     },
     "mode": {
      "default": "forward",
@@ -370,7 +377,7 @@
  {
   "name": "skim_check",
   "title": "Rule findings",
-  "description": "Run every rule (architecture, idempotency, taint, unused code, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. With decision.enabled in .skim-rules.yaml, each finding also gets a verdict from a System One decision model (cached until its evidence changes).",
+  "description": "Run every rule (architecture, idempotency, taint, unused code, secrets, IaC, cached vulnerabilities); open findings sorted by risk 0-100 (severity x reachability from entry points x confidence), each with evidence paths and its owner (CODEOWNERS, else git blame). Findings triaged in .skim-triage.yaml are hidden unless all is set. Static only: no decision model is ever called from MCP.",
   "inputSchema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",
@@ -378,10 +385,6 @@
     "rule": {
      "description": "rule id or family, e.g. \"idempotency\" or \"forbidden:ui-not-to-db\"",
      "type": "string"
-    },
-    "hideRejected": {
-     "default": false,
-     "type": "boolean"
     },
     "newSince": {
      "description": "git ref: report only findings that did not exist at this revision",
@@ -410,8 +413,8 @@
    }
   },
   "annotations": {
-   "readOnlyHint": true,
-   "openWorldHint": true
+   "readOnlyHint": false,
+   "openWorldHint": false
   },
   "execution": {
    "taskSupport": "forbidden"

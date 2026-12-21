@@ -1,14 +1,17 @@
 //! The TypeScript side of a workspace project (src/extract/program.ts): tsrs programs from the project's tsconfig.json
 //! files with TypeScript 5.9 option semantics (options.rs) and module resolution (resolver.rs), or one inferred program.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use tsrs_ast::{SourceFile, SourceFileParseOptions};
-use tsrs_compiler::{CheckerHandle, CompilerHost, Context, Program, ProgramOptions, new_program};
+use tsrs_ast::{Node, SourceFile, SourceFileParseOptions};
+use tsrs_compiler::{
+    Checker, CheckerHandle, CompilerHost, Context, Program, ProgramOptions, new_program,
+};
 use tsrs_contentmapper::{self as contentmapper, Mapper};
+use tsrs_core::arena::{Region, RegionScope};
 use tsrs_core::tspath::{self, ComparePathsOptions, Path};
 use tsrs_core::{
     CompilerOptions, P, ResolutionMode, Tristate, ensure_script_kind_from_file_name,
@@ -25,12 +28,13 @@ use super::options::{self, Config};
 use super::resolver::{self, RawPackageJsonFlags};
 use super::tslibs::{self, LIB_DIR};
 use crate::lang::language_of;
-use crate::sort::sort_by;
+use crate::npath;
 use crate::workspace::WorkspaceProject;
-use crate::{keys, npath};
+use skim_core::keys;
+use skim_core::sort::sort_by;
 
 fn is_declaration(path: &str) -> bool {
-    crate::re!(r"\.d\.[mc]?ts$").test(path)
+    skim_core::re!(r"\.d\.[mc]?ts$").test(path)
 }
 
 /// The library file name of a path in the library directory.
@@ -40,10 +44,15 @@ fn lib_name(path: &str) -> Option<&str> {
         .filter(|n| !n.is_empty() && !n.contains('/'))
 }
 
-/// The file system of the programs: the process's, with the embedded library files in LIB_DIR.
+/// The file system of the programs: the process's, with the embedded library files in LIB_DIR. Records the sha256 of
+/// each file it reads as fsx::read_utf8 reads it, so facts can be bound to the text they come from.
 struct LibFs {
     os: &'static dyn FS,
+    read: Arc<Mutex<HashMap<String, String>>>,
 }
+
+/// What LibFs records for a file read twice with different texts: no content hash is this.
+const REREAD_CHANGED: &str = "changed while read";
 
 impl FS for LibFs {
     fn use_case_sensitive_file_names(&self) -> bool {
@@ -58,8 +67,23 @@ impl FS for LibFs {
     fn read_file(&self, path: &str) -> Option<String> {
         match lib_name(path) {
             Some(n) => tslibs::lib_text(n).map(str::to_string),
-            None if path.starts_with(LIB_DIR) => None,
-            None => self.os.read_file(path),
+            None if path.starts_with(LIB_DIR) || tspath::is_network_path(path) => None,
+            // the bytes once, decoded as the os file system does
+            None => {
+                let bytes = std::fs::read(path).ok()?;
+                let hash = skim_core::model::sha256(&String::from_utf8_lossy(&bytes));
+                let mut read = self.read.lock().unwrap();
+                match read.get(path) {
+                    Some(h) if *h != hash => {
+                        read.insert(path.to_string(), REREAD_CHANGED.to_string());
+                    }
+                    Some(_) => {}
+                    None => {
+                        read.insert(path.to_string(), hash);
+                    }
+                }
+                Some(tsrs_vfs::internal::decode_bytes(bytes))
+            }
         }
     }
     fn write_file(&self, path: &str, _: &str) -> Result<(), String> {
@@ -245,6 +269,16 @@ impl CompilerHost for Host {
 /// file belongs to the config in its nearest ancestor directory that lists it, as in tsserver), or from one inferred
 /// program over the discovered TS/JS files when the project has no tsconfig.json. Only discovered files are project
 /// files, so git-ignored and excluded files never are. Programs are created lazily.
+///
+/// Everything the compiler allocates for the project (configs, parsed files, programs, binder and checker data) lives
+/// in the project's region, which is freed with the project: a process that loads projects again and again (a server
+/// across index generations) holds what its live projects hold, not what every load ever made. Loading, binding and
+/// checking run on the calling thread (single_threaded) with the region entered, and the lazily filled data of the
+/// files goes to the region that owns them.
+///
+/// The compiler's handles (P, the programs) carry no lifetime, so nothing a project hands out may be used after the
+/// project is dropped: the frontend is private to the crate, and what its callers keep (facts, units, trees) is Rust
+/// data or lives no longer than the project.
 pub struct Project {
     /// Absolute real path of the project directory.
     pub root: String,
@@ -258,24 +292,80 @@ pub struct Project {
     /// Non-source files the programs read from inside the project (ambient .d.ts, tsconfig.json) as sorted logical
     /// paths; they affect every file's facts.
     pub ambient_files: Vec<String>,
+    /// Absolute paths of the configs outside the project the programs' configs extend, sorted.
+    pub outer_files: Vec<String>,
     /// Module resolvers outside the programs by config index (declared before host: they borrow it).
     resolvers: RefCell<HashMap<usize, Box<dyn Resolver>>>,
     host: Arc<Host>,
+    /// sha256 of each file the programs read, by absolute path (LibFs).
+    read: Arc<Mutex<HashMap<String, String>>>,
     parsed: Vec<(P<ParsedCommandLine>, Config)>,
     /// The index in parsed of each project file's config.
     owner: HashMap<String, usize>,
     programs: RefCell<HashMap<usize, &'static Program>>,
+    /// The programs (by config index) whose checker is held: they are not released while it is.
+    checking: RefCell<HashSet<usize>>,
     resolver: resolver::ModuleResolverFactory,
+    /// Last: freed after everything that points into it.
+    region: Region,
+}
+
+/// A checker of a project's program. What the checker makes goes to the project's region, so it lives and dies with
+/// the project: each use (Deref) makes that region the allocation target again when another one became it since (a
+/// checker of another project held on the same thread), so checkers of several projects can be used in any order.
+pub struct ProjectChecker<'p> {
+    handle: CheckerHandle,
+    /// The scope that makes the region the target; replaced by a new one, on top, when it is no longer the innermost.
+    scope: Cell<RegionScope>,
+    project: &'p Project,
+    program: usize,
+}
+
+impl ProjectChecker<'_> {
+    fn target(&self) {
+        let region = &self.project.region;
+        if !tsrs_core::arena::current_region().is_some_and(|r| r.ptr_eq(region)) {
+            drop(self.scope.replace(region.enter()));
+        }
+    }
+}
+
+impl Drop for ProjectChecker<'_> {
+    fn drop(&mut self) {
+        self.project.checking.borrow_mut().remove(&self.program);
+    }
+}
+
+impl std::ops::Deref for ProjectChecker<'_> {
+    type Target = Checker;
+    fn deref(&self) -> &Checker {
+        self.target();
+        &self.handle
+    }
+}
+
+impl std::ops::DerefMut for ProjectChecker<'_> {
+    fn deref_mut(&mut self) -> &mut Checker {
+        self.target();
+        &mut self.handle
+    }
 }
 
 impl Project {
     pub fn load(project: &WorkspaceProject, discovered: &[String]) -> Result<Project, String> {
         let root = project.root.clone();
         let prefix = project.prefix.clone();
-        let cwd = npath::cwd();
+        // the current directory of every resolution is the project root, never the process's: an inferred program's
+        // automatic type roots are looked up from it, so the facts of a root do not depend on where skim was started.
+        // Only diagnostics name paths relative to the process's directory.
+        let cwd = root.clone();
+        let region = Region::new(1 << 20);
+        let _scope = region.enter();
+        let read: Arc<Mutex<HashMap<String, String>>> = Arc::default();
         let host = Arc::new(Host {
             fs: Arc::new(tsrs_vfs::cachedvfs::from(LibFs {
                 os: tsrs_vfs::osvfs::fs(),
+                read: Arc::clone(&read),
             })),
             cwd: cwd.clone(),
             files: Mutex::default(),
@@ -307,7 +397,7 @@ impl Project {
             {
                 continue;
             }
-            let config = options::parse_tsconfig(&path, fs, &cwd)?;
+            let config = options::parse_tsconfig(&path, fs, &cwd, &npath::cwd())?;
             pending.extend(
                 config
                     .project_references
@@ -373,6 +463,18 @@ impl Project {
                 }
             }
         }
+        // the configs extend other configs (a sibling, a package's, one above the project): every file read so far is a
+        // config or one it extends
+        let mut outer_files: Vec<String> = Vec::new();
+        for abs in read.lock().unwrap().keys() {
+            match rel_path(abs) {
+                Some(rel) => {
+                    ambient.insert(rel);
+                }
+                None => outer_files.push(abs.clone()),
+            }
+        }
+        outer_files.sort();
         let ambient_files = sort_by(ambient.into_iter().collect(), |f| keys![f]);
         let parsed = parsed_configs
             .into_iter()
@@ -385,12 +487,16 @@ impl Project {
             files,
             configs,
             ambient_files,
+            outer_files,
             resolvers: RefCell::default(),
             host,
+            read,
             parsed,
             owner,
             programs: RefCell::default(),
+            checking: RefCell::default(),
             resolver,
+            region,
         })
     }
 
@@ -410,11 +516,13 @@ impl Project {
         Ok(self.parsed[self.owner_of(file)?].1.options)
     }
 
-    pub fn program(&self, file: &str) -> Result<&'static Program, String> {
+    /// Not handed out: release_program frees it, which a caller's reference would not keep from happening.
+    fn program(&self, file: &str) -> Result<&Program, String> {
         let i = self.owner_of(file)?;
         if let Some(p) = self.programs.borrow().get(&i) {
             return Ok(p);
         }
+        let _scope = self.region.enter();
         let mut o = ProgramOptions::new(
             self.parsed[i].0,
             Arc::clone(&self.host) as Arc<dyn CompilerHost>,
@@ -439,6 +547,7 @@ impl Project {
     ) -> Result<Option<P<ResolvedModule>>, String> {
         let i = self.owner_of(file)?;
         let containing = self.abs_path(file)?;
+        let _scope = self.region.enter();
         let mut resolvers = self.resolvers.borrow_mut();
         let r = resolvers.entry(i).or_insert_with(|| {
             // SAFETY: the resolvers are dropped before the host (field order, and Drop clears them first).
@@ -454,18 +563,46 @@ impl Project {
         self.owner_of(file)
     }
 
+    /// The module format of an import or require at a location in a project file, as its program sees it.
+    pub fn mode_for_usage_location(
+        &self,
+        file: &str,
+        sf: P<SourceFile>,
+        location: P<Node>,
+    ) -> Result<ResolutionMode, String> {
+        Ok(self
+            .program(file)?
+            .get_mode_for_usage_location(sf, location))
+    }
+
     /// Drops the program owning a file and its checker (the next use creates them again), so a caller going through
-    /// the files program by program holds one checker at a time. The parsed source files stay shared. No checker of
-    /// the program may be held.
+    /// the files program by program holds one checker at a time. The parsed source files and what the checker made
+    /// stay in the project's region. Panics while a checker of the program is held.
     pub fn release_program(&self, file: &str) {
         let Some(i) = self.owner.get(file) else {
             return;
         };
+        assert!(
+            !self.checking.borrow().contains(i),
+            "release_program({file}) while a checker of its program is held"
+        );
         if let Some(p) = self.programs.borrow_mut().remove(i) {
-            // SAFETY: the program came from new_program, shares no data with another program version, and the
-            // caller holds none of its checkers (this function's contract).
+            let _scope = self.region.enter();
+            // SAFETY: the program came from new_program and shares no data with another program version; no checker
+            // of it is held (checked above), and no reference to it left this project (program is private).
             unsafe { tsrs_compiler::free_unshared_program(p) };
         }
+    }
+
+    /// sha256 of a project file's text as fsx::read_utf8 reads it, from when the programs read it; None when they
+    /// have not.
+    pub fn source_hash(&self, file: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .read
+            .lock()
+            .unwrap()
+            .get(&self.abs_path(file)?)
+            .cloned())
     }
 
     pub fn source_file(&self, file: &str) -> Result<P<SourceFile>, String> {
@@ -475,8 +612,22 @@ impl Project {
     }
 
     /// The checker of the program owning a file; one checker of a program at a time.
-    pub fn checker(&self, file: &str) -> Result<CheckerHandle, String> {
-        Ok(self.program(file)?.get_type_checker(&Context::background()))
+    pub fn checker(&self, file: &str) -> Result<ProjectChecker<'_>, String> {
+        let i = self.owner_of(file)?;
+        let program = self.program(file)?;
+        // the program's checker is a lock that is not reentrant: a second one on this thread would wait forever
+        if !self.checking.borrow_mut().insert(i) {
+            return Err(format!(
+                "a checker of the program of {file} is already held"
+            ));
+        }
+        let scope = self.region.enter();
+        Ok(ProjectChecker {
+            handle: program.get_type_checker(&Context::background()),
+            scope: Cell::new(scope),
+            project: self,
+            program: i,
+        })
     }
 
     /// Logical path of an absolute file name, or None when it lies outside the project.
@@ -507,6 +658,7 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
+        let _scope = self.region.enter();
         self.resolvers.borrow_mut().clear();
         for (_, p) in self.programs.borrow_mut().drain() {
             // SAFETY: as in release_program; the project is going away with every use of its programs.
@@ -532,9 +684,9 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::js::{self, Object, Value};
     use crate::tmpdir::TmpDir;
     use crate::workspace::{discover_files, load_workspace};
+    use skim_core::js::{self, Object, Value};
 
     /// The reference's dump of a project (yp/projgen.ts).
     fn dump(p: &Project, dir: &str) -> Value {
@@ -610,6 +762,149 @@ mod tests {
         o.insert("programs".into(), Value::Object(programs));
         o.insert("sourceFiles".into(), Value::Object(source_files));
         Value::Object(o)
+    }
+
+    /// What a project's compiler allocates is freed with the project: loading, checking and dropping the same project
+    /// again and again leaves the thread's own arena where the first round left it.
+    #[test]
+    fn a_dropped_project_gives_back_what_its_compiler_allocated() {
+        let tmp = TmpDir::new("proj-region");
+        let dir = std::fs::canonicalize(&tmp)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        std::fs::write(
+            format!("{dir}/tsconfig.json"),
+            r#"{"compilerOptions": {"strict": true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{dir}/a.ts"),
+            "export const total = [1, 2, 3].map((n) => n * 2).reduce((a, b) => a + b, 0);\n",
+        )
+        .unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        let ws = load_workspace(&dir).unwrap();
+        let wp = &ws.projects[0];
+        let discovered = discover_files(&ws, wp).unwrap();
+        let round = || {
+            let p = Project::load(wp, &discovered).unwrap();
+            let sf = p.source_file("a.ts").unwrap();
+            let decl = sf.as_node().statements()[0];
+            let mut c = p.checker("a.ts").unwrap();
+            let ty = c.get_type_at_location(decl);
+            let shown = c.type_to_string_exported(ty);
+            drop(c);
+            (shown, p.region.used_bytes())
+        };
+        let (first, held) = round();
+        let after_first = tsrs_core::ptr::arena_used_bytes();
+        for _ in 0..3 {
+            assert_eq!(round().0, first);
+        }
+        let grown = tsrs_core::ptr::arena_used_bytes() - after_first;
+        assert!(
+            grown < 16 << 10,
+            "the thread arena grew by {grown} bytes over three rounds"
+        );
+        assert!(
+            held > 32 << 10,
+            "the project's region holds its compiler data ({held} bytes)"
+        );
+    }
+
+    /// A one-file project with a tsconfig.json, in its own git root.
+    fn one_file_project(tmp: &TmpDir, file: &str, text: &str) -> Project {
+        let dir = tmp.str();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            format!("{dir}/tsconfig.json"),
+            r#"{"compilerOptions": {"strict": true, "target": "ES2022"}}"#,
+        )
+        .unwrap();
+        std::fs::write(format!("{dir}/{file}"), text).unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        let ws = load_workspace(dir).unwrap();
+        let wp = &ws.projects[0];
+        Project::load(wp, &discover_files(&ws, wp).unwrap()).unwrap()
+    }
+
+    /// Checkers of two projects held on one thread (one directly, one through Checkers) are used in any order, and each
+    /// one's data goes to its own project: using the first after taking the second leaves the second's region as it
+    /// was, and dropping the second project leaves the first one's checker working.
+    #[test]
+    fn interleaved_checkers_of_two_projects_allocate_in_their_own_regions() {
+        let (ta, tb) = (
+            TmpDir::canonical("proj-two-a"),
+            TmpDir::canonical("proj-two-b"),
+        );
+        let a = one_file_project(
+            &ta,
+            "a.ts",
+            "export const a = [1, 2].map((n) => `${n}`);\nexport const c = { k: [a] };\n",
+        );
+        let b = one_file_project(&tb, "b.ts", "export const b = new Map([[1, true]]);\n");
+        // the name of the i-th statement's (a const declaration's) variable
+        let name = |p: &Project, f: &str, i: usize| {
+            let st = p.source_file(f).unwrap().as_node().statements()[i];
+            let list = st.as_variable_statement().declaration_list;
+            let d = list.as_variable_declaration_list().declarations.nodes()[0];
+            super::super::util::decl_name(d).unwrap()
+        };
+        let shown = |c: &mut ProjectChecker, n: P<Node>| {
+            let ty = c.get_type_at_location(n);
+            c.type_to_string_exported(ty)
+        };
+        let mut ca = a.checker("a.ts").unwrap();
+        let cxb = super::super::symbols::Checkers::new(&b);
+        let cb = cxb.of("b.ts").unwrap();
+        let held_b = b.region.used_bytes();
+        let held_a = a.region.used_bytes();
+        assert_eq!(shown(&mut ca, name(&a, "a.ts", 0)), "string[]");
+        assert!(
+            a.region.used_bytes() > held_a,
+            "the first project's checker allocated nothing in its region"
+        );
+        assert_eq!(
+            b.region.used_bytes(),
+            held_b,
+            "the first project's checker allocated in the second's region"
+        );
+        let ty = cb.c().get_type_at_location(name(&b, "b.ts", 0));
+        assert_eq!(cb.c().type_to_string_exported(ty), "Map<number, boolean>");
+        drop(cxb);
+        drop(b);
+        assert_eq!(shown(&mut ca, name(&a, "a.ts", 1)), "{ k: string[][]; }");
+    }
+
+    /// A program is not released while its checker is held, and a second checker of it is an error, not a deadlock.
+    #[test]
+    fn a_held_checker_keeps_its_program() {
+        let tmp = TmpDir::canonical("proj-held");
+        let p = one_file_project(&tmp, "a.ts", "export const a = 1;\n");
+        let c = p.checker("a.ts").unwrap();
+        assert!(p.checker("a.ts").is_err());
+        let released =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.release_program("a.ts")));
+        assert!(
+            released.is_err(),
+            "the program was released under its checker"
+        );
+        drop(c);
+        p.release_program("a.ts");
+        assert!(p.checker("a.ts").is_ok());
     }
 
     /// Projects, configs, ambient files, owners, options, program files and source files of synthetic workspaces

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use super::graph::{CallGraph, Direction};
 use super::query::{neighborhood, search_symbols};
 use super::target::display_target;
-use crate::js;
-use crate::model::{EdgeFact, FileFact, ProjectFact, Provenance, Range, SymbolFact, symbol_id};
 use crate::nav::nav_tests::{fixture, indexed};
 use crate::store::{Store, StoreError, open_database};
+use skim_core::js;
+use skim_core::model::{EdgeFact, FileFact, ProjectFact, Provenance, Range, SymbolFact, symbol_id};
 
 const CALL_KINDS: &[&str] = &[
     "calls",
@@ -184,17 +184,20 @@ fn dispatch_follows_overrides_edges_transitively_in_both_directions() {
                 merkle_hash: "m".into(),
             })?;
             for id in &ids {
-                store.upsert_symbol(&SymbolFact {
-                    id: id.clone(),
-                    kind: "method".into(),
-                    name: id[id.find('#').unwrap() + 1..].to_string(),
-                    file: file.into(),
-                    range,
-                    exported: false,
-                    signature: String::new(),
-                    body_hash: String::new(),
-                    decorators: vec![],
-                })?;
+                store.upsert_symbols(&[(
+                    &SymbolFact {
+                        id: id.clone(),
+                        kind: "method".into(),
+                        name: id[id.find('#').unwrap() + 1..].to_string(),
+                        file: file.into(),
+                        range,
+                        exported: false,
+                        signature: String::new(),
+                        body_hash: String::new(),
+                        decorators: vec![],
+                    },
+                    "",
+                )])?;
             }
             store.upsert_edge(&EdgeFact {
                 from_id: caller.clone(),
@@ -343,8 +346,8 @@ fn the_search_index_follows_symbol_updates_and_file_deletion() {
             merkle_hash: "m".into(),
         })
         .unwrap();
-    store.upsert_symbol(&sym("Alpha")).unwrap();
-    store.upsert_symbol(&sym("Beta")).unwrap();
+    store.upsert_symbols(&[(&sym("Alpha"), "")]).unwrap();
+    store.upsert_symbols(&[(&sym("Beta"), "")]).unwrap();
     assert!(
         search_symbols(&store, "alpha", 10, "")
             .unwrap()

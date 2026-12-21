@@ -13,9 +13,9 @@ use super::util::{
     children, decl_name, expression, has_modifier, initializer, is_reparsed, line_of, parent,
     skip_cast, start, text_of, ts5_is_declaration_statement, ts5_is_type_node,
 };
-use crate::js;
-use crate::model::{EdgeFact, Provenance};
-use crate::sort::sort_by;
+use skim_core::js;
+use skim_core::model::{EdgeFact, Provenance};
+use skim_core::sort::sort_by;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalTarget {
@@ -40,11 +40,8 @@ pub struct CallTarget {
 
 pub struct CallSite {
     pub from_id: String,
-    pub file: String,
-    pub kind: &'static str,
     /// A CallExpression or NewExpression.
     pub node: P<Node>,
-    pub line: i64,
     /// Sorted by to_id.
     pub targets: Vec<CallTarget>,
 }
@@ -452,7 +449,7 @@ impl<'a, 'p> CallExtractor<'a, 'p> {
                         "calls"
                     };
                     let targets = sort_by(self.resolve_targets(node, ck, &from_id, &text)?, |t| {
-                        crate::keys![&t.to_id]
+                        skim_core::keys![&t.to_id]
                     });
                     let line = line_of(sf, s);
                     for t in &targets {
@@ -461,10 +458,7 @@ impl<'a, 'p> CallExtractor<'a, 'p> {
                     if !targets.is_empty() {
                         calls.push(CallSite {
                             from_id,
-                            file: file.to_string(),
-                            kind,
                             node,
-                            line,
                             targets,
                         });
                     }
@@ -484,7 +478,7 @@ impl<'a, 'p> CallExtractor<'a, 'p> {
         Ok(FileCalls {
             calls,
             edges: sort_by(edges, |e| {
-                crate::keys![&e.from_id, &e.to_id, &e.kind, e.provenance.start_line]
+                skim_core::keys![&e.from_id, &e.to_id, &e.kind, e.provenance.start_line]
             }),
         })
     }

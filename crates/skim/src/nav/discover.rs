@@ -2,14 +2,19 @@
 //! (src/nav/discover.ts).
 
 use super::context::{NavContext, symbol_evidence};
-use super::files::{in_scope, normalize_scope, read_text, split_lines, workspace_files};
+use super::files::{in_scope, normalize_scope, split_lines, workspace_files};
 use super::regions::{RegionKind, regions_of};
+use super::route::{Class, Route, Strategy, text_class};
 use crate::error::{Result, target};
-use crate::js::{self, Value};
-use crate::jsre::JsRegex;
-use crate::output::packet::{NextStep, Packet, Section, obj};
-use crate::slice::query::{SymbolHit, search_symbols, symbol_hit};
-use crate::slice::target::{edit_distance, line_target};
+use crate::slice::query::{SymbolHit, ranked_symbols, symbol_hit};
+use crate::slice::target::{
+    declared_term, display_target, edit_distance, line_target, parse_target, resolve_target,
+    resolve_term,
+};
+use skim_core::js::{self, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::SymbolFact;
+use skim_core::output::packet::{EvidenceSource, NextStep, Packet, Section, obj};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DiscoverIn {
@@ -43,6 +48,8 @@ pub struct DiscoverOptions<'a> {
     pub within: DiscoverIn,
     pub regex: bool,
     pub scope: &'a str,
+    /// The consent of --embed: symbols are also ranked by meaning (embed::hybrid_symbols).
+    pub embed: Option<&'a crate::embed::Embedder>,
 }
 
 const SYMBOLS: usize = 20;
@@ -61,14 +68,14 @@ struct TextHit {
 
 fn matcher(query: &str, regex: bool) -> Result<JsRegex> {
     // smart case: case-sensitive only when the query has an uppercase letter
-    let flags = if crate::re!(r"[A-Z]").test(query) {
+    let flags = if skim_core::re!(r"[A-Z]").test(query) {
         "g"
     } else {
         "gi"
     };
     if !regex {
         return Ok(JsRegex::new(
-            &crate::re!(r"[.*+?^\${}()|\[\]\\]")
+            &skim_core::re!(r"[.*+?^\${}()|\[\]\\]")
                 .replace_with(query, |m| format!("\\{}", m.get(0).unwrap_or_default())),
             flags,
         )
@@ -86,7 +93,13 @@ fn clip(text: &str) -> String {
     }
 }
 
-pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result<Packet> {
+pub struct Discovery {
+    pub packet: Packet,
+    pub symbols: Vec<SymbolHit>,
+    pub has_matches: bool,
+}
+
+pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result<Discovery> {
     if query.is_empty() {
         return target("discover needs a non-empty query");
     }
@@ -97,19 +110,49 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
         .collect();
     let mut truncated = false;
     let name_search = matches!(opts.within, DiscoverIn::All | DiscoverIn::Code);
+    let term = if name_search && !opts.regex {
+        declared_term(ctx.store, ctx.workspace, query)?
+    } else {
+        None
+    };
+    let (mut route, direct) = route(ctx, query, opts, term.is_some())?;
 
-    let (shown_symbols, symbol_total) = if !name_search {
+    let mut semantic: Option<crate::embed::Semantic> = None;
+    let (shown_symbols, symbol_total) = if let Some(s) = &direct {
+        (vec![symbol_hit(s)], 1)
+    } else if !name_search {
         (vec![], 0)
     } else if opts.regex {
         regex_symbols(ctx, &re, opts.scope)?
+    } else if let Some(e) = opts.embed {
+        let s = crate::embed::hybrid_symbols(
+            ctx.store,
+            &ctx.workspace.root,
+            query,
+            &normalize_scope(opts.scope),
+            e,
+            SYMBOLS,
+        )?;
+        let shown = (s.hits.iter().map(symbol_hit).collect(), s.total);
+        // ranked by text alone: the first caveat says why the vectors were not used
+        if s.data
+            .as_object()
+            .and_then(|o| o.get("ranking"))
+            .and_then(Value::as_str)
+            == Some("text")
+        {
+            route = route.fallback(s.caveats.first().cloned().unwrap_or_default());
+        }
+        semantic = Some(s);
+        shown
     } else {
-        let (h, t) = search_symbols(ctx.store, query, SYMBOLS as i64, opts.scope)?;
+        let (h, t) = ranked_symbols(ctx.store, query, SYMBOLS as i64, opts.scope)?;
         (h, t as usize)
     };
     if symbol_total > shown_symbols.len() {
         truncated = true;
     }
-    let path_hits: Vec<&String> = if name_search {
+    let path_hits: Vec<&String> = if name_search && direct.is_none() {
         files.iter().filter(|f| re.test(f)).collect()
     } else {
         vec![]
@@ -119,20 +162,22 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
     }
 
     let mut text: Vec<TextHit> = Vec::new();
-    for file in &files {
+    for file in files.iter().filter(|_| direct.is_none()) {
         if text.len() >= TEXT {
             truncated = true;
             break;
         }
-        let Some(content) = read_text(ctx.workspace, file) else {
+        let Some(content) = ctx.sources.scan(file)? else {
             continue;
         };
         if !re.test(&content) {
             continue;
         }
+        // a file whose text is shown is the text the index holds
+        let content = ctx.sources.verify(file, content)?.text.clone();
         let regions = regions_of(file, &content);
         let units: Vec<u16> = content.encode_utf16().collect();
-        let lines = split_lines(&content);
+        let lines = split_lines(file, &content);
         let (mut offset, mut in_file) = (0usize, 0usize);
         for (i, line) in lines.iter().enumerate() {
             let len = js::utf16_len(line);
@@ -160,9 +205,11 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
                     m.end()
                 };
             }
-            // splitLines drops "\r": the offset follows the original line ending
+            // the offset follows the original line ending: \r\n is two units, any other terminator one
             offset += len
-                + if units.get(offset + len) == Some(&13) {
+                + if units.get(offset + len) == Some(&13)
+                    && units.get(offset + len + 1) == Some(&10)
+                {
                     2
                 } else {
                     1
@@ -171,47 +218,109 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
     }
 
     let mut sections: Vec<Section> = Vec::new();
+    // a declared term (no symbol has the query as its name): its targets first, each resolved or with why not
+    let term_targets = match term {
+        Some(t) => resolve_term(ctx.store, ctx.workspace, t)?,
+        None => Vec::new(),
+    };
+    if let Some(t) = term {
+        sections.push(
+            Section {
+                title: format!("Declared term {} ({})", t.phrase, term_targets.len()),
+                priority: 3,
+                lines: term_targets
+                    .iter()
+                    .map(|(text, r)| match r {
+                        Ok(s) => format!(
+                            "{}  [{}] lines {}-{}  (declared-term)",
+                            display_target(&s.id),
+                            s.kind,
+                            s.range.start_line,
+                            s.range.end_line
+                        ),
+                        Err(why) => format!("{text}  (declared-term) {why}"),
+                    })
+                    .collect(),
+                ..Section::default()
+            }
+            .items(&["term", "targets"], 0, 0..term_targets.len()),
+        );
+    }
     if !shown_symbols.is_empty() {
-        sections.push(Section {
-            title: format!("Symbols ({symbol_total})"),
-            priority: 2,
-            lines: shown_symbols
-                .iter()
-                .map(|h| {
-                    format!(
-                        "{}  [{}{}] lines {}",
-                        h.target,
-                        h.kind,
-                        if h.exported { ", exported" } else { "" },
-                        h.lines
-                    )
-                })
-                .collect(),
-            essential: false,
-        });
+        sections.push(
+            Section {
+                title: format!("Symbols ({symbol_total})"),
+                priority: 2,
+                lines: shown_symbols
+                    .iter()
+                    .map(|h| {
+                        format!(
+                            "{}  [{}{}] lines {}",
+                            h.target,
+                            h.kind,
+                            if h.exported { ", exported" } else { "" },
+                            h.lines
+                        )
+                    })
+                    .collect(),
+                essential: false,
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&["symbols"], 0, 0..shown_symbols.len()),
+        );
     }
     if !path_hits.is_empty() {
-        sections.push(Section {
-            title: format!("Files ({})", path_hits.len()),
-            priority: 1,
-            lines: path_hits
-                .iter()
-                .take(FILES)
-                .map(|f| f.to_string())
-                .collect(),
-            essential: false,
-        });
+        sections.push(
+            Section {
+                title: format!("Files ({})", path_hits.len()),
+                priority: 1,
+                lines: path_hits
+                    .iter()
+                    .take(FILES)
+                    .map(|f| f.to_string())
+                    .collect(),
+                essential: false,
+                citations: Vec::new(),
+                claim: None,
+                ..Section::default()
+            }
+            .items(&["files"], 0, 0..path_hits.len().min(FILES)),
+        );
     }
     if !text.is_empty() {
-        sections.push(Section::new(
-            format!("Text ({}{})", text.len(), if truncated { "+" } else { "" }),
-            text.iter()
-                .map(|h| format!("{} [{}] {}", h.target, h.region.name(), h.text))
-                .collect(),
-        ));
+        sections.push(
+            Section::new(
+                format!("Text ({}{})", text.len(), if truncated { "+" } else { "" }),
+                text.iter()
+                    .map(|h| format!("{} [{}] {}", h.target, h.region.name(), h.text))
+                    .collect(),
+            )
+            .items(&["text"], 0, 0..text.len()),
+        );
     }
     let mut next: Vec<NextStep> = Vec::new();
     let mut caveats: Vec<String> = Vec::new();
+    if let Some(t) = term {
+        caveats.push(format!(
+            "\"{query}\" is a term declared in {} (\"{}\"); its targets are declared, not found{}",
+            crate::config::RULES_FILE,
+            t.phrase,
+            t.note
+                .as_ref()
+                .map_or(String::new(), |n| format!(" (note: {n})"))
+        ));
+        if let Some((_, Ok(s))) = term_targets.iter().find(|(_, r)| r.is_ok()) {
+            next.push(NextStep::new(
+                "context",
+                vec![("target", Value::str(display_target(&s.id)))],
+            ));
+        }
+    }
+    if let Some(s) = &semantic {
+        caveats.extend(s.caveats.iter().cloned());
+    }
     if truncated {
         caveats.push(format!("results capped ({SYMBOLS} symbols, {FILES} files, {TEXT} lines, {PER_FILE} per file): narrow with --scope or --in"));
     }
@@ -249,7 +358,7 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
     if sections.is_empty() {
         sections.push(Section::new("No matches", try_hints(ctx, query, opts)?));
     }
-    let data = obj(vec![
+    let mut fields = vec![
         ("query", Value::str(query)),
         ("in", Value::str(opts.within.name())),
         ("regex", Value::Bool(opts.regex)),
@@ -286,8 +395,39 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
             ),
         ),
         ("truncated", Value::Bool(truncated)),
-    ]);
-    Ok(Packet {
+    ];
+    if let Some(s) = semantic {
+        fields.push(("semantic", s.data));
+    }
+    if let Some(t) = term {
+        fields.push((
+            "term",
+            obj(vec![
+                ("phrase", Value::str(t.phrase.clone())),
+                ("source", Value::str("declared-term")),
+                (
+                    "targets",
+                    Value::Array(
+                        term_targets
+                            .iter()
+                            .map(|(text, r)| match r {
+                                Ok(s) => obj(vec![
+                                    ("declared", Value::str(text.clone())),
+                                    ("target", Value::str(display_target(&s.id))),
+                                ]),
+                                Err(why) => obj(vec![
+                                    ("declared", Value::str(text.clone())),
+                                    ("error", Value::str(why.clone())),
+                                ]),
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ));
+    }
+    let data = obj(fields);
+    let mut packet = Packet {
         title: format!(
             "discover \"{query}\"{}{}",
             if opts.within == DiscoverIn::All {
@@ -305,11 +445,86 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
         evidence: shown_symbols
             .iter()
             .map(|h| symbol_evidence(&h.target[..h.target.rfind(':').unwrap_or(h.target.len())]))
+            .chain(term.map(|_| EvidenceSource::new("declared-term", 1.0)))
             .collect(),
         caveats,
         next,
         data,
+    };
+    route.annotate(&mut packet);
+    Ok(Discovery {
+        packet,
+        has_matches: term_targets.iter().any(|(_, r)| r.is_ok())
+            || !shown_symbols.is_empty()
+            || !path_hits.is_empty()
+            || !text.is_empty(),
+        symbols: shown_symbols,
     })
+}
+
+/// How discover answers: a target in an indexed file under scope is that one symbol (direct: nothing else is searched);
+/// anything else is searched, by regex, with --embed also by meaning, a declared term beside the ranked search, or the
+/// ranked search alone (lexical), the class saying what the query is.
+fn route(
+    ctx: &NavContext,
+    query: &str,
+    opts: &DiscoverOptions,
+    term: bool,
+) -> Result<(Route, Option<SymbolFact>)> {
+    if opts.regex {
+        return Ok((Route::new(Class::Regex, Strategy::Regex), None));
+    }
+    let named = |class| {
+        if term {
+            Route::new(Class::Term, Strategy::Term)
+        } else if opts.embed.is_some() {
+            Route::new(class, Strategy::Semantic)
+        } else {
+            Route::new(class, Strategy::Lexical)
+        }
+    };
+    let file = query
+        .contains(':')
+        .then(|| parse_target(query, ctx.workspace).ok())
+        .flatten()
+        .map(|t| t.file);
+    let Some(file) = file.filter(|f| workspace_files(ctx.workspace).is_ok_and(|w| w.contains(f)))
+    else {
+        return Ok((named(text_class(query)), None));
+    };
+    let searched = named(Class::Target);
+    if ctx.store.get_file(&file)?.is_none() {
+        return Ok((
+            searched.fallback(format!(
+                "{file} has no indexed symbols: show reads its lines"
+            )),
+            None,
+        ));
+    }
+    if !matches!(opts.within, DiscoverIn::All | DiscoverIn::Code) {
+        return Ok((
+            searched.fallback(format!(
+                "--in {} searches lines, not symbols",
+                opts.within.name()
+            )),
+            None,
+        ));
+    }
+    match resolve_target(ctx.store, ctx.workspace, query) {
+        Ok(r) if in_scope(&r.symbol.file, opts.scope) => {
+            Ok((Route::new(Class::Target, Strategy::Direct), Some(r.symbol)))
+        }
+        Ok(r) => Ok((
+            searched.fallback(format!(
+                "{} lies outside the scope {}",
+                display_target(&r.symbol.id),
+                opts.scope
+            )),
+            None,
+        )),
+        Err(crate::error::Error::Target(why)) => Ok((searched.fallback(why), None)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Symbols under scope whose name re matches: the first in source order up to the cap, and how many in all.
