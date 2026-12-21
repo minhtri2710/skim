@@ -4,7 +4,7 @@ Local code intelligence for coding agents and CI. skim indexes a repository into
 (`.skim/skim.db`: symbols, calls, imports, side effects, entry points, services) and answers questions
 from it as a CLI and as an MCP server. Every fact carries its provenance (how it was derived and with
 what confidence). The index updates incrementally before every read. Nothing leaves the machine except
-`skim audit` and the opt-in decision model.
+`skim audit` and System-1 questions you name per command with `--system1`.
 
 ## What it combines
 
@@ -38,7 +38,7 @@ Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwal
 | codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`cargo build --release`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
 | dependency-cruiser | `forbidden` (with `couldNotResolve`, `moreThanOneDependencyType` and `from.orphan`), `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, every dependency type including `aliased`, `npm-bundled`, `npm-unknown` and `exotic-require`, `graph --format dot\|mermaid\|json`, `report` | dependency types beyond local/unknown for languages other than TS/JS | |
 | semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 14 rules) |
-| cubic | opt-in decision model with cached confirmed/rejected/uncertain verdicts (`check --hide-rejected`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
+| cubic | per-invocation System-1 verdicts beside findings (`check --system1`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
 | DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
 | srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
 | Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
@@ -56,7 +56,7 @@ cargo install --path crates/skim --locked   # or put `skim` on PATH
 skim install        # register the MCP server with your coding agents (see below)
 ```
 
-Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The benchmark harness in `bench/` is separate TypeScript tooling run with Bun and is not needed to build or use skim.
+Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`. The benchmark harness in `bench/` is separate TypeScript tooling run with Bun and is not needed to build or run skim; three reference-comparison tests read `node_modules` (linked from `bench/node_modules` after `bun install` in `bench/`).
 
 ## Languages
 
@@ -111,17 +111,28 @@ skim explore [query] [--scope p] [--depth brief|deep] [--budget n]
                                                    start here: brief of the repo, a directory or a file;
                                                    a target or unique name: its context; text: matches
                                                    with the best ones' callers, callees and effects
+                                                   (a description also gets the repo map; data.route)
 skim query symbol <text> [--limit n]               find symbols
-skim query callers|callees <target> [--depth n]    transitive callers or callees
+skim query callers|callees <target> [--depth n]    transitive callers or callees, across services
 skim query path <from> <to>                        shortest call path
 skim outline <file>                                symbols, markdown headings or yaml/json keys of a file
 skim show <target>[,<target>...]                   numbered lines of files, ranges, symbols, sections, keys
-skim discover <query> [--in code|comments|strings|all] [--regex] [--scope dir]
-                                                   symbols, then paths, then text lines
+skim discover <query> [--in code|comments|strings|all] [--regex] [--scope dir] [--embed ollama|openai]
+                                                   symbols, then paths, then text lines; --embed also ranks
+                                                   symbols by meaning (sends the query)
+skim embed ollama|openai [--dry-run] [--max-requests n] [--max-tokens n]
+                                                   send the redacted text of new or changed symbols to an
+                                                   embedding endpoint, keep int8 vectors in .skim/vectors.db
 skim deps <file>                                   imports, external modules and dependents
 skim overview [--scope dir]                        languages, directories, entry points, hubs, effects
 skim compare <a> <b>                               two targets side by side
-skim context <target>                              source, flow map, callers, callees and effects
+skim contract <target>                             signature, entry points, effects, callers, calls, tests,
+                                                   impact and what is unknown, from indexed facts
+skim surface [--scope dir]                         per service: routes served/declared/called, topics, tables,
+                                                   entry points and what is unknown
+skim context <target> [--brief]                    source, flow map, callers, callees and effects; --brief:
+                                                   guards, link confidence, effects, tests, peers, impact
+                                                   and unknowns before a change, under one budget
 skim refs <target> [--kind call|read|write|type|import|all]
                                                    every reference to a symbol, grouped by file
 skim map [--focus target,...] [--budget n]         files ranked by PageRank toward the focus (else the
@@ -134,23 +145,41 @@ skim blast [--base ref] [--head ref]               exit 0 SAFE, 1 WATCH, 2 BREAK
 skim review [--staged|--all]                       changed symbols, blast radius, findings introduced/resolved,
                                                    architecture drift as advice (never the exit code)
 skim check [--format text|json|markdown|sarif] [--rule id] [--new-since ref] [--all]
-           [--owner o] [--min-risk n] [--hide-rejected]
+           [--owner o] [--min-risk n] [--system1 p [--dry-run]]
                                                    exit 0 no open error finding, 1 open errors, 3 failure
 skim triage <id-prefix> <status> [--note text] [--by name]
+skim reproduce <id-prefix> [--out path]            fingerprint a finding (hashes only, no source or secret)
+skim reproduce --verify <path>                     reproduced (0), different, gone or inconclusive (1), drift
+skim terms                                         domain terms declared in .skim-rules.yaml
+skim telemetry [status|on|off|clear]               local usage records you opt into (off by default, never sent)
+skim radar [outliers|peers|hygiene|complexity] [--scope dir] [--goal text [--limit n]] [--system1 p [--dry-run]]
+                                                   peer differences (statistical, never findings or gates)
+skim radar siblings <target> [--scope dir]         peers diverging from a confirmed exemplar (never findings or gates)
+skim radar change [--base ref] [--head ref] [--scope dir] [--system1 p [--dry-run]]
+                                                   design-review candidates of one change (never findings or gates)
 skim audit [--refresh]                             OSV advisories for locked packages (network)
 skim ci [--base ref] [--sarif path]                blast + check --new-since base, for pull requests
 skim report [--out path] [--base ref]              one offline HTML page (default .skim/report.html)
 skim export --format scip [--out path]              the index as a SCIP file (default .skim/index.scip)
-skim watch [--interval ms]                         keep the index current by polling
+skim watch [--interval ms]                         keep the index current via FS events + periodic reconcile
 skim mcp [--watch] [--interval ms]                 stdio MCP server
 skim install|uninstall [--target t,...] [--global] [--dry-run]
 skim guide                                         which command answers which question
 ```
 
 Targets are `<relpath>:<qualifiedName>` (`src/db.ts:saveOrder`, `src/a.ts:Class.method`,
-`src/routes/orders.ts:callback@9`), `<relpath>:<line>` or `<relpath>:<start>-<end>`. Global options:
-`--root <dir>`, `--json` (`{ title, confidence, caveats, next, data }`) and `--budget <tokens>` to
-compact text and JSON output. `skim guide` prints the full question-to-command map that agents use.
+`src/routes/orders.ts:callback@9`), `<relpath>:<line>` or `<relpath>:<start>-<end>`. Every command and MCP tool
+also takes a shorter form when it names exactly one symbol: a file (its module), a name or qualified name
+(`saveOrder`, `Calc.add`) or `<relpath>:<name>`. When several symbols match (overloads such as `Calc.add` and
+`Calc.add@8`, or one name in two files), nothing is chosen: the error lists each canonical target with its kind,
+lines and signature. `skim <command> --help` prints one command's help; a usage error prints that help, and an
+unknown command the closest name and the command list. Global options:
+`--root <dir>`, `--json` (`{ title, confidence, caveats, next, citations, claims, data }`) and `--budget <tokens>`
+(at least 50, counted as UTF-16 units / 4 of all stdout; `--json` prints compact when indented it would not fit)
+to compact text and JSON output, keeping guards, "none" answers, claim statuses and path steps first and saying
+"insufficient" when the budget cannot hold them. The JSON data keeps whole the elements of the lines kept (a hit with
+its path and routes, a slice entry, a flow node) and counts the rest in `omitted: [{at, items}]`; when not even that
+fits, data and claims are withheld with an "insufficient" caveat. `skim guide` prints the full question-to-command map that agents use.
 
 ## Workspaces
 
@@ -325,7 +354,6 @@ openapiDrift: { severity: warning }     # declared operations no code route serv
                                         # (services with both only; a near match is a note naming the candidate)
 serviceBoundary: { allow: ["^shared/"] } # off unless set: imports of another service's files (warning)
 
-decision: { enabled: false }            # see "Decision model"
 ```
 
 Matchers in `effects` and `taint`: `pattern` is a regex over the access chain or callee
@@ -345,6 +373,64 @@ absent at that ref.
 `.skim-triage.yaml`; commit it. Triaged findings are hidden and no longer fail the exit code.
 `check --all` shows them. Status `open` removes the entry.
 
+## Radar
+
+`skim radar` compares peers: handlers of one entry-point kind in one project and language, or overrides of one
+method. Test files, generated files and duplicate bodies are excluded, and duplicates count as one voter. With at
+least 5 distinct members, it reports members that break what 80% of their peers do:
+- lead with a call (`missing-leading-call`, `late-leading-call`);
+- pass an option to a shared callee (`call-option`, for Python keywords and TS/JS object keys);
+- guard a shared call with a condition (`guard`);
+- make a call or reach an effect kind.
+
+Each candidate has its support k of n, counterexamples, confidence and the source lines of the member and of a
+peer. Candidates on edges below 0.85 confidence are hypotheses. The views are `peers` (groups and norms),
+`hygiene` (identical bodies) and `complexity`. Unsupported cases are listed as omissions. Radar results are
+statistical anomalies: `skim check`, its gates and exit codes never use them. `radar.expected` in
+`.skim-rules.yaml` marks intended exceptions with a note.
+
+`skim radar siblings src/server.ts:create` propagates from an exemplar you confirmed. It compares the peers the facts
+relate to it: its entry-point group, the overrides of its base method, and the symbols wrapped by a decorator the
+project defines. It reports the peers that lack or break one of its verified properties: a call, the call it leads with,
+a guard or option of a call, the wrapper, or an effect it reaches. Each divergence has its status. A missing call or
+effect is inconclusive when the sibling's unresolved calls may reach it, and those calls are listed with their lines.
+Each diverging sibling's verified source is shown with the lines it rests on. Siblings that keep every property are
+counted. They are hypotheses, never findings or gates.
+
+`skim radar --goal "missing authorization check"` ranks one view's candidates by a goal, offline. A candidate is
+ranked only when a goal word is in its claim (the call, option or effect it is about) or in its member (name,
+signature, doc), and only when an indexed entry point reaches the member within 3 callers; in a project with no
+entry point indexed (a library), an exported symbol that is or reaches the member counts instead. The order is the number
+of such words, then BM25 over the claim, the member, the context (kind, group, entry points) and the rest (paths,
+peer lines) plus the member's call-graph prior, then radar's own order. Every line keeps its radar position. Matches
+only in a kind, path, group or peer line are listed as incidental, and direct matches no entry point reaches are
+listed apart: neither is ranked. `--limit` (10, at most 50) bounds what is shown. The caveats name the goal words
+used (at most 32), the scope, how many matched and ties. The cost is a fixed number of full-text queries per goal
+word. With `--system1`, the shown ranked candidates are asked whether they bear on the goal, and the answered ones
+are reordered by P(relevant), with the static rank beside each.
+
+`skim radar change --base main --head HEAD` reviews the design of one change. It reads the diff, the base and head
+indexes, the blast radius, renames and at most 20 commit subjects, and lists candidates of eight checks. It judges the
+net change from base to head, not each commit: a state introduced and undone inside the range is not seen, and commit
+subjects are context only:
+- `change_shape`: two or more callers of an unchanged symbol gain a condition around their call to it;
+- `unneeded_compat_shim`: a moved symbol re-exported from its old file, or a new deprecation marker;
+- `gratuitous_schema_version_bump`: a schema or format version raised with no table, migration, schema file or DDL change;
+- `half_migrated_intermediate_state`: a new `fooV2` or `newFoo` beside a `foo` that stays;
+- `accommodation_layer_workaround`: callers rerouted through a new wrapper of an unchanged symbol;
+- `unchosen_guarantee_bloat`: new retry, cache, queue, idempotency, lock, breaker or rate-limit machinery the project did not choose;
+- `over_abstraction_ceremony`: a new interface or trait with at most one implementation, or a factory with one product;
+- `silent_fallback_or_swallowed_error`: added lines that drop an error or return a default from a handler.
+
+Each candidate carries its facts (implementations, call sites, versions...), the lines of the change, the project
+context and why it is uncertain. They are hypotheses, never findings or gates. `radar.change` in
+`.skim-rules.yaml` gives the context: `stage: prelaunch|published`, the chosen `guarantees`, and `expected`
+entries (check, target regex, note) listed apart. Every git process skim runs runs no hook, fsmonitor, filter, textconv
+or external diff the repository configures, diffs never rewrite the repository's index, and refs are never read as
+options. With
+`--system1`, each candidate is asked its check's question (a choice for `over_abstraction_ceremony`, skipped for
+`jev`), cached per candidate like radar's.
+
 ## Audit (network)
 
 `skim audit` reads package-lock, bun.lock, yarn.lock, pnpm-lock, requirements.txt, poetry.lock, go.sum,
@@ -353,26 +439,91 @@ have advisories, and reports fixed versions and whether entry points reach a mod
 package. Results are cached in `.skim/osv`. After that, `skim check` reports them as `vuln:<id>` offline.
 This is the only command that uses the network by default.
 
-## Decision model (opt-in)
+## System-1 (explicit, per command)
 
-By default skim is static and offline. To have `check` judge each finding, enable a System One decision
-model. skim speaks the Jev wire API (`POST <endpoint>/v1/systemone`). It asks one question per finding,
-P(the finding is real), with the rule's evidence as the state.
+skim is static and offline. A model is asked only when the command line names a provider with
+`--system1 jev|subq|openai`, for that invocation only. The repository cannot enable it, choose the endpoint, or
+supply a key: a `decision` key in `.skim-rules.yaml` is an error, and MCP tools never call a model. skim speaks only
+two typed decision wires, and no other LLM:
 
-```yaml
-decision:
-  enabled: true
-  endpoint: http://127.0.0.1:8017       # server root; skim appends /v1/systemone
-  model: jev-latest
-  confirmAbove: 0.7                     # P(real) >= 0.7 -> confirmed
-  rejectBelow: 0.3                      # P(real) <= 0.3 -> rejected; in between -> uncertain
-  concurrency: 4
-  timeoutMs: 30000
+| Provider | Wire | Endpoint (`SKIM_SYSTEM1_ENDPOINT` overrides) | Model (`SKIM_SYSTEM1_MODEL` overrides) | Key |
+| --- | --- | --- | --- | --- |
+| `jev` | `POST /v1/systemone` (one noul question named `real`) | required (no public host) | required | `SKIM_SYSTEM1_API_KEY` |
+| `subq` | `POST /v1/systemone` (noul and choice) | `https://api.subq.ai` | `subq-snap-1.3` | `SUBQ_API_KEY` |
+| `openai` | `POST /v1/decisions` (predicate and choice) | `https://api.openai.com` | `gpt-6-luna` | `OPENAI_API_KEY` |
+
+A provider's own key is sent only to its own host. Any other endpoint gets `SKIM_SYSTEM1_API_KEY`. Endpoints must be
+https, or http on loopback, with no credentials, query or fragment. Redirects are never followed. A missing key
+fails before anything is sent.
+
+```text
+skim ask <target>... --system1 p --questions '[{"name":"pure","predicate":"Is it pure?"},
+                                              {"name":"layer","choice":"Which layer?","options":["ui","db"]}]'
+skim check --system1 p
+skim radar [--goal text] --system1 p
+skim radar change [--base ref] [--head ref] --system1 p
+  [--dry-run] [--max-requests n (50)] [--max-tokens n (200000)]
 ```
 
-A bearer key, if needed, comes only from `SKIM_DECISION_API_KEY`. Verdicts are cached until the
-evidence, question or model changes. `--hide-rejected` hides rejected findings. Any failed request
-makes `check` exit 3 with the endpoint in the message, and no verdict is invented.
+`ask` sends one request per distinct target, either a symbol or a line span of an indexed file. Each request
+carries every question, and its answers are printed with provider, model, endpoint and request hash. `check
+--system1` asks P(real) for each finding it shows, and `radar --system1` for each outlier not marked expected,
+with its group, support, counterexamples, source lines and the member's source. Items are batched: up to 16 per
+request for `subq` and `openai`, one per request for `jev`, whose only wire on record is one noul question named
+`real`; choice questions and several questions are refused for `jev`. The verdict (confirmed >= 0.7, rejected <=
+0.3, else uncertain) is cached per item by the hash of provider, endpoint, policy, the item's evidence and the
+content hashes of the files it quotes, whatever batch it was sent in, so any of those changing asks again.
+Verdicts are advice beside each finding or anomaly: findings, candidates, risk, triage, gates and exit codes are
+the same with or without them, except that a failed request makes `radar` exit 1.
+
+What is sent is filtered first:
+- secret findings, env files and files that resolve outside the repository or to an env file (symbolic links) are
+  never sent;
+- values the secret scanner recognizes are redacted, in source, finding messages and evidence; a question that
+  holds one is refused;
+- a file changed since it was indexed fails that request.
+
+`--dry-run` prints each payload and its estimated tokens and sends nothing. Requests over `--max-requests` or
+`--max-tokens` fail the command before anything is sent. Each request succeeds or fails on its own: an invalid
+reply, a refusal, a reply from another model or an HTTP error marks only its target, finding or anomaly (and, in a
+batch, a refusal or malformed answer only its item), and nothing else is used in its place. No text of a reply or
+of a transport error is shown: errors name the endpoint, the status and the size of the body. `ask` exits 1 when a request failed and 3 on a usage error.
+
+## Embeddings (explicit, per command)
+
+Text and call-graph ranking (BM25 over names, scopes, signatures and comments, plus PageRank) is the default and
+needs nothing. A query by meaning ("where do we retry payments?") can also use embeddings, but only when the
+command line names a provider for that invocation:
+
+| Provider | Wire | Endpoint (`SKIM_EMBED_ENDPOINT` overrides) | Model (`SKIM_EMBED_MODEL` overrides) | Key |
+| --- | --- | --- | --- | --- |
+| `ollama` | `POST /api/embed` `{"model","input":[..]}` -> `{"embeddings":[..]}` | `http://localhost:11434` | required | none on loopback, else `SKIM_EMBED_API_KEY` |
+| `openai` | `POST /v1/embeddings` (`encoding_format: float`) -> `{"data":[{"index","embedding"}]}` | `https://api.openai.com` | `text-embedding-3-small` | `OPENAI_API_KEY` on that host only, else `SKIM_EMBED_API_KEY` |
+
+`skim embed <provider>` sends, for each symbol whose text changed since the last run, its file, kind, qualified
+name, the comment above it and its source lines. Values the secret scanner recognizes are redacted, and the text
+is cut to 2000 UTF-16 units. Env files, files that resolve outside the repository and files changed since indexing
+are never sent. The vectors are kept as int8 (one byte per dimension) in `.skim/vectors.db`, apart from the
+index. A vector belongs to one provider and model. Another model is embedded beside the vectors in use, which
+keep ranking until the new model has a vector for every symbol and replaces them at once.
+
+`skim discover <query> --embed <provider>` sends only the query, unless it holds a secret. It fuses three
+rankings by reciprocal rank (k = 60): the text ranking, the cosine to each current vector, and the call-graph
+prior. A vector is current while its file has the hash it was embedded from. Symbols without one rank by text and
+call graph only, and the command says how many. With no current vector, a failed request or a query over
+`--max-tokens`, it falls back to text and says why.
+
+The rules are the same as System-1, kept apart from it:
+- the repository, MCP and System-1 consent never enable embeddings, and System-1's variables never configure them;
+- endpoints must be https (http only on loopback); redirects are never followed; replies are checked whole (count,
+  index, dimensions, finite, not all zero) and never shown;
+- `--dry-run` sends nothing and writes nothing (it never creates `vectors.db`);
+- requests are batched 64 inputs at a time, within `--max-requests` (50) and `--max-tokens` (200000). What is
+  left over is listed, and the next run sends it.
+
+`skim embed` commits each batch, so an interrupted run keeps what it stored. It runs as a separate process when
+you start it (in the background if you like), and `index`, `check`, `blast` and every command without `--embed`
+never open `vectors.db`, so they are never blocked by it.
 
 ## MCP
 
@@ -386,18 +537,29 @@ question, how to read answers) as the server's instructions at initialization:
 | `skim_context` | source, flow map, callers, callees and side effects of a target | `context` |
 | `skim_show` | numbered lines of files, ranges, symbols, sections, keys | `show` |
 | `skim_refs` | every reference to a symbol, grouped by file | `refs` |
-| `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `graph` |
+| `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file), contract (a symbol), surface (services under `target`) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `contract`, `surface`, `graph` |
 | `skim_slice` | forward, backward and intra slices; forward and backward cross HTTP route calls and queue topics into other services | `slice` |
 | `skim_review` | uncommitted work (`mode`) with architecture drift as advice, or with `base`/`head` the blast radius of a range, with the affected test files nearest first | `review`, `blast` |
 | `skim_check` | rule findings by risk | `check` |
 | `skim_audit` | OSV advisories for locked packages (network) | `audit` |
 
 Every tool refreshes the index first and accepts `budget`: both the text and the structured content (data,
-confidence, caveats, Next calls) are compacted to fit it. Next lines name only these ten tools.
+confidence, caveats, Next calls, citations, claims) are compacted to fit it, with the same required evidence kept. Next lines name only these ten tools.
+`skim_explore` and `skim_discover` say how they read the query in `data.route`: `class` (target, file, term, name,
+identifier, literal, natural or regex), `strategy` (direct, term, lexical, hybrid, regex or semantic) and, when a more
+direct reading did not apply, `fallback` with why. It is decided from the query and the index alone: a target, a file
+or a name of one symbol is answered directly (discover lists that symbol and searches nothing else); a name of
+several symbols, an identifier or a literal by the ranked search; only a description (words with spaces) also gets
+the repo map around its best matches. Meaning is used only with `--embed`.
 `skim_explore` and `skim_context` also accept `reuse`: sections this server already sent unchanged, at the same
-index state, become a reference to the earlier answer. The symbol section and the names of an ambiguous query are
-always sent whole, and the structured data is never shortened. Without `reuse`, every answer stands alone.
-`skim compare`, `index` and `guide` stay CLI only. `skim mcp --watch` also keeps the index current between calls.
+index state, become a reference to the earlier answer. After the index changed, the same request with `reuse` is
+answered as a delta from the generation of the server's last whole answer to it: a `Delta since generation N`
+section (and `data.delta`) lists the sections unchanged (referenced), changed and added (sent again), removed, and
+the files cited then that changed or left the index (`invalidated`). An answer that was compacted by a budget, failed,
+or was forgotten (the server keeps 16 answers) is no baseline: the answer is sent whole. The symbol section and the
+names of an ambiguous query are always sent whole, and the structured data is never shortened. Without `reuse`,
+every answer stands alone.
+`skim compare`, `reproduce`, `terms`, `telemetry`, `index` and `guide` stay CLI only. `skim mcp --watch` also keeps the index current between calls.
 
 ## Install targets and watch
 
@@ -419,8 +581,33 @@ up every edited file to `<file>.skim-bak`, adds a usage line to an existing AGEN
 refuses files with comments by printing a snippet instead. `--dry-run` prints the plan.
 `skim uninstall` removes exactly what install added.
 
-`skim watch` polls file sizes and mtimes (no file-system events) and reindexes changed files
-incrementally. It logs to stderr.
+`skim watch` watches the workspace with native file-system events (FSEvents/inotify via `notify`,
+debounced) and runs periodic reconciling refreshes every `--interval` ms (default 10,000 ms) to catch
+dropped events or changes outside watched roots. It logs to stderr.
+
+## Telemetry (opt-in, local)
+
+`skim telemetry on` starts recording one row per CLI command and per MCP tool call. Each row holds:
+
+- the surface (`cli` or `mcp`);
+- the command or tool name (any other name is stored as `other`);
+- the outcome class (`ok`, `usage`, `target` or `error`) and the exit code;
+- the duration and the token estimate of the output;
+- a 16-hex pseudonym of the project, salted with a random id made at consent;
+- the skim version.
+
+It never records arguments, paths, queries, source, messages or secret values.
+
+The records live in `$XDG_STATE_HOME/skim/telemetry.db`, or in `~/.local/state/skim` when `XDG_STATE_HOME` is unset. They are separate from `.skim/skim.db`, so deleting the index keeps them and deleting them keeps the index. The directory has mode 0700 and the files 0600.
+
+- **Retention**: rows are deleted 30 days after they were written, on every write and inspection.
+- **Inspection**: `skim telemetry` shows the state, totals per command and the latest rows.
+- **Off**: `off` withdraws consent and keeps the records.
+- **Clear**: `clear` deletes the records.
+- **Off by default**: until `on`, no file or directory is made.
+- **No project consent**: a project cannot turn it on. Consent is a file in the user's state directory, and the command is CLI only. A state directory inside the analyzed project is refused, and nothing is recorded there.
+- **No network**: nothing is ever sent.
+- **No effect on results**: a locked or damaged database is skipped. The command's output and exit code stay the same.
 
 ## Report
 
@@ -495,7 +682,11 @@ jobs:
   resolved.
 - Service linking needs literal or statically resolvable URLs and topics. Calls built at runtime stay
   unlinked, and topic publishers outside the built-in catalog are not recognized.
-- The index schema is version 1 and changes in place before the first release. After an upgrade, delete
-  `.skim` and run `skim index`.
-- Large TypeScript monorepos need memory: a cold check of ts-outline peaks above 2 GB, and the OWASP
-  Benchmark cold check takes tens of seconds. docs/benchmark.md has the measured numbers per repository.
+- The index schema is version 1 and changes in place before the first release. When an upgrade reports a
+  schema mismatch, remove only the index file `.skim/skim.db` with its `-wal` and `-shm` files and run
+  `skim index`. Other files under `.skim` are not the index; keep them.
+- Large TypeScript monorepos need memory: in the recorded Rust measurements, a cold check of ts-outline
+  peaks around 1.12 GB RSS (persistent MCP server ~1.33 GB; the older Bun build peaked at 2.26 GB), and a
+  cold check of the 2,740-case Java OWASP Benchmark takes ~19 s (~870 MB RSS). Rust macros are not
+  expanded, Java `@Qualifier` is not honoured, and `compile_commands.json` only evaluates `-D`/`-U`
+  flags without running the compiler. docs/benchmark.md has the measured numbers and caveats per repository.
