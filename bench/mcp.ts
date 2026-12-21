@@ -6,7 +6,7 @@
  * cold (no index: the first call builds it), warm (a new server over the index) and persistent (the same server,
  * --reps calls per question). Initialize is timed apart from the calls. Each call records wall time, response size
  * and whether the answer is valid (no error, within its budget, expected kind, same data on every repetition);
- * the server's RSS is sampled after each call and its peak read from /usr/bin/time. An edit, a rename and a delete
+ * the server's RSS is sampled after each call and its peak read from /usr/bin/time. An edit, a TS/JS export change, a rename and a delete
  * are then answered incrementally by the same server. The questions are picked once from the first build's index
  * into <work-dir>/mcp/targets.json, so every build answers the same ones. Before the server phases, the CLI
  * index is timed --index-reps times cold (no .skim) and warm (unchanged tree), with peak RSS from /usr/bin/time.
@@ -129,11 +129,15 @@ function factDump(root: string): { rows: Record<string, number>; hash: string } 
   return { rows: counts, hash: hash.digest("hex").slice(0, 16) };
 }
 
-/** The edit, rename and delete the incremental phase applies, on any copy of the repo. */
-function mutate(root: string, file: string, step: "edit" | "rename" | "delete"): string {
+/** Only TS/JS files take the export change: it adds a public export, which changes what importers can see. */
+const EXPORTABLE = /\.[cm]?[jt]sx?$/;
+
+/** The edit, export, rename and delete the incremental phase applies, on any copy of the repo. */
+function mutate(root: string, file: string, step: "edit" | "export" | "rename" | "delete"): string {
   const abs = (f: string) => join(root, f);
   const renamed = file.replace(/(\.[^./]+)$/, ".renamed$1");
   if (step === "edit") writeFileSync(abs(file), `${readFileSync(abs(file), "utf8")}\n`);
+  else if (step === "export") writeFileSync(abs(file), `${readFileSync(abs(file), "utf8")}\nexport const skimBenchExport = 1;\n`);
   else if (step === "rename") renameSync(abs(file), abs(renamed));
   else rmSync(abs(renamed));
   return renamed;
@@ -275,6 +279,11 @@ async function benchRepo(args: ReturnType<typeof parseArgs>, name: string, targe
   const incremental: Record<string, CallResult> = {};
   mutate(root, targets.file, "edit");
   incremental.edit = await s.call(qs[1]!);
+  const exported = EXPORTABLE.test(targets.file);
+  if (exported) {
+    mutate(root, targets.file, "export");
+    incremental.export = await s.call(qs[1]!);
+  }
   const renamed = mutate(root, targets.file, "rename");
   incremental.rename = await s.call({ ...qs[1]!, args: { scope: renamed } });
   mutate(root, targets.file, "delete");
@@ -282,7 +291,7 @@ async function benchRepo(args: ReturnType<typeof parseArgs>, name: string, targe
   const persistentPeak = await s.close();
   const fresh = `${root}-fresh`;
   copyRepo(args.work, name, fresh);
-  for (const step of ["edit", "rename", "delete"] as const) mutate(fresh, targets.file, step);
+  for (const step of exported ? (["edit", "export", "rename", "delete"] as const) : (["edit", "rename", "delete"] as const)) mutate(fresh, targets.file, step);
   Bun.spawnSync([args.bin, "index", "--root", fresh], { stdout: "ignore", stderr: "ignore" });
   const parity = { incremental: factDump(root), fresh: factDump(fresh) };
   if (parity.incremental.hash === parity.fresh.hash) {

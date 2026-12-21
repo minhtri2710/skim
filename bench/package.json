@@ -6,7 +6,8 @@
   "scripts": {
     "bench": "bun run.ts",
     "bench:sample": "bun sample.ts",
-    "bench:mcp": "bun mcp.ts"
+    "bench:mcp": "bun mcp.ts",
+    "bench:agent": "bun agent.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

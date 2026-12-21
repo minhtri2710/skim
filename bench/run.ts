@@ -1,10 +1,10 @@
 /**
- * Benchmark runner: bun run bench <work-dir> [--bin skim] [--ref skim-ref] [--reps n] [--corpus-only] [--only name,...]
+ * Benchmark runner: bun run bench <work-dir> [--bin skim] [--ref skim-ref] [--reps n] [--corpus-only] [--only name,...] [--summary path]
  *
  * --bin is the compiled skim to measure (default target/release/skim of this checkout); --ref, when given, is a second
  * skim binary whose corpus findings must equal --bin's. <work-dir> holds tools/ (each tool installed in its own subdir), repos/ (pinned clones), rules/ (the semgrep
  * registry packs, fetched once when missing so every run uses the same rules) and versions.json. Raw outputs go to
- * <work-dir>/results; the summary goes to bench/results/summary.json.
+ * <work-dir>/results; the summary goes to --summary (default bench/results/summary.json).
  */
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ import { jaccard, owaspScore, parseOwaspExpected, scoreEdge, scoreFindings, tall
 
 const BENCH = import.meta.dir;
 const DEFAULT_SKIM = join(BENCH, "..", "target", "release", "skim");
-const SUMMARY = join(BENCH, "results", "summary.json");
+const DEFAULT_SUMMARY = join(BENCH, "results", "summary.json");
 
 type Analyzer = "semgrep" | "skim" | "knip" | "dependency-cruiser";
 type GraphTool = "skim" | "codegraph" | "srcwalk";
@@ -116,7 +116,7 @@ interface RepoReport {
 }
 
 function parseArgs(argv: string[]) {
-  const valued = ["--reps", "--only", "--bin", "--ref"];
+  const valued = ["--reps", "--only", "--bin", "--ref", "--summary"];
   const positional = argv.filter((a, i) => !a.startsWith("--") && !valued.includes(argv[i - 1] ?? ""));
   const flag = (name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
   const work = positional[0];
@@ -132,7 +132,8 @@ function parseArgs(argv: string[]) {
     process.exit(2);
   }
   const ref = flag("--ref");
-  return { work, reps, only, corpusOnly: argv.includes("--corpus-only"), skim, ref: ref === undefined ? null : resolve(ref) };
+  const summary = flag("--summary");
+  return { work, reps, only, corpusOnly: argv.includes("--corpus-only"), skim, ref: ref === undefined ? null : resolve(ref), summary: summary === undefined ? DEFAULT_SUMMARY : resolve(summary) };
 }
 
 async function semgrepRules(work: string) {
@@ -581,7 +582,7 @@ async function main(): Promise<void> {
     reps: args.reps,
     bin,
     refSkim: args.ref,
-    rules: await semgrepRules(work),
+    rules: existsSync(bin.semgrep) ? await semgrepRules(work) : { default: "", owasp: "", sha256: {} },
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       TMPDIR: process.env.TMPDIR ?? "/tmp",
@@ -646,14 +647,14 @@ async function main(): Promise<void> {
     skimParity: ctx.parity,
     errors: ctx.errors,
   };
-  mkdirSync(join(BENCH, "results"), { recursive: true });
-  writeFileSync(SUMMARY, `${JSON.stringify(summary, null, 2)}\n`);
+  mkdirSync(dirname(args.summary), { recursive: true });
+  writeFileSync(args.summary, `${JSON.stringify(summary, null, 2)}\n`);
   writeFileSync(join(ctx.results, "normalized.json"), `${JSON.stringify(ctx.findings, null, 1)}\n`);
   for (const r of summary.corpus.rows.filter((r) => r.applicable)) {
     const t = r.inScope;
     console.log(`${r.tool.padEnd(19)} ${r.category.padEnd(13)} tp ${t?.tp} fp ${t?.fp} fn ${t?.fn}  P ${t?.precision ?? "-"}  R ${t?.recall ?? "-"}`);
   }
-  console.log(`summary: ${SUMMARY} (${ctx.errors.length} errors recorded)`);
+  console.log(`summary: ${args.summary} (${ctx.errors.length} errors recorded)`);
 }
 
 await main();
