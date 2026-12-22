@@ -357,6 +357,134 @@ fn a_go_rename_and_a_delete_match_a_fresh_index() {
     });
 }
 
+/// A v2 package whose clause differs from its directory, imported unaliased by two files and aliased by a third, with an
+/// external test package beside it; svc also imports a second package with its own clause.
+const GO_CLAUSE: &[(&str, &str)] = &[
+    ("go.mod", "module example.test/m\n\ngo 1.21\n"),
+    (
+        "util/v2/a.go",
+        "package helper\n\nfunc Run() int {\n\treturn 1\n}\n",
+    ),
+    (
+        "util/v2/b.go",
+        "package helper\n\nfunc Stop() int {\n\treturn 2\n}\n",
+    ),
+    (
+        "util/v2/a_test.go",
+        "package helper_test\n\nfunc TestRun() {}\n",
+    ),
+    (
+        "store/v3/kv.go",
+        "package kv\n\nfunc Get() int {\n\treturn 3\n}\n",
+    ),
+    (
+        "main.go",
+        "package main\n\nimport \"example.test/m/util/v2\"\n\nfunc main() {\n\thelper.Run()\n}\n",
+    ),
+    (
+        "svc/svc.go",
+        "package svc\n\nimport (\n\t\"example.test/m/util/v2\"\n\t\"example.test/m/store/v3\"\n)\n\nfunc Load() int {\n\treturn helper.Stop() + kv.Get()\n}\n",
+    ),
+    (
+        "cmd/cli.go",
+        "package cmd\n\nimport h2 \"example.test/m/util/v2\"\n\nfunc Cli() int {\n\treturn h2.Run()\n}\n",
+    ),
+];
+
+fn calls_of(root: &Path, id: &str) -> Vec<String> {
+    let store = open_database(":memory:").unwrap();
+    index(root, &store);
+    let mut v: Vec<String> = store
+        .edges_from(id, Some(&["calls"]))
+        .unwrap()
+        .into_iter()
+        .map(|e| e.to_id)
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn go_package_clauses_name_unaliased_imports_after_every_edit() {
+    let root = TmpDir::new("incs-go-clause-fresh");
+    for (path, text) in GO_CLAUSE {
+        write(&root, path, text);
+    }
+    assert_eq!(calls_of(&root, "main.go#main"), ["util/v2/a.go#Run"]);
+    assert_eq!(
+        calls_of(&root, "svc/svc.go#Load"),
+        ["store/v3/kv.go#Get", "util/v2/b.go#Stop"]
+    );
+    assert_eq!(calls_of(&root, "cmd/cli.go#Cli"), ["util/v2/a.go#Run"]);
+    // one file of the package disagrees: the name resolves nothing for both unaliased importers, the alias still does
+    let r = after("incs-go-clause-split", GO_CLAUSE, |root| {
+        replace(root, "util/v2/b.go", "package helper", "package other");
+    });
+    assert!(names(&r).contains(&"util/v2/b.go"), "{:?}", names(&r));
+    // the files agree again under a new name: neither importer's helper resolves
+    after("incs-go-clause-rename", GO_CLAUSE, |root| {
+        replace(root, "util/v2/a.go", "package helper", "package util");
+        replace(root, "util/v2/b.go", "package helper", "package util");
+    });
+    // a disagreeing file added to, then the only other file removed from the package
+    after("incs-go-clause-add", GO_CLAUSE, |root| {
+        write(
+            root,
+            "util/v2/c.go",
+            "package other
+
+func Other() {}
+",
+        );
+    });
+    after("incs-go-clause-remove", GO_CLAUSE, |root| {
+        std::fs::remove_file(root.join("util/v2/b.go")).unwrap();
+    });
+    // an external test package beside it changes nothing
+    let r = after("incs-go-clause-test", GO_CLAUSE, |root| {
+        replace(
+            root,
+            "util/v2/a_test.go",
+            "package helper_test",
+            "package nope_test",
+        );
+    });
+    assert_eq!(names(&r), ["util/v2/a_test.go"]);
+}
+
+#[test]
+fn go_package_clause_edits_rebind_the_unaliased_calls() {
+    let edited = |label: &str, edit: &dyn Fn(&Path)| {
+        let root = TmpDir::new(label);
+        for (path, text) in GO_CLAUSE {
+            write(&root, path, text);
+        }
+        edit(&root);
+        (
+            calls_of(&root, "main.go#main"),
+            calls_of(&root, "svc/svc.go#Load"),
+            calls_of(&root, "cmd/cli.go#Cli"),
+        )
+    };
+    let none: Vec<String> = Vec::new();
+    let split = edited("incs-go-clause-split-fresh", &|root| {
+        replace(root, "util/v2/b.go", "package helper", "package other");
+    });
+    assert_eq!(
+        split,
+        (
+            none.clone(),
+            vec!["store/v3/kv.go#Get".to_string()],
+            vec!["util/v2/a.go#Run".to_string()]
+        )
+    );
+    let removed = edited("incs-go-clause-remove-fresh", &|root| {
+        replace(root, "util/v2/b.go", "package helper", "package other");
+        std::fs::remove_file(root.join("util/v2/b.go")).unwrap();
+    });
+    assert_eq!(removed.0, ["util/v2/a.go#Run"]);
+}
+
 #[test]
 fn an_unchanged_syntax_tree_re_extracts_nothing() {
     let r = after("incs-none", JAVA, |_| {});

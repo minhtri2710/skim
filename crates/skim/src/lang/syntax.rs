@@ -159,6 +159,15 @@ struct ParsedFile {
     locals_by_name: IndexMap<String, Vec<Local>>,
     bindings: HashMap<String, Binding>,
     module_table: Option<String>,
+    /// A Go file's package clause: it names the unaliased imports of its package in other files.
+    package: Option<String>,
+}
+
+/// The package a Go file's clause declares.
+fn go_package_clause(text: &str) -> Option<String> {
+    re!(r"^package\s+(\w+)", "m")
+        .exec(text)
+        .and_then(|m| m.get(1))
 }
 
 /// A project class or type in a file.
@@ -566,6 +575,8 @@ pub struct SyntaxProject {
     packages: Shared<Rc<PackageIndex>>,
     deps: Shared<Rc<Vec<String>>>,
     go_modules: RefCell<HashMap<String, Option<(String, String)>>>,
+    /// The package clause the Go files of a directory agree on, by directory (None when they disagree or have none).
+    go_packages: Shared<Option<String>>,
     prefix: String,
     abs_path: AbsPath,
     catalog: Rc<Catalog>,
@@ -605,6 +616,7 @@ impl SyntaxProject {
             packages: RefCell::new(HashMap::new()),
             deps: RefCell::new(HashMap::new()),
             go_modules: RefCell::new(HashMap::new()),
+            go_packages: RefCell::new(HashMap::new()),
             prefix: prefix.to_string(),
             abs_path,
             catalog,
@@ -1084,7 +1096,13 @@ impl SyntaxProject {
                 target: "",
                 on: On::Call,
             };
-            for em in match_entries(&self.catalog, Pattern::Call, &view) {
+            // a call skim resolves into the project is the project's function, not a framework's lookalike
+            let entries = if project_call {
+                vec![]
+            } else {
+                match_entries(&self.catalog, Pattern::Call, &view)
+            };
+            for em in entries {
                 let handler_arg = em.handler.and_then(|h| {
                     let len = call.args.len() as i64;
                     let i = if h < 0 { len + h } else { h };
@@ -1234,6 +1252,11 @@ impl SyntaxProject {
             bindings,
             module_table: if lang == "lua" {
                 lua_module_table(root)
+            } else {
+                None
+            },
+            package: if lang == "go" {
+                go_package_clause(&text)
             } else {
                 None
             },
@@ -2098,6 +2121,27 @@ impl SyntaxProject {
         found
     }
 
+    /// An unaliased import is named by the package clause of its files (v2, gopkg.in/yaml.v3 and the like differ from
+    /// the last path element); files that disagree leave the path element, which then resolves nothing. files are the
+    /// non-test Go files of one directory, so the answer is kept per directory for the life of the project, like the
+    /// parsed files.
+    fn go_package(&self, files: &[String]) -> Option<String> {
+        let dir = dir_of(files.first()?);
+        if let Some(v) = self.go_packages.borrow().get(dir) {
+            return v.clone();
+        }
+        let mut names = files.iter().map(|f| go_package_clause(&self.read(f)));
+        let declared = names.next().flatten().and_then(|first| {
+            names
+                .all(|n| n.as_deref() == Some(first.as_str()))
+                .then_some(first)
+        });
+        self.go_packages
+            .borrow_mut()
+            .insert(dir.to_string(), declared.clone());
+        declared
+    }
+
     fn go_import(&self, file: &str, n: Node, line: i64) -> Import {
         let path = string_content(n.field("path")).unwrap_or_default();
         let alias = n.field("name").map(|a| a.text());
@@ -2127,22 +2171,11 @@ impl SyntaxProject {
         } else {
             None
         };
-        // An unaliased import is named by the package clause of its files (v2, gopkg.in/yaml.v3 and the like differ
-        // from the last path element); files that disagree leave the path element, which then resolves nothing.
-        let declared = || -> Option<String> {
-            let mut names = files.iter().map(|f| {
-                re!(r"^package\s+(\w+)", "m")
-                    .exec(&self.read(f))
-                    .and_then(|m| m.get(1))
-            });
-            let first = names.next()??;
-            names
-                .all(|n| n.as_deref() == Some(first.as_str()))
-                .then_some(first)
-        };
         let local = match alias.as_deref() {
             Some(a) if !a.is_empty() && a != "_" && a != "." => a.to_string(),
-            _ => declared().unwrap_or_else(|| last_after(&path, '/').to_string()),
+            _ => self
+                .go_package(&files)
+                .unwrap_or_else(|| last_after(&path, '/').to_string()),
         };
         Import {
             line,
@@ -4971,7 +5004,7 @@ fn slot_text(s: &Slot, at: &mut dyn FnMut(usize) -> String) -> String {
 
 /// The text interface_hash hashes, with at(offset) standing for each byte offset it holds.
 fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String {
-    let mut out = format!("{}|{:?}\n", p.lang, p.module_table);
+    let mut out = format!("{}|{:?}|{:?}\n", p.lang, p.module_table, p.package);
     for d in &p.defs {
         let sc = &d.scope;
         let cls = sc.cls.as_ref().map(|c| {

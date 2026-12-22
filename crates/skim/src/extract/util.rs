@@ -3,8 +3,8 @@ use skim_core::model::Range;
 use tsrs_ast::{self as ast, Kind, Node, NodeFlags, SourceFile};
 use tsrs_core::P;
 use tsrs_scanner::{
-    get_ecma_line_and_utf16_character_of_position, get_source_text_of_node_from_source_file,
-    get_token_pos_of_node,
+    get_ecma_line_and_utf16_character_of_position, get_ecma_line_of_position,
+    get_source_text_of_node_from_source_file, get_token_pos_of_node,
 };
 
 /// node.getStart(sf): the position of the node's first token.
@@ -17,9 +17,10 @@ pub fn end(n: P<Node>) -> u32 {
     n.end().expect_source("parsed node")
 }
 
-/// 1-based line of a position (lineOf).
+/// 1-based line of a position (lineOf), from the line map alone: the UTF-16 column costs the length of the line before
+/// the position, which on a minified one-line file made every call quadratic.
 pub fn line_of(sf: P<SourceFile>, pos: u32) -> i64 {
-    get_ecma_line_and_utf16_character_of_position(&*sf, pos).0 as i64 + 1
+    get_ecma_line_of_position(&*sf, pos) as i64 + 1
 }
 
 /// node.getText(sf).
@@ -352,4 +353,40 @@ pub fn ts5_is_statement(n: P<Node>) -> bool {
             matches!(p.kind(), Kind::TryStatement | Kind::CatchClause)
                 || tsrs_ast::is_function_like(p)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsrs_ast::SourceFileParseOptions;
+    use tsrs_core::{ScriptKind, tspath};
+
+    fn parse(text: &str) -> P<SourceFile> {
+        let opts = SourceFileParseOptions {
+            file_name: "/a.ts".to_string(),
+            path: tspath::Path::new("/a.ts"),
+            ..Default::default()
+        };
+        tsrs_parser::parse_source_file(opts, text, ScriptKind::TS)
+    }
+
+    /// line_of counts the ECMAScript terminators the line map does, at every position, as the line of the full
+    /// line-and-column answer.
+    #[test]
+    fn line_of_is_the_line_of_the_position_at_every_terminator() {
+        let text = "a\u{2028}b\rc\r\nd\u{2029}é\n😀 x\n";
+        let sf = parse(text);
+        for pos in 0..=text.len() as u32 {
+            if !text.is_char_boundary(pos as usize) {
+                continue;
+            }
+            assert_eq!(
+                line_of(sf, pos),
+                get_ecma_line_and_utf16_character_of_position(&*sf, pos).0 as i64 + 1,
+                "{pos}"
+            );
+        }
+        assert_eq!(line_of(sf, text.find('d').unwrap() as u32), 4);
+        assert_eq!(line_of(sf, text.find('x').unwrap() as u32), 6);
+    }
 }

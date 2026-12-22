@@ -1,5 +1,6 @@
 //! Per-file symbol extraction (src/extract/symbols.ts): functions, classes and their members, interfaces, types, enums,
 //! module-level variables and the anonymous callbacks registered as route handlers or consumers.
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
@@ -173,7 +174,8 @@ impl<'p> SymbolTable<'p> {
         }
         let sf = self.project.source_file(file)?;
         let ck = cx.of(file)?;
-        let collected = Collector::collect(self.project, file, sf, ck.c());
+        let tokens = code_tokens(sf);
+        let collected = Collector::collect(self.project, file, sf, &tokens, ck.c());
         let mut by_start = HashMap::new();
         for c in &collected {
             if c.fact.kind != "module" {
@@ -183,7 +185,7 @@ impl<'p> SymbolTable<'p> {
         let mut sorted = sort_by(collected, |c| {
             skim_core::keys![c.start as i64, -(c.end as i64), &c.fact.id]
         });
-        hash_bodies(sf, &mut sorted);
+        hash_bodies(&tokens, &mut sorted);
         let spans = sorted.iter().map(|c| (c.start, c.end)).collect();
         let symbols = sorted.into_iter().map(|c| c.fact).collect();
         let result = Rc::new(FileSymbols {
@@ -368,47 +370,113 @@ pub fn bounded(text: String) -> String {
     )
 }
 
-/// A scanner over [from, to) of the file, as ts.createScanner(..., start, length) (a token never runs past to).
-fn scanner(sf: P<SourceFile>, from: u32, to: u32) -> Scanner {
+/// A code token of a file: where it is and its text.
+pub struct Token {
+    pub start: u32,
+    pub end: u32,
+    pub text: Cow<'static, str>,
+}
+
+/// The tokens the scanner cannot tell without the parser: the parts of a template after a substitution, regular
+/// expressions, JSX text and strings (a JSX attribute has no escapes), in source order.
+fn parsed_tokens(n: P<Node>, out: &mut Vec<Token>) {
+    let k = n.kind();
+    if k == Kind::JsxText {
+        // its own whitespace is text; a line break and the indentation around it are layout
+        let (from, to) = (n.pos().expect_source("parsed node"), end(n));
+        let sf = ast::get_source_file_of_node(n).expect("node in a file");
+        let text = &sf.text()[from as usize..to as usize];
+        let last = text.split('\n').count() - 1;
+        let lines: Vec<&str> = text
+            .split('\n')
+            .enumerate()
+            .map(|(i, l)| if i > 0 { l.trim_start() } else { l })
+            .enumerate()
+            .map(|(i, l)| if i < last { l.trim_end() } else { l })
+            .filter(|l| !l.is_empty())
+            .collect();
+        out.push(Token {
+            start: from,
+            end: to,
+            text: Cow::Owned(lines.join(" ")),
+        });
+        return;
+    }
+    if matches!(
+        k,
+        Kind::TemplateMiddle
+            | Kind::TemplateTail
+            | Kind::RegularExpressionLiteral
+            | Kind::StringLiteral
+    ) {
+        let sf = ast::get_source_file_of_node(n).expect("node in a file");
+        let (from, to) = (start(n), end(n));
+        out.push(Token {
+            start: from,
+            end: to,
+            text: Cow::Borrowed(&sf.text()[from as usize..to as usize]),
+        });
+        return;
+    }
+    for c in children(n) {
+        parsed_tokens(c, out);
+    }
+}
+
+/// Every code token of a file in order, comments and layout left out: the scanner's, with those only the parser can
+/// tell taken from the tree.
+pub fn code_tokens(sf: P<SourceFile>) -> Vec<Token> {
+    let mut parsed = Vec::new();
+    parsed_tokens(sf.as_node(), &mut parsed);
+    parsed.retain(|t| t.start < t.end);
+    parsed.sort_by_key(|t| t.start);
+    let mut parsed = parsed.into_iter().peekable();
     let mut sc = Scanner::new();
-    sc.set_text(&sf.text()[..to as usize]);
+    sc.set_text(sf.text());
     sc.set_script_target(ScriptTarget::LATEST);
     sc.set_language_variant(sf.language_variant());
     sc.set_skip_trivia(true);
-    sc.reset_token_state(from);
-    sc
+    let mut out = Vec::new();
+    loop {
+        let k = sc.scan();
+        let at = if k == Kind::EndOfFile {
+            u32::MAX
+        } else {
+            sc.token_start()
+        };
+        if let Some(t) = parsed.next_if(|t| t.start <= at) {
+            sc.reset_token_state(t.end);
+            if !t.text.is_empty() {
+                out.push(t);
+            }
+            continue;
+        }
+        if k == Kind::EndOfFile {
+            return out;
+        }
+        out.push(Token {
+            start: at,
+            end: sc.token_end(),
+            text: Cow::Borrowed(sc.token_text()),
+        });
+    }
 }
 
-#[cfg(test)]
-fn raw_tokens(text: &str) -> Vec<String> {
-    let mut sc = Scanner::new();
-    sc.set_text(tsrs_core::alloc_str(text));
-    sc.set_script_target(ScriptTarget::LATEST);
-    sc.set_skip_trivia(true);
-    let mut out = Vec::new();
-    while sc.scan() != Kind::EndOfFile {
-        out.push(sc.token_text().to_string());
-    }
-    out
+/// The tokens that start in [from, to).
+pub fn tokens_in(tokens: &[Token], from: u32, to: u32) -> &[Token] {
+    let a = tokens.partition_point(|t| t.start < from);
+    let b = tokens.partition_point(|t| t.start < to);
+    &tokens[a..b.max(a)]
 }
 
 /// The contract of an interface, type alias or enum: its tokens without comments and export modifiers.
-fn declaration_text(sf: P<SourceFile>, node: P<Node>) -> String {
-    let stop = end(node);
-    let mut sc = scanner(sf, start(node), stop);
-    let mut out: Vec<&str> = Vec::new();
-    loop {
-        let k = sc.scan();
-        if k == Kind::EndOfFile || sc.token_start() >= stop {
-            break;
-        }
-        let t = sc.token_text();
-        if out.is_empty() && matches!(t, "export" | "default" | "declare") {
-            continue;
-        }
-        out.push(t);
-    }
-    out.join(" ")
+fn declaration_text(tokens: &[Token], node: P<Node>) -> String {
+    tokens_in(tokens, start(node), end(node))
+        .iter()
+        .map(|t| t.text.as_ref())
+        .skip_while(|t| matches!(*t, "export" | "default" | "declare"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Outermost bodies of functions, methods, constructors, accessors and arrows below n, in source order.
@@ -432,7 +500,7 @@ fn body_spans(n: P<Node>, out: &mut Vec<(u32, u32, &'static str)>) {
 pub fn interface_hash(sf: P<SourceFile>, symbols: &[SymbolFact]) -> String {
     let mut bodies = Vec::new();
     body_spans(sf.as_node(), &mut bodies);
-    let tokens = token_text(sf, 0, end(sf.as_node()), &bodies);
+    let tokens = token_text(&code_tokens(sf), 0, end(sf.as_node()), &bodies);
     let mut parts = vec![js::quote(&tokens)];
     for s in symbols {
         parts.push(format!(
@@ -449,34 +517,28 @@ pub fn interface_hash(sf: P<SourceFile>, symbols: &[SymbolFact]) -> String {
 
 /// Code tokens in [start, end), skipping comments and whitespace. Nested symbols are replaced by their kind, so a
 /// parent's hash does not change when a child changes or moves (anonymous callback ids carry their line).
-fn token_text(sf: P<SourceFile>, from: u32, to: u32, nested: &[(u32, u32, &str)]) -> String {
-    let mut sc = scanner(sf, from, to);
+fn token_text(tokens: &[Token], from: u32, to: u32, nested: &[(u32, u32, &str)]) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut i = 0;
-    loop {
-        let k = sc.scan();
-        let pos = sc.token_start();
-        if k == Kind::EndOfFile || pos >= to {
-            break;
-        }
-        while i < nested.len() && nested[i].1 <= pos {
+    for t in tokens_in(tokens, from, to) {
+        while i < nested.len() && nested[i].1 <= t.start {
             i += 1;
         }
         if let Some(&(s, _, kind)) = nested.get(i)
-            && s <= pos
+            && s <= t.start
         {
             if out.last() != Some(&kind) {
                 out.push(kind);
             }
             continue;
         }
-        out.push(sc.token_text());
+        out.push(&t.text);
     }
     out.join(" ")
 }
 
 /// Fills bodyHash: each symbol hashes its own tokens with its direct children replaced by placeholders.
-fn hash_bodies(sf: P<SourceFile>, sorted: &mut [Collected]) {
+fn hash_bodies(tokens: &[Token], sorted: &mut [Collected]) {
     let spans: Vec<(u32, u32)> = sorted.iter().map(|c| (c.start, c.end)).collect();
     let mut same: HashMap<(u32, u32), usize> = HashMap::new();
     for s in &spans {
@@ -500,7 +562,7 @@ fn hash_bodies(sf: P<SourceFile>, sorted: &mut [Collected]) {
             }
             max_end = Some(max_end.map_or(e, |m| m.max(e)));
         }
-        hashes.push(sha256(&token_text(sf, c.start, c.end, &direct)));
+        hashes.push(sha256(&token_text(tokens, c.start, c.end, &direct)));
     }
     for (c, h) in sorted.iter_mut().zip(hashes) {
         c.fact.body_hash = h;
@@ -511,6 +573,7 @@ struct Collector<'a> {
     project: &'a Project,
     file: &'a str,
     sf: P<SourceFile>,
+    tokens: &'a [Token],
     checker: &'a mut Checker,
     out: Vec<Collected>,
     used: HashSet<String>,
@@ -522,6 +585,7 @@ impl<'a> Collector<'a> {
         project: &'a Project,
         file: &'a str,
         sf: P<SourceFile>,
+        tokens: &'a [Token],
         checker: &'a mut Checker,
     ) -> Vec<Collected> {
         let mut exports = HashSet::new();
@@ -537,6 +601,7 @@ impl<'a> Collector<'a> {
             project,
             file,
             sf,
+            tokens,
             checker,
             out: Vec::new(),
             used: HashSet::new(),
@@ -581,7 +646,7 @@ impl<'a> Collector<'a> {
     fn signature(&mut self, kind: &str, node: P<Node>, name: Option<P<Node>>) -> String {
         let c = &mut *self.checker;
         let text = match kind {
-            "interface" | "type" | "enum" => declaration_text(self.sf, node),
+            "interface" | "type" | "enum" => declaration_text(self.tokens, node),
             "class" => {
                 let sym = name.and_then(|n| c.get_symbol_at_location_exported(n));
                 let t = match sym {
@@ -939,39 +1004,86 @@ mod tests {
     use crate::workspace::{discover_files, load_workspace};
     use skim_core::js::{self, Value};
 
-    /// The raw token scan TypeScript 5 hashes (no template rescans), from ts.createScanner over the same text.
+    fn tokens_of(name: &str, text: &str) -> Vec<String> {
+        let region = tsrs_core::arena::Region::new_scratch(64 << 10);
+        let _scratch = region.enter_scratch();
+        let sf = tsrs_parser::parse_source_file(
+            ast::SourceFileParseOptions {
+                file_name: name.into(),
+                path: tsrs_core::tspath::Path::new(name),
+                ..Default::default()
+            },
+            text,
+            tsrs_core::ensure_script_kind_from_file_name(name),
+        );
+        code_tokens(sf)
+            .into_iter()
+            .map(|t| t.text.into_owned())
+            .collect()
+    }
+
+    /// Code after a template, a regular expression or JSX text is read as code: what each holds never opens a string,
+    /// a template or a comment for the scanner.
     #[test]
-    fn token_scan_matches_typescript() {
-        let text = "f(`${amount.toFixed(2)} ${CURRENCY}`); x = `$${(c / 100)}`; y = `a`;";
-        let want = [
-            "f",
-            "(",
-            "`${",
-            "amount",
-            ".",
-            "toFixed",
-            "(",
-            "2",
-            ")",
-            "}",
-            "$",
-            "{",
-            "CURRENCY",
-            "}",
-            "`); x = `",
-            "$$",
-            "{",
-            "(",
-            "c",
-            "/",
-            "100",
-            ")",
-            "}",
-            "`; y = `",
-            "a",
-            "`;",
-        ];
-        assert_eq!(raw_tokens(text), want);
+    fn tokens_after_templates_regular_expressions_and_jsx_text_are_code() {
+        let t = tokens_of(
+            "/a.ts",
+            "f(`${amount.toFixed(2)} ${CURRENCY}`); x = `$${(c / 100)}`; y = `a`;",
+        );
+        assert_eq!(
+            t,
+            [
+                "f", "(", "`${", "amount", ".", "toFixed", "(", "2", ")", "} ${", "CURRENCY", "}`",
+                ")", ";", "x", "=", "`$${", "(", "c", "/", "100", ")", "}`", ";", "y", "=", "`a`",
+                ";"
+            ]
+        );
+        assert_eq!(
+            tokens_of("/a.ts", "a = `x${ { k: `${b}}` } }y`; // c\nz"),
+            [
+                "a", "=", "`x${", "{", "k", ":", "`${", "b", "}}`", "}", "}y`", ";", "z"
+            ]
+        );
+        assert_eq!(
+            tokens_of("/a.ts", "r = /['\"`/*]\\//g; s = a / b / c; /* c */ q"),
+            [
+                "r",
+                "=",
+                "/['\"`/*]\\//g",
+                ";",
+                "s",
+                "=",
+                "a",
+                "/",
+                "b",
+                "/",
+                "c",
+                ";",
+                "q"
+            ]
+        );
+        assert_eq!(
+            tokens_of("/a.tsx", "j = <a t=\"\\\">\n  don't // `go`\n  {v}</a>; k"),
+            [
+                "j",
+                "=",
+                "<",
+                "a",
+                "t",
+                "=",
+                "\"\\\"",
+                ">",
+                "don't // `go`",
+                "{",
+                "v",
+                "}",
+                "</",
+                "a",
+                ">",
+                ";",
+                "k"
+            ]
+        );
     }
 
     /// Symbols of every project file against the reference's SymbolTable (yp/factgen.ts).

@@ -23,7 +23,7 @@ use skim_core::model::{
 };
 
 /// Bump when extraction output changes for unchanged input, so every file is re-extracted once.
-pub const EXTRACTOR_VERSION: i64 = 19;
+pub const EXTRACTOR_VERSION: i64 = 20;
 const LOCKFILES: &[&str] = &[
     "package-lock.json",
     "bun.lock",
