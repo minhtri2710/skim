@@ -415,11 +415,12 @@ fn a_declaration_without_a_body_has_no_unit_and_its_caller_keeps_its_evidence() 
         Delivery::Unknown
     );
     let denied = p.symbol("denied");
-    let (text, _) = view
-        .call_on_line(&denied, p.line(call), "probe")
+    let found = view
+        .calls_on_lines(&denied, &[(p.line(call), "probe")])
         .unwrap()
-        .expect("the call of the declaration");
-    assert_eq!(text, "probe(pid)");
+        .remove(0);
+    let texts: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, ["probe(pid)"], "the call of the declaration");
     let slices = view.line_slices(&denied, p.line(call)).unwrap();
     assert!(
         slices

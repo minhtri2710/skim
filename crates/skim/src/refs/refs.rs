@@ -23,6 +23,9 @@ struct RefHit {
     from: String,
     /// The member it names when that is a base member the target overrides (a call through an interface).
     via: Option<String>,
+    /// For a read of a function: the route or queue it registers the function for at that line, or None for a function
+    /// value read elsewhere (stored or passed: calls through it are not in the graph).
+    registers: Option<Option<String>>,
     source: String,
     confidence: f64,
     text: String,
@@ -37,6 +40,21 @@ impl RefHit {
             ("kind", Value::str(self.kind.clone())),
             ("from", Value::str(self.from.clone())),
             ("via", self.via.clone().map_or(Value::Null, Value::String)),
+            (
+                "role",
+                match &self.registers {
+                    None => Value::Null,
+                    Some(Some(_)) => Value::str("registration"),
+                    Some(None) => Value::str("function value"),
+                },
+            ),
+            (
+                "registers",
+                self.registers
+                    .clone()
+                    .flatten()
+                    .map_or(Value::Null, Value::String),
+            ),
             ("source", Value::str(self.source.clone())),
             ("confidence", Value::Number(self.confidence)),
             ("text", Value::str(self.text.clone())),
@@ -112,6 +130,22 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             own.push((r, Some(display_target(&base))));
         }
     }
+    // registration sites: a route or queue edge to the symbol from the reading symbol, on the read's line
+    let registrations: Vec<(String, i64, String)> = ctx
+        .store
+        .edges_to(&symbol.id, Some(crate::slice::graph::REGISTRATION_KINDS))?
+        .into_iter()
+        .map(|e| (e.from_id, e.provenance.start_line, e.provenance.detail))
+        .collect();
+    let callable = matches!(symbol.kind.as_str(), "function" | "method");
+    let role = |r: &RefFact| -> Option<Option<String>> {
+        (callable && r.kind == "read").then(|| {
+            registrations
+                .iter()
+                .find(|(from, line, _)| *from == r.from_id && *line == r.range.start_line)
+                .map(|(_, _, detail)| detail.clone())
+        })
+    };
     let mut hits: Vec<(String, RefHit)> = Vec::new();
     for (r, via) in own {
         let h = RefHit {
@@ -126,6 +160,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                 r.provenance.confidence.min(0.7)
             },
             via,
+            registers: role(&r),
             source: r.provenance.source.clone(),
             text: line_text(ctx, &r.provenance.file, r.range.start_line)?,
         };
@@ -194,6 +229,7 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                         },
                         from: from.map_or(file.clone(), |f| display_target(&f.id)),
                         via: None,
+                        registers: None,
                         source: "lsp".into(),
                         confidence: LSP_CONFIDENCE,
                         text: after,
@@ -236,13 +272,18 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                 list.iter()
                     .map(|h| {
                         format!(
-                            "{:>4}:{} [{}{}] in {}: {}",
+                            "{:>4}:{} [{}{}{}] in {}: {}",
                             h.line,
                             h.col,
                             h.kind,
                             h.via
                                 .as_ref()
                                 .map_or(String::new(), |v| format!(" via {v}")),
+                            match &h.registers {
+                                None => String::new(),
+                                Some(Some(r)) => format!(", registers {r}"),
+                                Some(None) => ", function value".into(),
+                            },
                             h.from,
                             h.text
                         )

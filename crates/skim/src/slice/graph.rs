@@ -10,6 +10,10 @@ use crate::store::Store;
 use skim_core::js;
 use skim_core::model::{EdgeFact, EffectFact, EntryPointFact, SymbolFact, route_key};
 
+/// Edge kinds that register a handler with a framework (a route, a queue consumer): the framework calls it later, so
+/// the registering symbol reads the handler rather than calling it.
+pub const REGISTRATION_KINDS: &[&str] = &["handles-route", "consumes-queue"];
+
 /// Edge kinds along which control flows from one symbol into another.
 const CALL_KINDS: &[&str] = &[
     "calls",

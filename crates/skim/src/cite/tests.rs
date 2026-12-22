@@ -278,3 +278,39 @@ fn a_link_out_of_the_project_is_no_file_and_never_read() {
         "{e}"
     );
 }
+
+/// A file is verified once per Sources: its text stays the one verified when the file is deleted later. A file never
+/// verified is stale once deleted, and one read without being in the index is never taken for an indexed one.
+#[test]
+fn a_file_verified_once_keeps_its_text_and_only_an_indexed_file_counts_as_indexed() {
+    let dir = TmpDir::canonical("cite-once");
+    let s = session(
+        &dir,
+        &[
+            ("ledger/rules.ts", RULES),
+            ("ledger/other.ts", RULES),
+            ("notes.txt", "a note\n"),
+            ("package.json", "{}\n"),
+        ],
+    );
+    let sources = super::Sources::new(&s.workspace, &s.store);
+    let first = sources.indexed("ledger/rules.ts").unwrap();
+    for f in ["ledger/rules.ts", "ledger/other.ts"] {
+        std::fs::remove_file(dir.join(f)).unwrap();
+    }
+    let again = sources.indexed("ledger/rules.ts").unwrap();
+    assert_eq!(
+        (again.text.as_str(), &again.basis),
+        (RULES, &first.basis),
+        "the text verified before the file was deleted"
+    );
+    let error = |file: &str| match sources.indexed(file) {
+        Err(Error::Stale(m)) => m,
+        Err(e) => panic!("{file}: want a stale error, got {e:?}"),
+        Ok(_) => panic!("{file}: want a stale error, got its text"),
+    };
+    assert!(error("ledger/other.ts").contains("cannot be read"));
+    let note = sources.text("notes.txt").unwrap().unwrap();
+    assert!(matches!(note.basis, Basis::Read { .. }));
+    assert!(error("notes.txt").contains("is not in the index"));
+}

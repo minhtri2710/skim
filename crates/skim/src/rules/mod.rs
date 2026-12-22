@@ -8,6 +8,7 @@ pub mod goal;
 pub mod idempotency;
 pub mod imports;
 pub mod lockfile;
+pub mod metrics;
 pub mod monorepo;
 pub mod owners;
 pub mod packages;

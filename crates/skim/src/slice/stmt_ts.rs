@@ -231,14 +231,15 @@ fn weak(mut w: Write) -> Write {
 struct Builder<'c> {
     sf: P<SourceFile>,
     scope: P<Node>,
-    checker: RefCell<&'c mut Checker>,
+    /// None: the unit's structure alone, with every read Unknown and every write keyed by its name.
+    checker: RefCell<Option<&'c mut Checker>>,
     keys: RefCell<HashMap<P<Symbol>, String>>,
     /// UTF-16 offset of each byte offset of the text (at character boundaries).
     utf16: Vec<u32>,
 }
 
 impl<'c> Builder<'c> {
-    fn new(sf: P<SourceFile>, scope: P<Node>, checker: &'c mut Checker) -> Self {
+    fn new(sf: P<SourceFile>, scope: P<Node>, checker: Option<&'c mut Checker>) -> Self {
         let text = sf.text();
         let mut utf16 = vec![0u32; text.len() + 1];
         let mut u = 0u32;
@@ -268,6 +269,7 @@ impl<'c> Builder<'c> {
 
     fn symbol(&self, id: P<Node>) -> Option<P<Symbol>> {
         let mut c = self.checker.borrow_mut();
+        let c = c.as_mut()?;
         match parent(id) {
             Some(p) if p.kind() == Kind::ShorthandPropertyAssignment && p.name() == Some(id) => {
                 c.get_shorthand_assignment_value_symbol(Some(p))
@@ -402,12 +404,10 @@ impl<'c> Builder<'c> {
                 && parent(*p).is_some_and(|c| ast::is_parameter_property_declaration(*p, c))
         });
         let s = match param {
-            Some(p) => Some(
-                self.checker
-                    .borrow_mut()
-                    .get_symbols_of_parameter_property_declaration(p, id.text())
-                    .0,
-            ),
+            Some(p) => self.checker.borrow_mut().as_mut().map(|c| {
+                c.get_symbols_of_parameter_property_declaration(p, id.text())
+                    .0
+            }),
             None => self.symbol(id),
         };
         let key = match s {
@@ -1037,11 +1037,12 @@ impl<'c> Builder<'c> {
     }
 }
 
-/// The statement unit of a TS/JS symbol.
+/// The statement unit of a TS/JS symbol. Without a checker its statements, calls and control flow are the same, but no
+/// read or write is bound to a symbol: what needs bindings (slices, values) cannot be read from it.
 pub fn ts_unit(
     sf: P<SourceFile>,
     symbol: &SymbolFact,
-    checker: &mut Checker,
+    checker: Option<&mut Checker>,
 ) -> Result<Unit, String> {
     let scope = scope_of(sf, symbol)?;
     Ok(Builder::new(sf, scope, checker).unit())

@@ -252,6 +252,10 @@ impl<'t> Node<'t> {
     pub fn has_error(&self) -> bool {
         self.n.has_error()
     }
+    /// A token the parser inserted because the text lacks it.
+    pub fn is_missing(&self) -> bool {
+        self.n.is_missing()
+    }
     pub fn children(&self) -> Vec<Node<'t>> {
         let mut c = self.n.walk();
         self.n.children(&mut c).map(|n| self.wrap(n)).collect()

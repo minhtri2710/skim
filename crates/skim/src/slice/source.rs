@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::deps::Delivery;
+use super::go_args;
 use super::stmt::{CallSite, CallValues, Condition, FlowNode, IntraSlice, Statements, Unit};
-use super::stmt_syntax::syntax_unit;
+use super::stmt_syntax::{definition_node, syntax_unit};
 use super::stmt_ts::ts_unit;
 use super::syntax_lang::is_statement_language;
 use crate::cite::{Sources, stale};
@@ -84,6 +85,10 @@ pub struct SourceView<'w> {
     projects: RefCell<HashMap<String, Rc<Project>>>,
     sources: Sources<'w>,
     units: RefCell<HashMap<String, Rc<Unit>>>,
+    /// TS/JS statement units from a parse of the indexed text alone, without the compiler (outline).
+    outlines: RefCell<HashMap<String, Rc<Unit>>>,
+    /// The tree-sitter file last parsed for a symbol: the symbols of a file are mostly read one after another.
+    tree: RefCell<Option<(String, Rc<lang::tree::Tree>)>>,
     /// What the flow graph says of the calls on a line of a symbol, derived when a path first goes through it.
     sites: RefCell<Sites>,
     /// Call-site summaries derived so far (a path through the same call again derives none).
@@ -129,6 +134,8 @@ impl<'w> SourceView<'w> {
             projects: RefCell::default(),
             sources: Sources::new(workspace, store),
             units: RefCell::default(),
+            outlines: RefCell::default(),
+            tree: RefCell::default(),
             sites: RefCell::default(),
             derived: Default::default(),
             loads: Default::default(),
@@ -151,6 +158,11 @@ impl<'w> SourceView<'w> {
         *view.units.get_mut() = units;
         *view.sites.get_mut() = sites;
         view
+    }
+
+    /// The text of an indexed file, verified against the index.
+    pub fn indexed(&self, file: &str) -> Result<Rc<crate::cite::Text>> {
+        self.sources.indexed(file)
     }
 
     /// Lines start..=end of an indexed file, verified against the index.
@@ -185,6 +197,8 @@ impl<'w> SourceView<'w> {
     pub fn release(&self) {
         self.projects.borrow_mut().clear();
         self.units.borrow_mut().clear();
+        self.outlines.borrow_mut().clear();
+        *self.tree.borrow_mut() = None;
         self.sites.borrow_mut().clear();
     }
 
@@ -218,10 +232,9 @@ impl<'w> SourceView<'w> {
                 return Err(stale(&symbol.file, "changed since it was indexed"));
             }
             let mut checker = project.checker(&symbol.file)?;
-            ts_unit(sf, symbol, &mut checker)?
+            ts_unit(sf, symbol, Some(&mut checker))?
         } else if let Some(name) = l.filter(|n| is_statement_language(Some(n))) {
-            let text = self.sources.indexed(&symbol.file)?;
-            let tree = lang::tree::parse(name, &text.text)?;
+            let tree = self.tree_of(name, symbol)?;
             match syntax_unit(name, tree.root(), symbol)? {
                 Some(u) => u,
                 None => return Ok(None),
@@ -231,6 +244,40 @@ impl<'w> SourceView<'w> {
         };
         let unit = Rc::new(unit);
         self.units
+            .borrow_mut()
+            .insert(symbol.id.clone(), unit.clone());
+        Ok(Some(unit))
+    }
+
+    /// The statement unit of a symbol for what needs no bindings (its statements, calls and conditions): a TS/JS unit
+    /// comes from one parse of the indexed text, without loading the compiler project, unless the bound unit is
+    /// already built; other languages have only the one unit.
+    fn outline(&self, symbol: &SymbolFact) -> Result<Option<Rc<Unit>>> {
+        if !lang::is_typescript_family(language_of(&symbol.file)) {
+            return self.unit(symbol);
+        }
+        for kept in [&self.units, &self.outlines] {
+            if let Some(u) = kept.borrow().get(&symbol.id) {
+                return Ok(Some(u.clone()));
+            }
+        }
+        self.sources.declares(symbol)?;
+        let text = self.sources.indexed(&symbol.file)?;
+        let region = tsrs_core::arena::Region::new_scratch(64 << 10);
+        let _scratch = region.enter_scratch();
+        // the parser wants an absolute name; the logical path under a root gives its script kind
+        let name = format!("/{}", symbol.file);
+        let sf = tsrs_parser::parse_source_file(
+            tsrs_ast::SourceFileParseOptions {
+                file_name: name.clone(),
+                path: tsrs_core::tspath::Path::new(name.as_str()),
+                ..Default::default()
+            },
+            &text.text,
+            tsrs_core::ensure_script_kind_from_file_name(&name),
+        );
+        let unit = Rc::new(ts_unit(sf, symbol, None)?);
+        self.outlines
             .borrow_mut()
             .insert(symbol.id.clone(), unit.clone());
         Ok(Some(unit))
@@ -444,24 +491,121 @@ impl<'w> SourceView<'w> {
         Ok(from.into_callee(&sites, &callee.name, &callee_unit))
     }
 
-    /// The call of a callee on a line of a symbol (its callee text is the name or ends with .name): the call's text and
-    /// the conditions deciding whether it runs. None without statement analysis or without such a call.
-    pub fn call_on_line(
+    /// The calls a symbol makes of each (line, callee name) (their callee text is the name or ends with .name): each
+    /// call's text and the conditions deciding whether it runs, without their slices (Statements::deciders_of), so a
+    /// TS/JS symbol needs no compiler project (outline). Empty without statement analysis or without such a call.
+    #[allow(clippy::type_complexity)]
+    pub fn calls_on_lines(
         &self,
         symbol: &SymbolFact,
-        line: usize,
-        name: &str,
-    ) -> Result<Option<(String, Vec<Condition>)>> {
-        let dotted = format!(".{name}");
-        Ok(self
-            .with(symbol, |st| {
-                Ok(st
-                    .calls_at(line, None)
+        wanted: &[(usize, &str)],
+    ) -> Result<Vec<Vec<(String, Vec<Condition>)>>> {
+        let Some(unit) = self.outline(symbol)? else {
+            return Ok(vec![Vec::new(); wanted.len()]);
+        };
+        let st = Statements::new(&unit);
+        Ok(wanted
+            .iter()
+            .map(|(line, name)| {
+                let dotted = format!(".{name}");
+                st.calls_at(*line, None)
                     .into_iter()
-                    .find(|c| c.callee == name || c.callee.ends_with(&dotted))
-                    .map(|c| (c.text.clone(), st.conditions_of(c))))
+                    .filter(|c| c.callee == *name || c.callee.ends_with(&dotted))
+                    .map(|c| (c.text.clone(), st.deciders_of(c)))
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// The arguments of the calls a Go function makes, each by (line, callee name) (slice::go_args), from one parse of
+    /// the indexed text; None for a function declared without a body.
+    pub fn go_calls(
+        &self,
+        symbol: &SymbolFact,
+        wanted: &[(usize, &str)],
+    ) -> Result<Option<Vec<std::result::Result<Vec<go_args::Arg>, go_args::Gap>>>> {
+        let tree = self.tree_of("go", symbol)?;
+        Ok(definition_node("go", tree.root(), symbol)?.map(|f| go_args::calls(f, wanted)))
+    }
+
+    /// The parse of a symbol's file from its indexed text, after the text declares the symbol.
+    fn tree_of(&self, language: &str, symbol: &SymbolFact) -> Result<Rc<lang::tree::Tree>> {
+        self.sources.declares(symbol)?;
+        if let Some((_, t)) = self
+            .tree
+            .borrow()
+            .as_ref()
+            .filter(|(f, _)| *f == symbol.file)
+        {
+            return Ok(t.clone());
+        }
+        let text = self.sources.indexed(&symbol.file)?;
+        let tree = Rc::new(lang::tree::parse(language, &text.text)?);
+        *self.tree.borrow_mut() = Some((symbol.file.clone(), tree.clone()));
+        Ok(tree)
+    }
+
+    /// The parameter slots of a Go function or method (slice::go_args::params); None for a parameter type go_args does
+    /// not know.
+    pub fn go_params(&self, symbol: &SymbolFact) -> Result<Option<Vec<go_args::Param>>> {
+        Ok(self
+            .go_declaration(symbol, |f, above| {
+                let mut params = go_args::params(f)?;
+                for p in &mut params {
+                    if let go_args::Type::Named { line, .. } = &mut p.ty {
+                        *line = line.checked_add_signed(above)?;
+                    }
+                }
+                Some(params)
             })?
             .flatten())
+    }
+
+    /// Reads a Go function, method or interface method from a parse of its declaration alone, not of its file, when it
+    /// stands on lines of its own; f gets the node and what to add to its lines for the file's.
+    pub fn go_declaration<T>(
+        &self,
+        symbol: &SymbolFact,
+        f: impl FnOnce(crate::lang::tree::Node, isize) -> T,
+    ) -> Result<Option<T>> {
+        self.sources.declares(symbol)?;
+        let text = self.sources.indexed(&symbol.file)?;
+        let (start, end) = (
+            symbol.range.start_line as usize,
+            symbol.range.end_line as usize,
+        );
+        let own = text
+            .lines
+            .get(start - 1..end)
+            .map(|l| l.join("\n"))
+            .unwrap_or_default();
+        for (head, tail) in [
+            ("package p\n", ""),
+            ("package p\ntype p interface {\n", "\n}"),
+        ] {
+            let above = head.matches('\n').count();
+            let tree = lang::tree::parse("go", &format!("{head}{own}{tail}"))?;
+            let root = tree.root();
+            let node = (!root.has_error())
+                .then(|| {
+                    root.descendants_of_type(&[
+                        "function_declaration",
+                        "method_declaration",
+                        "method_elem",
+                    ])
+                })
+                .into_iter()
+                .flatten()
+                .find(|n| {
+                    let p = n.start_pos();
+                    p.row == above && p.column as i64 + 1 == symbol.range.start_col
+                });
+            if let Some(n) = node {
+                return Ok(Some(f(n, start as isize - above as isize - 1)));
+            }
+        }
+        let tree = lang::tree::parse("go", &text.text)?;
+        Ok(definition_node("go", tree.root(), symbol)?.map(|n| f(n, 0)))
     }
 
     /// Text of one line of an indexed file, verified; "" past its end.
@@ -557,7 +701,7 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fixture = js::parse_json(include_str!("../../tests/fixtures/stmt-units.json")).unwrap();
         let mut failures = Vec::new();
-        let (mut checked, mut ts) = (0, 0);
+        let (mut checked, mut ts, mut outlined) = (0, 0, 0);
         let mut commonjs = Vec::new();
         for (dir, entries) in fixture.as_object().unwrap().iter() {
             let _guard = TmpDir::new(&format!("units-{}", dir.replace('/', "-")));
@@ -567,6 +711,7 @@ mod tests {
             let store = crate::store::open_database(":memory:").unwrap();
             crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
             let view = SourceView::new(&ws, &store);
+            let outlines = SourceView::new(&ws, &store);
             for e in entries.as_array().unwrap() {
                 let o = e.as_object().unwrap();
                 let symbol = skim_core::model::from_js::symbol(o.get("symbol").unwrap());
@@ -621,6 +766,39 @@ mod tests {
                     continue;
                 }
                 let st = Statements::new(&unit);
+                if lang::is_typescript_family(language_of(&symbol.file)) {
+                    // the outline, from the text alone, has the bound unit's calls and conditions
+                    let outline = outlines.outline(&symbol).unwrap().unwrap();
+                    let ot = Statements::new(&outline);
+                    let shape = |st: &Statements, deps: bool| -> Vec<String> {
+                        st.calls()
+                            .into_iter()
+                            .map(|c| {
+                                let conditions = if deps {
+                                    st.conditions_of(c)
+                                } else {
+                                    st.deciders_of(c)
+                                };
+                                let conditions: Vec<String> = conditions
+                                    .into_iter()
+                                    .map(|x| {
+                                        Condition {
+                                            deps: Vec::new(),
+                                            ..x
+                                        }
+                                        .to_js()
+                                        .to_json()
+                                    })
+                                    .collect();
+                                format!("{} {} {} {} {conditions:?}", c.start, c.end, c.col, c.text)
+                            })
+                            .collect()
+                    };
+                    if shape(&st, true) != shape(&ot, false) {
+                        failures.push(format!("{tag}: outline calls or conditions differ"));
+                    }
+                    outlined += 1;
+                }
                 let flow = Value::Array(st.flow_map().iter().map(FlowNode::to_js).collect());
                 if flow.to_json() != o.get("flow").unwrap().to_json() {
                     failures.push(format!("{tag}: flow"));
@@ -701,8 +879,14 @@ mod tests {
                 }
             }
             drop(view);
+            assert_eq!(
+                outlines.loads.get(),
+                0,
+                "{dir}: an outline loads no compiler project"
+            );
         }
         assert_eq!((checked, ts), (690, 198));
+        assert!(outlined > 0 && outlined <= ts, "{outlined}");
         assert_eq!(
             commonjs,
             [

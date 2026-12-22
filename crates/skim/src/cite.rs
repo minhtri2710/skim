@@ -148,6 +148,12 @@ impl<'a> Sources<'a> {
 
     /// The text of an indexed file, equal to the text the index holds.
     pub fn indexed(&self, file: &str) -> Result<Rc<Text>> {
+        // verified once: a later read of the file could not change the answer
+        if let Some(t) = self.read.borrow().get(file)
+            && matches!(t.basis, Basis::Indexed { .. })
+        {
+            return Ok(t.clone());
+        }
         if self.indexed_hash(file)?.is_none() {
             return Err(stale(file, "is not in the index"));
         }

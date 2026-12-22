@@ -33,8 +33,7 @@ pub fn brief(session: &Session, compiler: &Compiler, target_text: &str) -> Resul
         &source,
     )?;
     let contract = crate::nav::contract::contract(&ctx, &target)?;
-    let tests = skim_core::jsre::JsRegex::new(&ws.config.test_files(), "")
-        .map_err(crate::error::Error::Other)?;
+    let tests = ws.config.tests();
     let read = |f: &str| {
         ws.abs_path(f)
             .ok()
@@ -47,7 +46,7 @@ pub fn brief(session: &Session, compiler: &Compiler, target_text: &str) -> Resul
         &ws.config.radar,
         &Inputs {
             scope: &|_| true,
-            is_test: &|f| tests.test(f),
+            is_test: &|f| tests.why(f),
             read: &read,
             project: &project,
             source: &source,

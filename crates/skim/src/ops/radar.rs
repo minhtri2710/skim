@@ -34,7 +34,9 @@ pub const CHANGE_COMMITS: usize = 20;
 
 /// Peer differences over the indexed facts (rules::radar), as one view: outliers (members breaking a norm of their
 /// group: strong anomalies, then hypotheses, then expected exceptions), peers (each group with its denominator, norms
-/// and exclusions), hygiene (identical bodies) or complexity (members far larger than their group). Offline and
+/// and exclusions), hygiene (functions with one body, production before test-only copies) or complexity (measured
+/// complexity at a convention, the most called functions and import hubs, then members far larger than their group,
+/// rules::radar::complexity). Offline and
 /// read-only: radar anomalies are statistical, never findings, and no gate or exit code depends on them. With System-1
 /// consent (CLI --system1 only) the outliers view also asks P(real) about each shown anomaly, in bounded batches with
 /// a verdict cached per candidate: advice beside the static claim, never a change to it. The second value counts the
@@ -47,7 +49,7 @@ pub fn radar(
     goal: Option<(&str, usize)>,
     system1: Option<&System1>,
 ) -> Result<(Packet, usize)> {
-    use crate::rules::radar::{Candidate, Inputs, radar};
+    use crate::rules::radar::{Candidate, Inputs, radar, radar_with_complexity};
     if !RADAR_VIEWS.contains(&view) || matches!(view, "change" | "siblings") {
         return Err(crate::error::Error::Usage(format!(
             "radar view must be {}",
@@ -70,27 +72,28 @@ pub fn radar(
     let scope = normalize_scope(scope);
     let graph = CallGraph::new(&session.store);
     let source = SourceView::new(ws, &session.store);
-    let tests = skim_core::jsre::JsRegex::new(&ws.config.test_files(), "")
-        .map_err(crate::error::Error::Other)?;
+    let tests = ws.config.tests();
     let read = |f: &str| {
         ws.abs_path(f)
             .ok()
             .and_then(|p| crate::fsx::read_utf8(std::path::Path::new(&p)).ok())
     };
     let project = |f: &str| ws.project_of(f).map_or(String::new(), |p| p.name.clone());
-    let report = radar(
-        &session.store,
-        &graph,
-        &ws.config.radar,
-        &Inputs {
-            scope: &|f| in_scope(f, &scope),
-            is_test: &|f| tests.test(f),
-            read: &read,
-            project: &project,
-            source: &source,
-            member: None,
-        },
-    )?;
+    let inputs = Inputs {
+        scope: &|f| in_scope(f, &scope),
+        is_test: &|f| tests.why(f),
+        read: &read,
+        project: &project,
+        source: &source,
+        member: None,
+    };
+    let settings = &ws.config.radar;
+    let (report, measured) = if view == "complexity" && goal.is_none() {
+        let (r, m) = radar_with_complexity(&session.store, &graph, settings, &inputs)?;
+        (r, Some(m))
+    } else {
+        (radar(&session.store, &graph, settings, &inputs)?, None)
+    };
     let shown: Vec<&Candidate> = report
         .candidates
         .iter()
@@ -123,11 +126,11 @@ pub fn radar(
     let line = |c: &Candidate| {
         let mut s = if c.kind == crate::rules::radar::Kind::Duplicate {
             format!(
-                "{} {}: {} (counted once of {})",
+                "{} {}: {} ({})",
                 c.kind.name(),
                 c.target,
                 c.subject,
-                c.of
+                c.group
             )
         } else {
             format!(
@@ -227,43 +230,72 @@ pub fn radar(
                 ));
             }
         }
-        _ => {
-            let all = pick(&|_| true);
+        "hygiene" => {
+            let production = pick(&|c| c.group != "tests only");
             sections.push(Section::new(
-                format!(
-                    "{} ({})",
-                    if view == "hygiene" {
-                        "Duplicates"
-                    } else {
-                        "Complexity"
-                    },
-                    all.len()
-                ),
-                if all.is_empty() {
-                    vec!["none".into()]
-                } else {
-                    all
-                },
+                format!("Duplicates in production ({})", production.len()),
+                bounded(production),
             ));
-            if view == "complexity" {
-                sections.push(Section::new(
-                    "Group medians",
-                    report
-                        .groups
+            let tests = pick(&|c| c.group == "tests only");
+            sections.push(Section::new(
+                format!("Duplicates in tests only ({})", tests.len()),
+                bounded(tests),
+            ));
+        }
+        _ => {
+            let m = measured.as_ref().expect("measured for the complexity view");
+            sections.push(Section::new(
+                format!("Measured at a convention ({})", m.over.len()),
+                bounded(m.over.iter().map(measured_line).collect()),
+            ));
+            sections.push(Section::new(
+                format!("Most called ({})", m.called.len()),
+                bounded(m.called.iter().map(measured_line).collect()),
+            ));
+            sections.push(Section::new(
+                format!("Import hubs ({})", m.hubs.len()),
+                bounded(
+                    m.hubs
                         .iter()
-                        .map(|g| {
+                        .map(|h| {
                             format!(
-                                "{}: {} lines, {} callees",
-                                g.label, g.median_lines, g.median_callees
+                                "{}: imported by {} production file(s) and {} test file(s), imports {}",
+                                h.file, h.importers, h.test_importers, h.imports
                             )
                         })
                         .collect(),
-                ));
-            }
+                ),
+            ));
+            let peers = pick(&|_| true);
+            sections.push(Section::new(
+                format!("Peer outliers ({})", peers.len()),
+                bounded(peers),
+            ));
+            sections.push(Section::new(
+                "Group medians",
+                report
+                    .groups
+                    .iter()
+                    .map(|g| {
+                        format!(
+                            "{}: {} lines, {} callees",
+                            g.label, g.median_lines, g.median_callees
+                        )
+                    })
+                    .collect(),
+            ));
         }
     }
-    if !report.omissions.is_empty() {
-        sections.push(Section::new("Omissions", report.omissions.clone()));
+    let mut omissions = report.omissions.clone();
+    if let Some(m) = &measured {
+        omissions.push(format!(
+            "complexity: {} production and {} test function(s) measured; {} test function(s) at a convention are not listed",
+            m.measured, m.measured_tests, m.tests_over
+        ));
+        omissions.extend(m.omissions.iter().cloned());
+    }
+    if !omissions.is_empty() {
+        sections.push(Section::new("Omissions", omissions.clone()));
     }
     let mut evidence: Vec<EvidenceSource> = vec![EvidenceSource::new("rule", 1.0)];
     for c in &shown {
@@ -376,11 +408,123 @@ pub fn radar(
                     "candidates",
                     Value::Array(shown.iter().map(|c| candidate_js(c)).collect()),
                 ),
-                ("omissions", strs(&report.omissions)),
+                ("omissions", strs(&omissions)),
+                (
+                    "measured",
+                    measured.as_ref().map_or(Value::Null, measured_js),
+                ),
             ]),
         },
         failed,
     ))
+}
+
+/// Lines a radar section lists; the rest are counted on one more line.
+const SECTION_LINES: usize = 20;
+
+fn bounded(mut lines: Vec<String>) -> Vec<String> {
+    if lines.is_empty() {
+        return vec!["none".into()];
+    }
+    if lines.len() > SECTION_LINES {
+        let rest = lines.len() - SECTION_LINES;
+        lines.truncate(SECTION_LINES);
+        lines.push(format!("and {rest} more"));
+    }
+    lines
+}
+
+fn measured_line(m: &crate::rules::radar::Measured) -> String {
+    let x = &m.metrics;
+    let over = m.over();
+    format!(
+        "{} ({} lines): cyclomatic {}, cognitive {}, nesting {}{}; callers {} (+{} test), registrations {}, callees {} (+{} unresolved)\n  {}:{}",
+        m.target,
+        m.lines,
+        x.cyclomatic,
+        x.cognitive,
+        x.nesting,
+        if over.is_empty() {
+            String::new()
+        } else {
+            format!(" (convention: {})", over.join(", "))
+        },
+        m.callers,
+        m.test_callers,
+        m.registrations,
+        m.callees,
+        m.unresolved,
+        m.file,
+        m.line
+    )
+}
+
+/// The measured data, each list cut to the lines the text shows.
+fn measured_js(r: &crate::rules::radar::ComplexityReport) -> Value {
+    let item = |m: &crate::rules::radar::Measured| {
+        obj(vec![
+            ("target", st(m.target.clone())),
+            ("file", st(m.file.clone())),
+            ("line", Value::Number(m.line as f64)),
+            ("lines", Value::Number(m.lines as f64)),
+            ("cyclomatic", num(m.metrics.cyclomatic as usize)),
+            ("cognitive", num(m.metrics.cognitive as usize)),
+            ("nesting", num(m.metrics.nesting as usize)),
+            ("conventions", strs(&m.over())),
+            ("callers", num(m.callers)),
+            ("testCallers", num(m.test_callers)),
+            ("registrations", num(m.registrations)),
+            ("callees", num(m.callees)),
+            ("unresolved", num(m.unresolved)),
+        ])
+    };
+    let list = |v: &[crate::rules::radar::Measured]| {
+        Value::Array(v.iter().take(SECTION_LINES).map(item).collect())
+    };
+    obj(vec![
+        ("over", list(&r.over)),
+        ("overTotal", num(r.over.len())),
+        ("called", list(&r.called)),
+        ("calledTotal", num(r.called.len())),
+        (
+            "hubs",
+            Value::Array(
+                r.hubs
+                    .iter()
+                    .take(SECTION_LINES)
+                    .map(|h| {
+                        obj(vec![
+                            ("file", st(h.file.clone())),
+                            ("importers", num(h.importers)),
+                            ("testImporters", num(h.test_importers)),
+                            ("imports", num(h.imports)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("hubsTotal", num(r.hubs.len())),
+        ("functions", num(r.measured)),
+        ("testFunctions", num(r.measured_tests)),
+        ("testsAtConvention", num(r.tests_over)),
+        (
+            "unmeasured",
+            obj(vec![
+                ("bodyless", num(r.unmeasured.bodyless)),
+                ("syntaxError", num(r.unmeasured.syntax_error.len())),
+                ("unmatched", num(r.unmeasured.unmatched.len())),
+                (
+                    "noMeasurer",
+                    obj(r
+                        .unmeasured
+                        .no_measurer
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), num(*v)))
+                        .collect()),
+                ),
+            ]),
+        ),
+    ])
 }
 
 // ---------------------------------------------------------------- sibling propagation
@@ -398,8 +542,7 @@ pub fn radar_siblings(session: &Session, target: &str, scope: &str) -> Result<Pa
     let resolved = resolve_target(&session.store, ws, target)?;
     let graph = CallGraph::new(&session.store);
     let source = SourceView::new(ws, &session.store);
-    let tests = skim_core::jsre::JsRegex::new(&ws.config.test_files(), "")
-        .map_err(crate::error::Error::Other)?;
+    let tests = ws.config.tests();
     let read = |f: &str| {
         ws.abs_path(f)
             .ok()
@@ -411,7 +554,7 @@ pub fn radar_siblings(session: &Session, target: &str, scope: &str) -> Result<Pa
         &graph,
         &Inputs {
             scope: &|f| in_scope(f, &scope),
-            is_test: &|f| tests.test(f),
+            is_test: &|f| tests.why(f),
             read: &read,
             project: &project,
             source: &source,
@@ -532,11 +675,18 @@ pub fn radar_siblings(session: &Session, target: &str, scope: &str) -> Result<Pa
         diverging.push(si);
         i += 1;
     }
+    // a sibling keeps every property only when each was compared; one with no divergence but a property not read
+    // is listed with what was not compared
     let compliant: Vec<&str> = r
         .siblings
         .iter()
-        .filter(|s| s.divergences.is_empty())
+        .filter(|s| s.divergences.is_empty() && s.unread.is_empty())
         .map(|s| s.target.as_str())
+        .collect();
+    let unread: Vec<&crate::rules::radar::Sibling> = r
+        .siblings
+        .iter()
+        .filter(|s| s.divergences.is_empty() && !s.unread.is_empty())
         .collect();
     sections.push(Section::new(
         format!("Keeping every property ({})", compliant.len()),
@@ -546,6 +696,15 @@ pub fn radar_siblings(session: &Session, target: &str, scope: &str) -> Result<Pa
             vec![compliant.join(", ")]
         },
     ));
+    if !unread.is_empty() {
+        sections.push(Section::new(
+            format!("No divergence, not all compared ({})", unread.len()),
+            unread
+                .iter()
+                .map(|s| format!("{}: not compared: {}", s.target, s.unread.join("; ")))
+                .collect(),
+        ));
+    }
     let unresolved: Vec<String> = r
         .siblings
         .iter()
@@ -677,6 +836,20 @@ pub fn radar_siblings(session: &Session, target: &str, scope: &str) -> Result<Pa
                 Value::Array(diverging.iter().map(|si| sibling_js(&r.siblings[*si])).collect()),
             ),
             ("compliant", strs(&compliant.iter().map(|s| s.to_string()).collect::<Vec<_>>())),
+            (
+                "partlyCompared",
+                Value::Array(
+                    unread
+                        .iter()
+                        .map(|s| {
+                            obj(vec![
+                                ("target", st(s.target.clone())),
+                                ("notCompared", strs(&s.unread)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("omissions", strs(&omissions)),
         ]),
     ))
@@ -1005,15 +1178,14 @@ pub fn radar_change(
     let paths = path_map(ws, &change.repo);
     let moved = renames(&change.repo, &paths, &base, &head)?;
     let (log, total) = commits(&change.repo, &base, &head, CHANGE_COMMITS)?;
-    let tests = skim_core::jsre::JsRegex::new(&ws.config.test_files(), "")
-        .map_err(crate::error::Error::Other)?;
+    let tests = ws.config.tests();
     let settings = &ws.config.radar.change;
     let report = change_radar(&Inputs {
         change: &change,
         head: change.head(&session.store),
         renames: &moved,
         settings,
-        is_test: &|f| tests.test(f),
+        is_test: &|f| tests.why(f).is_some(),
         scope: &|f| in_scope(f, &scope),
     })?;
     let range = format!(
@@ -1435,4 +1607,19 @@ pub fn ask(
         },
         failed,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_section_lists_twenty_lines_and_counts_the_rest() {
+        let lines = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(bounded(vec![]), ["none"]);
+        assert_eq!(bounded(lines(20)), lines(20));
+        let mut cut = lines(20);
+        cut.push("and 5 more".into());
+        assert_eq!(bounded(lines(25)), cut);
+    }
 }

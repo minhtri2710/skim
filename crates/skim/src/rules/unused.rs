@@ -242,7 +242,7 @@ impl WorkspacePackages<'_> {
 }
 
 /// A path named by a manifest, as an existing workspace file: as written, or its source under src/ for a build output.
-fn source_of(dir: &str, rel: &str, known: &HashSet<String>) -> Option<String> {
+pub(crate) fn source_of(dir: &str, rel: &str, known: &HashSet<String>) -> Option<String> {
     let clean = skim_core::re!(r"^\.\/").replace_first(rel, "");
     let direct = format!("{dir}{clean}");
     if known.contains(&direct) {

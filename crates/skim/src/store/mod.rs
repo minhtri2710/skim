@@ -1001,6 +1001,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn refs_from(&self, from_id: &str) -> Result<Vec<RefFact>> {
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT * FROM refs WHERE from_id = ?1 {REF_ORDER}"
+        ))?;
+        let rows = st.query_map([from_id], to_ref)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn list_refs(&self) -> Result<Vec<RefFact>> {
         let mut st = self
             .db
@@ -1460,6 +1468,20 @@ impl Store {
             }
         };
         Ok(rows)
+    }
+
+    /// The distinct (from, to, kind) triples of the edges of the given kinds, without provenance: the links a call-graph
+    /// count needs, read without loading each edge.
+    pub fn call_links(&self, kinds: &[&str]) -> Result<Vec<(String, String, String)>> {
+        let slots = Self::kind_slots(kinds);
+        let mut st = self.db.prepare_cached(
+            "SELECT DISTINCT from_id, to_id, kind FROM edges WHERE kind IN (?, ?, ?, ?, ?)",
+        )?;
+        let rows = st.query_map(
+            params![slots[0], slots[1], slots[2], slots[3], slots[4]],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The distinct (file of the call, file of the callee) pairs of the calls and instantiates edges made in TS/JS

@@ -247,9 +247,14 @@ fn slice_sections(slice: &Slice) -> Vec<Section> {
                     format!("line {}", v.line)
                 };
                 lines.push(format!(
-                    "via {}{}{} at {at} [{} {}]; path confidence {}",
+                    "via {}{}{}{} at {at} [{} {}]; path confidence {}",
                     v.kind,
                     if v.dispatch { " (dispatch)" } else { "" },
+                    if crate::slice::graph::REGISTRATION_KINDS.contains(&v.kind.as_str()) {
+                        " (registration, not a call)"
+                    } else {
+                        ""
+                    },
                     if v.link { " (service link)" } else { "" },
                     v.source,
                     n(v.confidence),

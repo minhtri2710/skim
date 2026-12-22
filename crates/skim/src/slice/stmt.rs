@@ -863,6 +863,16 @@ impl<'u> Statements<'u> {
 
     /// Conditions that decide whether the call runs, each with its own backward slice.
     pub fn conditions_of(&self, sink: &'u Call) -> Vec<Condition> {
+        self.conditions(sink, true)
+    }
+
+    /// The conditions of conditions_of without their slices (deps empty): they come from the unit's statements and
+    /// control flow alone, so a unit whose reads are not bound to symbols gives the same ones.
+    pub fn deciders_of(&self, sink: &'u Call) -> Vec<Condition> {
+        self.conditions(sink, false)
+    }
+
+    fn conditions(&self, sink: &'u Call, deps: bool) -> Vec<Condition> {
         let stmt = self.stmt_of(sink);
         let all = self.call_controls(sink);
         let mut nodes: Vec<(Control<'u>, Vec<Control<'u>>)> = all
@@ -880,8 +890,8 @@ impl<'u> Statements<'u> {
                 start_line: self.line(c.start),
                 end_line: self.line(c.end),
                 text: flat(&self.slice(c.start, c.end), MAX_TEXT),
-                deps: self
-                    .backward(vec![Seed {
+                deps: if deps {
+                    self.backward(vec![Seed {
                         key: c.key,
                         start: c.start,
                         end: c.end,
@@ -890,7 +900,10 @@ impl<'u> Statements<'u> {
                         at: c.at,
                         controls,
                     }])
-                    .0,
+                    .0
+                } else {
+                    Vec::new()
+                },
             })
             .collect();
         out.sort_by_key(|c| c.start_line);

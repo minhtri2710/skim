@@ -26,7 +26,9 @@ Commands:
                                                  entry points, tests, peers, impact, unknowns) under one budget
   refs <target> [--kind call|read|write|type|import|all]
                                                  Every reference to a symbol, grouped by file: calls (also through the
-                                                 interface members it implements), reads, writes, type names, imports
+                                                 interface members it implements), reads (a function read where a
+                                                 route or queue registers it, or as a value), writes, type names,
+                                                 imports
   outline <file>                                 Symbols of code; headings of markdown; keys of yaml/json (depth 2);
                                                  the first lines of other text
   show <target>[,<target>...]                    Numbered lines of files, ranges (f:3-9,20-25), symbols (f:name),
@@ -99,11 +101,14 @@ Commands:
   radar [outliers|peers|hygiene|complexity] [--scope path] [--goal text [--limit n]]
         [--system1 <jev|subq|openai> [--dry-run]]
                                                  Peer differences from the indexed facts (offline), within groups of
-                                                 handlers of one entry-point kind or overrides of one method:
+                                                 handlers of one entry-point kind, overrides of one method, a
+                                                 package's exports of one contract (TS/JS, Go, Python) or the
+                                                 commands a bin switch, Commander, yargs or a dispatch map binds:
                                                  outliers (missing or late leading call, a call option or guard the
                                                  peers have, a missing call, a rare effect), peers (groups and their
-                                                 norms), hygiene (identical bodies), complexity; each with support k
-                                                 of n, counterexamples, confidence and source lines; statistical
+                                                 norms), hygiene (functions with one body apart from name, comments and
+                                                 layout), complexity (measured, most called, import hubs); each with
+                                                 support k of n, counterexamples, confidence and source lines; statistical
                                                  anomalies, never check findings or gates; --system1 (outliers only)
                                                  adds a model verdict beside each anomaly (advice only; exit 1 when a
                                                  request failed); --goal ranks the view's candidates offline by the
@@ -114,12 +119,13 @@ Commands:
                                                  listed apart; with --system1, the shown ones are reordered by
                                                  P(relevant)
   radar siblings <target> [--scope path]         Sibling propagation from an exemplar you confirmed (offline): the
-                                                 peers of its entry-point group, override group or project wrapper
+                                                 other members of each of its peer groups or of a project wrapper
                                                  that lack or break one of its verified properties (a call, the call
                                                  it leads with, a guard or option of a call, the wrapper, an effect
                                                  it reaches), each with its status (inconclusive when the sibling's
                                                  unresolved calls may hide it), the sibling's verified source and the
-                                                 exemplar's line; siblings keeping every property are counted;
+                                                 exemplar's line; siblings keeping every property are listed, and
+                                                 apart from them those with no divergence but a property not read;
                                                  hypotheses, never check findings or gates
   radar change [--base <ref>] [--head <ref>] [--scope path] [--system1 <jev|subq|openai> [--dry-run]]
                                                  Design-review candidates of one change (base: merge-base with

@@ -78,6 +78,23 @@ const PATTERN_LANGUAGES: &[&str] = &[
 
 const DEFAULT_TEST_FILES: &str = "(^|/)(test|tests|__tests__|spec)/|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$";
 
+/// Which files are tests, and by which rule.
+pub struct TestFiles(JsRegex);
+
+impl TestFiles {
+    /// Why a logical path is a test file: "test file" (testFiles) or "go test file" (the Go toolchain builds a
+    /// _test.go file only for tests); None for other files.
+    pub fn why(&self, path: &str) -> Option<&'static str> {
+        if path.ends_with("_test.go") {
+            Some("go test file")
+        } else if self.0.test(path) {
+            Some("test file")
+        } else {
+            None
+        }
+    }
+}
+
 /// A regex of a pattern rule's where clause; a leading (?i) makes it case-insensitive.
 pub(crate) fn where_regex(s: &str) -> Result<JsRegex, String> {
     match s.strip_prefix("(?i)") {
@@ -763,6 +780,10 @@ impl RulesConfig {
     /// The regex of test files (testFiles).
     pub fn test_files(&self) -> String {
         self.rules.test_files.clone()
+    }
+    /// The test files of the workspace: testFiles, and Go's _test.go files whatever testFiles says.
+    pub fn tests(&self) -> TestFiles {
+        TestFiles(JsRegex::new(&self.rules.test_files, "").expect("validated regex"))
     }
     /// Typed string-list lookup without serializing to Value.
     pub(crate) fn strings(&self, key: &str) -> Vec<String> {

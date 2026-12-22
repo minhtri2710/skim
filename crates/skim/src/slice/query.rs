@@ -77,12 +77,22 @@ impl Via {
             )
         } else {
             format!(
-                "{}{} at line {}",
+                "{}{}{} at line {}",
                 self.kind,
                 if self.dispatch { " (dispatch)" } else { "" },
+                if self.registration() {
+                    " (registration, not a call)"
+                } else {
+                    ""
+                },
                 self.line
             )
         }
+    }
+
+    /// The step registers a handler (a route or a queue consumer) rather than calling it.
+    pub fn registration(&self) -> bool {
+        crate::slice::graph::REGISTRATION_KINDS.contains(&self.kind.as_str())
     }
 
     pub fn to_js(&self) -> Value {

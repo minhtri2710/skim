@@ -222,21 +222,52 @@ pub fn parse_jsonc(file: &str, text: &str) -> Option<Value> {
     convert(root)
 }
 
-fn unwrap(e: P<Node>) -> P<Node> {
-    let mut x = e;
-    while matches!(
-        x.kind(),
+/// Parentheses, casts, satisfies and !: the value is the one of the expression inside.
+pub(crate) fn is_wrapper(k: Kind) -> bool {
+    matches!(
+        k,
         Kind::ParenthesizedExpression
             | Kind::AsExpression
+            | Kind::TypeAssertionExpression
             | Kind::SatisfiesExpression
             | Kind::NonNullExpression
-    ) {
+    )
+}
+
+pub(crate) fn unwrap(e: P<Node>) -> P<Node> {
+    let mut x = e;
+    while is_wrapper(x.kind()) {
         x = crate::extract::util::expression(x).expect("wrapper expression");
     }
     x
 }
 
-fn property_name(n: P<Node>) -> Option<String> {
+/// Whether an expression is assigned to, in any form (=, ++, destructuring, for-of), through wrappers at any level: the
+/// compiler's own test stops at a cast.
+pub(crate) fn is_assigned(n: P<Node>) -> bool {
+    let mut x = n;
+    while let Some(p) = x.parent() {
+        if ast::is_assignment_target(x) {
+            return true;
+        }
+        let through = match p.kind() {
+            Kind::PropertyAssignment => p.name() != Some(x),
+            Kind::ShorthandPropertyAssignment => p.name() == Some(x),
+            Kind::ArrayLiteralExpression
+            | Kind::ObjectLiteralExpression
+            | Kind::SpreadElement
+            | Kind::SpreadAssignment => true,
+            k => is_wrapper(k),
+        };
+        if !through {
+            return false;
+        }
+        x = p;
+    }
+    false
+}
+
+pub(crate) fn property_name(n: P<Node>) -> Option<String> {
     (n.kind() == Kind::Identifier || ast::is_string_literal_like(n)).then(|| n.text().to_string())
 }
 
@@ -584,9 +615,10 @@ struct EsbuildBindings {
     builds: HashSet<String>,
 }
 
-/// How many declarations bind each name in a file (imports, variables, parameters, functions, classes, destructured
-/// names). A name bound more than once may be shadowed, so it does not identify a bundler.
-fn declared_names(root: P<Node>) -> HashMap<String, usize> {
+/// How many times each name is bound in a file: its declarations (imports, variables, parameters, functions, classes,
+/// destructured names) and the assignments to it. A name bound more than once may be shadowed or hold another value,
+/// so it identifies nothing.
+pub(crate) fn declared_names(root: P<Node>) -> HashMap<String, usize> {
     let mut out: HashMap<String, usize> = HashMap::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -609,14 +641,102 @@ fn declared_names(root: P<Node>) -> HashMap<String, usize> {
             && name.kind() == Kind::Identifier
         {
             *out.entry(name.text().to_string()).or_default() += 1;
+        } else if n.kind() == Kind::Identifier && is_assigned(n) {
+            *out.entry(n.text().to_string()).or_default() += 1;
         }
         stack.extend(children(n));
     }
     out
 }
 
+/// The names of a module's own bindings that code of the file assigns again, in any form (is_assigned); one a nearer declaration shadows is another binding.
+pub(crate) fn assigned_names(root: P<Node>) -> HashSet<String> {
+    fn scope(n: P<Node>) -> P<Node> {
+        let hoisted = n.kind() == Kind::VariableDeclaration
+            && !ast::get_combined_node_flags(n).intersects(NodeFlags::BlockScoped);
+        let mut at = n;
+        while let Some(p) = crate::extract::util::parent(at) {
+            at = p;
+            if ast::is_function_like(at)
+                || matches!(at.kind(), Kind::SourceFile | Kind::ModuleBlock)
+                || (!hoisted
+                    && matches!(
+                        at.kind(),
+                        Kind::Block
+                            | Kind::ForStatement
+                            | Kind::ForInStatement
+                            | Kind::ForOfStatement
+                            | Kind::CaseBlock
+                            | Kind::CatchClause
+                    ))
+            {
+                break;
+            }
+        }
+        at
+    }
+    let mut targets: Vec<P<Node>> = Vec::new();
+    let mut declared: Vec<P<Node>> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == Kind::Identifier && is_assigned(n) {
+            targets.push(n);
+        } else if matches!(
+            n.kind(),
+            Kind::VariableDeclaration
+                | Kind::Parameter
+                | Kind::BindingElement
+                | Kind::FunctionDeclaration
+                | Kind::ClassDeclaration
+        ) {
+            declared.push(n);
+        }
+        stack.extend(children(n));
+    }
+    if targets.is_empty() {
+        return HashSet::new();
+    }
+    let mut inner: HashMap<&'static str, Vec<P<Node>>> = HashMap::new();
+    for d in declared {
+        if let Some(name) = crate::extract::util::decl_name(d)
+            && name.kind() == Kind::Identifier
+        {
+            // a binding element belongs where its variable or parameter does
+            let mut owner = d;
+            while matches!(
+                owner.kind(),
+                Kind::BindingElement | Kind::ObjectBindingPattern | Kind::ArrayBindingPattern
+            ) {
+                let Some(p) = crate::extract::util::parent(owner) else {
+                    break;
+                };
+                owner = p;
+            }
+            let s = scope(owner);
+            if s != root {
+                inner.entry(name.text()).or_default().push(s);
+            }
+        }
+    }
+    targets
+        .into_iter()
+        .filter(|t| {
+            let scopes = inner.get(t.text());
+            let mut at = Some(*t);
+            while let Some(n) = at {
+                if scopes.is_some_and(|s| s.contains(&n)) {
+                    return false;
+                }
+                at = crate::extract::util::parent(n);
+            }
+            true
+        })
+        .map(|t| t.text().to_string())
+        .collect()
+}
+
 /// The module a require("x") or import("x") expression (possibly awaited) names.
-fn required_module(e: P<Node>) -> Option<String> {
+pub(crate) fn required_module(e: P<Node>) -> Option<String> {
     let mut x = unwrap(e);
     if x.kind() == Kind::AwaitExpression {
         x = unwrap(crate::extract::util::expression(x)?);

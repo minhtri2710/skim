@@ -7,13 +7,15 @@ use std::path::Path;
 
 use skim::index::frontend::Native;
 use skim::index::index_workspace;
-use skim::rules::radar::{Candidate, Inputs, Kind, RadarReport, radar};
+use skim::rules::metrics::{Metrics, measure};
+use skim::rules::radar::{
+    Candidate, ComplexityReport, Inputs, Kind, RadarReport, Unmeasured, complexity, radar,
+};
 use skim::slice::graph::CallGraph;
 use skim::slice::source::SourceView;
 use skim::store::{Store, open_database};
 use skim::tmpdir::TmpDir;
 use skim::workspace::{Workspace, load_workspace};
-use skim_core::jsre::JsRegex;
 
 fn write(root: &Path, path: &str, text: &str) {
     let p = root.join(path);
@@ -146,7 +148,11 @@ fn index(root: &Path, store: &Store) -> Workspace {
 }
 
 fn run(ws: &Workspace, store: &Store, scope: &str) -> RadarReport {
-    let tests = JsRegex::new(&ws.config.test_files(), "").unwrap();
+    run_with(ws, store, scope, &SourceView::new(ws, store))
+}
+
+fn run_with(ws: &Workspace, store: &Store, scope: &str, source: &SourceView) -> RadarReport {
+    let tests = ws.config.tests();
     let read = |f: &str| {
         ws.abs_path(f)
             .ok()
@@ -159,10 +165,10 @@ fn run(ws: &Workspace, store: &Store, scope: &str) -> RadarReport {
         &ws.config.radar,
         &Inputs {
             scope: &|f| scope.is_empty() || f.starts_with(scope),
-            is_test: &|f| tests.test(f),
+            is_test: &|f| tests.why(f),
             read: &read,
             project: &project,
-            source: &SourceView::new(ws, store),
+            source,
             member: None,
         },
     )
@@ -277,12 +283,18 @@ fn small_groups_duplicates_and_languages_without_peer_facts_make_no_claim() {
         .unwrap();
     assert_eq!(group.n, 2, "{group:?}");
     assert!(find(&r, Kind::MissingLeading, "py/handlers.py:Cancel.handle").is_empty());
+    // the three copies are one production group, listed once
     assert_eq!(
         r.candidates
             .iter()
             .filter(|c| c.kind == Kind::Duplicate && !c.strong)
-            .count(),
-        2
+            .map(|c| (c.group.as_str(), c.target.as_str(), c.subject.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "production",
+            "py/handlers.py:Archive.handle",
+            "one body (3 lines) in 3 functions: py/handlers.py:Archive.handle, py/handlers.py:Create.handle, py/handlers.py:Update.handle"
+        )]
     );
     // ruby has no entry points or overrides here: an omission, not a guess
     assert!(
@@ -514,12 +526,30 @@ fn leading_calls_call_options_and_guards_are_compared_with_their_source_lines() 
     support::radar_jobs_ts(&ts);
     let store = open_database(":memory:").unwrap();
     let ws = index(&ts, &store);
-    let r = run(&ws, &store, "");
+    let source = SourceView::new(&ws, &store);
+    let r = run_with(&ws, &store, "", &source);
     assert_eq!(
         lines(&r),
         [
             "strong call-option src/server.ts:noTimeout src/store.ts:save without timeout 5/5",
             "strong guard src/server.ts:unguarded src/store.ts:save without a guard 5/5",
+        ]
+    );
+    // options and guards are read from the parsed text: no compiler project is loaded for them
+    assert_eq!(source.loads.get(), 0);
+    let norms: Vec<String> = r.groups[0]
+        .norms
+        .iter()
+        .map(|n| format!("{} {} {}/{}", n.kind, n.subject, n.support, n.of))
+        .filter(|n| !n.starts_with("call "))
+        .collect();
+    assert_eq!(
+        norms,
+        [
+            "leading src/store.ts:validate 6/6",
+            "option src/store.ts:save with retries 6/6",
+            "option src/store.ts:save with timeout 5/6",
+            "guard src/store.ts:save after a guard 5/6",
         ]
     );
 }
@@ -1191,7 +1221,7 @@ fn siblings_of_a_python_override_and_of_a_project_wrapper_and_misuse() {
     assert_eq!(lone.code, 0);
     assert!(
         lone.stdout
-            .contains("in no entry-point group, override group or project wrapper: no sibling"),
+            .contains("in no peer group (entry points, overrides, package exports, bin commands) and no project wrapper: no sibling"),
         "{}",
         lone.stdout
     );
@@ -1216,4 +1246,3551 @@ fn siblings_of_a_python_override_and_of_a_project_wrapper_and_misuse() {
         "{}",
         bad.stderr
     );
+}
+/// Go handlers registered on net/http under an alias (one through a method value), a direct call of one, a function
+/// value stored and passed, a lookalike HandleFunc of a project type; and Go handlers passing a struct literal and
+/// functional options, one leaving a field and an option out, one passing a spread and a config built elsewhere, one
+/// shadowing an option, one passing an unrelated keyed literal.
+fn go_nav_fixture(root: &Path) {
+    write(root, "go.mod", "module example.com/gonav\n\ngo 1.22\n");
+    write(
+        root,
+        "fake/fake.go",
+        "package fake\n\ntype Mux struct{}\n\nfunc (m Mux) HandleFunc(p string, f func(a, b interface{})) {}\n",
+    );
+    let mut go = String::from(
+        "package main\n\nimport (\n\t\"sort\"\n\tweb \"net/http\"\n\n\t\"example.com/gonav/fake\"\n)\n\ntype server struct{ n int }\n\nfunc (s *server) stream(w web.ResponseWriter, r *web.Request) {\n\tsave(\"stream\", &Config{Timeout: 5, Retries: 1})\n\tdial(\"stream\", WithTimeout(5), WithRetry(2))\n}\n\ntype Config struct {\n\tTimeout int\n\tRetries int\n}\n\ntype Event struct {\n\tTimeout int\n}\n\ntype Option func(*Config)\n\nfunc WithTimeout(n int) Option { return func(c *Config) { c.Timeout = n } }\n\nfunc WithRetry(n int) Option { return func(c *Config) { c.Retries = n } }\n\nfunc save(name string, cfg *Config) error { return nil }\n\nfunc dial(addr string, opts ...Option) error { return nil }\n\nfunc audit(e Event) {}\n\nfunc less(a, b int) bool { return a < b }\n\n",
+    );
+    let body = |n: &str| {
+        match n {
+        "eps" => "\tsave(\"eps\", &Config{Retries: 1})\n\tdial(\"eps\", WithRetry(2))\n\taudit(Event{Timeout: 1})\n".to_string(),
+        "zeta" => "\tcfg := shared\n\tsave(\"zeta\", cfg)\n\topts := append(defaults, WithRetry(1))\n\tdial(\"zeta\", opts...)\n".to_string(),
+        "eta" => "\tWithTimeout := func(n int) Option { return nil }\n\tsave(\"eta\", &Config{Timeout: 5, Retries: 1})\n\tdial(\"eta\", WithTimeout(5), WithRetry(2))\n".to_string(),
+        _ => format!("\tsave(\"{n}\", &Config{{Timeout: 5, Retries: 1}})\n\tdial(\"{n}\", WithTimeout(5), WithRetry(2))\n"),
+    }
+    };
+    for n in ["alpha", "beta", "gamma", "eps", "zeta", "eta"] {
+        go += &format!(
+            "func {n}(w web.ResponseWriter, r *web.Request) {{\n{}}}\n\n",
+            body(n)
+        );
+    }
+    go += "func direct() {\n\talpha(nil, nil)\n}\n\nfunc main() {\n\ts := &server{}\n\tmux := web.NewServeMux()\n\tmux.HandleFunc(\"GET /stream\", s.stream)\n";
+    for n in ["alpha", "beta", "gamma", "eps", "zeta", "eta"] {
+        go += &format!("\tweb.HandleFunc(\"/{n}\", {n})\n");
+    }
+    go += "\tf := fake.Mux{}\n\tf.HandleFunc(\"/fake\", alpha)\n\txs := []int{2, 1}\n\tsort.Slice(xs, func(i, j int) bool { return less(xs[i], xs[j]) })\n\tcb := less\n\t_ = cb(1, 2)\n\tdirect()\n\tweb.ListenAndServe(\":0\", mux)\n}\n\nvar shared = &Config{}\n\nvar defaults []Option\n";
+    write(root, "main.go", &go);
+}
+
+fn refs_of(root: &Path, target: &str) -> Vec<(String, i64, serde_json::Value, serde_json::Value)> {
+    let out = support::skim(root, &["refs", target, "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    v["data"]["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_string(),
+                r["line"].as_i64().unwrap(),
+                r["role"].clone(),
+                r["registers"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn go_registrations_read_apart_from_calls_and_go_options_are_compared_only_where_provable() {
+    let root = TmpDir::canonical("radar-go-nav");
+    go_nav_fixture(&root);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let null = serde_json::Value::Null;
+    let s = |x: &str| serde_json::json!(x);
+    // a handler is registered where it is read for a route; a direct call stays a call; a value passed to a lookalike
+    // of a project type is a function value, not a registration, and makes no route
+    assert_eq!(
+        refs_of(&root, "main.go:alpha"),
+        [
+            ("call".to_string(), 75, null.clone(), null.clone()),
+            ("read".into(), 82, s("registration"), s("ALL /alpha")),
+            ("read".into(), 89, s("function value"), null.clone()),
+        ]
+    );
+    assert_eq!(
+        refs_of(&root, "main.go:server.stream"),
+        [("read".to_string(), 81, s("registration"), s("GET /stream"))]
+    );
+    assert_eq!(
+        refs_of(&root, "main.go:less"),
+        [
+            ("call".to_string(), 91, null.clone(), null.clone()),
+            ("read".into(), 92, s("function value"), null.clone()),
+        ]
+    );
+    let text = support::skim(&root, &["refs", "main.go:alpha"]).stdout;
+    assert!(
+        text.contains(
+            "[read, registers ALL /alpha] in main.go:main: web.HandleFunc(\"/alpha\", alpha)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("[read, function value] in main.go:main"),
+        "{text}"
+    );
+    assert!(!text.contains("ALL /fake"), "{text}");
+    // the graph says a registration is not a call, in text and JSON, through the CLI and the server alike
+    let ctx = support::skim(&root, &["context", "main.go:server.stream"]).stdout;
+    assert!(
+        ctx.contains("main.go:main  via handles-route (registration, not a call) at line 81"),
+        "{ctx}"
+    );
+    let slice = support::skim(&root, &["slice", "main.go:alpha", "--backward"]).stdout;
+    assert!(
+        slice.contains("via handles-route (registration, not a call) at line 82")
+            && slice.contains("via calls at line 75"),
+        "{slice}"
+    );
+    let text = support::skim(&root, &["query", "callers", "main.go:alpha"]).stdout;
+    assert!(
+        text.contains("main.go:direct  [function] via calls at line 75")
+            && text.contains(
+                "main.go:main  [function] via handles-route (registration, not a call) at line 82"
+            ),
+        "{text}"
+    );
+    let cli = support::skim(&root, &["query", "callers", "main.go:alpha", "--json"]);
+    let cli: serde_json::Value = serde_json::from_str(&cli.stdout).unwrap();
+    let vias: Vec<(&str, &str)> = cli["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["target"].as_str().unwrap(),
+                h["via"]["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vias,
+        [
+            ("main.go:direct", "calls"),
+            ("main.go:main", "handles-route")
+        ]
+    );
+    let mut mcp = support::Mcp::start(&root);
+    mcp.initialize();
+    let a = mcp.call("skim_refs", serde_json::json!({"target": "main.go:alpha"}));
+    assert_eq!(
+        a["result"]["structuredContent"]["data"]["refs"],
+        serde_json::from_str::<serde_json::Value>(
+            &support::skim(&root, &["refs", "main.go:alpha", "--json"]).stdout
+        )
+        .unwrap()["data"]["refs"]
+    );
+    assert!(support::Mcp::text(&a).contains("[read, registers ALL /alpha]"));
+    assert_eq!(mcp.finish(), 0);
+
+    // options: struct literal fields and resolved functional options are compared; a spread, a config built
+    // elsewhere and a shadowed option are unknown and make no claim; an unrelated keyed literal is no option of save
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    assert_eq!(
+        lines(&r),
+        [
+            "strong call-option main.go:eps main.go:dial without WithTimeout 4/4",
+            "strong call-option main.go:eps main.go:save without Timeout 5/5",
+        ]
+    );
+    let eps = &find(&r, Kind::CallOption, "main.go:eps");
+    assert_eq!(
+        eps[1].evidence,
+        [
+            "main.go:56 save(\"eps\", &Config{Retries: 1})",
+            "peer: main.go:41 save(\"alpha\", &Config{Timeout: 5, Retries: 1})"
+        ]
+    );
+    assert!(
+        r.omissions.contains(&"http handlers (go): options of 3 call(s) are unknown (2 a value built by a call or another expression, 1 an option that resolves to no single function): not compared".to_string()),
+        "{:?}",
+        r.omissions
+    );
+    assert!(
+        r.candidates
+            .iter()
+            .all(|c| !["main.go:zeta", "main.go:eta"].contains(&c.target.as_str()))
+    );
+    // incremental equals fresh after the outlier is fixed
+    let main = root.join("main.go");
+    let text = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(
+        &main,
+        text.replacen(
+            "dial(\"eps\", WithRetry(2))",
+            "dial(\"eps\", WithTimeout(5), WithRetry(2))",
+            1,
+        ),
+    )
+    .unwrap();
+    let ws = index(&root, &store);
+    let incremental = run(&ws, &store, "");
+    let fresh_store = open_database(":memory:").unwrap();
+    let ws2 = index(&root, &fresh_store);
+    assert_eq!(incremental, run(&ws2, &fresh_store, ""));
+    // once eps passes WithTimeout, the members that shadow it or pass a spread do not call it: weak hypotheses only
+    assert_eq!(
+        lines(&incremental),
+        [
+            "strong call-option main.go:eps main.go:save without Timeout 5/5",
+            "weak missing-call main.go:eta main.go:WithTimeout 5/6",
+            "weak missing-call main.go:zeta main.go:WithTimeout 5/6",
+        ]
+    );
+}
+
+/// Go handlers that build their options before the call: a list of functional options grown by appends and a config
+/// struct filled by field writes, in straight-line code. Four comply; one leaves an option and a field out; one appends
+/// under a condition, one hands its config to another function first, one shadows its list in a block and one calls
+/// the callee twice on a line: their options are unknown, never absent. Every handler also logs through a variadic of
+/// data and sends an http.Header, a type from outside the project: the four write it as a keyed literal, the others
+/// pass a value whose fields are not known, so no field of it is said to be missing. Every handler passes a value of a
+/// project interface, which has no fields; miss also calls an option of the same name from another package on another
+/// line, which does not make the one it builds its list with ambiguous.
+fn go_built_fixture(root: &Path) {
+    write(root, "go.mod", "module example.com/gobuilt\n\ngo 1.22\n");
+    write(
+        root,
+        "alt/alt.go",
+        "package alt\n\ntype Option func()\n\nfunc WithRetry(n int) Option { return nil }\n",
+    );
+    let mut go = String::from(
+        "package main\n\nimport \"net/http\"\n\nimport \"example.com/gobuilt/alt\"\n\ntype Notifier interface{ Notify() }\n\nfunc notify(n Notifier) {}\n\ntype Config struct {\n\tTimeout int\n\tRetries int\n}\n\ntype Option func(*Config)\n\nfunc WithTimeout(n int) Option { return nil }\n\nfunc WithRetry(n int) Option { return nil }\n\nfunc dial(addr string, opts ...Option) error { return nil }\n\nfunc save(name string, cfg *Config) error { return nil }\n\nfunc fill(cfg *Config) {}\n\nfunc logf(format string, args ...any) {}\n\nfunc send(c http.Cookie) {}\n\n",
+    );
+    let tail = |n: &str| match n {
+        "alpha" | "beta" | "gamma" | "delta" => {
+            format!("\tlogf(\"%s\", \"{n}\")\n\tsend(http.Cookie{{Name: \"{n}\"}})\n\tnotify(nt)\n")
+        }
+        "miss" => {
+            "\tlogf(\"%s\", \"miss\")\n\tsend(cookie)\n\tnotify(nt)\n\t_ = alt.WithRetry(1)\n"
+                .to_string()
+        }
+        _ => format!("\tlogf(\"%s\", \"{n}\")\n\tsend(cookie)\n\tnotify(nt)\n"),
+    };
+    let body = |n: &str| {
+        match n {
+        "miss" => "\topts := []Option{WithRetry(2)}\n\tdial(\"miss\", opts...)\n\tcfg := Config{Retries: 1}\n\tsave(\"miss\", &cfg)\n".to_string(),
+        "cond" => "\topts := []Option{WithRetry(2)}\n\tif r != nil {\n\t\topts = append(opts, WithTimeout(5))\n\t}\n\tdial(\"cond\", opts...)\n\tcfg := Config{Retries: 1}\n\tif r != nil {\n\t\tcfg.Timeout = 5\n\t}\n\tsave(\"cond\", &cfg)\n".to_string(),
+        "esc" => "\topts := []Option{WithRetry(2)}\n\topts = append(opts, WithTimeout(5))\n\tdial(\"esc\", opts...)\n\tvar cfg Config\n\tfill(&cfg)\n\tsave(\"esc\", &cfg)\n".to_string(),
+        "shadow" => "\topts := []Option{WithRetry(2)}\n\tif r != nil {\n\t\topts := []Option{WithTimeout(5)}\n\t\t_ = opts\n\t}\n\tdial(\"shadow\", opts...)\n\tcfg := Config{Timeout: 5, Retries: 1}\n\tsave(\"shadow\", &cfg); save(\"again\", &cfg)\n".to_string(),
+        _ => format!("\topts := []Option{{WithRetry(2)}}\n\topts = append(opts, WithTimeout(5))\n\tdial(\"{n}\", opts...)\n\tvar cfg Config\n\tcfg.Timeout = 5\n\tcfg.Retries = 1\n\tsave(\"{n}\", &cfg)\n"),
+    }
+    };
+    let names = [
+        "alpha", "beta", "gamma", "delta", "miss", "cond", "esc", "shadow",
+    ];
+    for n in names {
+        go += &format!(
+            "func {n}(w http.ResponseWriter, r *http.Request) {{\n{}{}}}\n\n",
+            body(n),
+            tail(n)
+        );
+    }
+    go += "func main() {\n";
+    for n in names {
+        go += &format!("\thttp.HandleFunc(\"/{n}\", {n})\n");
+    }
+    go += "}\n\nvar cookie http.Cookie\n\nvar nt Notifier\n";
+    write(root, "main.go", &go);
+}
+
+#[test]
+fn go_options_built_before_the_call_in_straight_line_code_are_compared_and_other_builds_stay_unknown()
+ {
+    let root = TmpDir::canonical("radar-go-built");
+    go_built_fixture(&root);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    // the member that builds fewer options breaks the norm on its built values; the others make no option claim, a
+    // value of a type from outside the project is not said to lack the fields peers write, and a variadic of data holds
+    // no options
+    assert_eq!(
+        lines(&r),
+        [
+            "strong call-option main.go:miss main.go:dial without WithTimeout 5/5",
+            "strong call-option main.go:miss main.go:save without Timeout 4/4",
+            "weak missing-call main.go:miss main.go:WithTimeout 7/7",
+        ]
+    );
+    let miss = find(&r, Kind::CallOption, "main.go:miss");
+    assert_eq!(
+        miss[0].evidence,
+        [
+            "main.go:85 opts := []Option{WithRetry(2)}",
+            "main.go:86 dial(\"miss\", opts...)",
+            "peer: main.go:33 opts := []Option{WithRetry(2)}",
+            "peer: main.go:34 opts = append(opts, WithTimeout(5))",
+            "peer: main.go:35 dial(\"alpha\", opts...)",
+        ]
+    );
+    assert_eq!(
+        miss[1].evidence,
+        [
+            "main.go:87 cfg := Config{Retries: 1}",
+            "main.go:88 save(\"miss\", &cfg)",
+            "peer: main.go:36 var cfg Config",
+            "peer: main.go:37 cfg.Timeout = 5",
+            "peer: main.go:38 cfg.Retries = 1",
+            "peer: main.go:39 save(\"alpha\", &cfg)",
+        ]
+    );
+    let text = std::fs::read_to_string(root.join("main.go")).unwrap();
+    let file: Vec<&str> = text.lines().collect();
+    for e in miss.iter().flat_map(|c| &c.evidence) {
+        let at = e.trim_start_matches("peer: ");
+        let (place, code) = at.split_once(' ').unwrap();
+        let line: usize = place.rsplit(':').next().unwrap().parse().unwrap();
+        assert_eq!(file[line - 1].trim(), code, "{e}");
+    }
+    assert!(
+        r.omissions.contains(&"http handlers (go): options of 9 call(s) are unknown (2 a value built under a branch, a loop or a closure, 1 a name declared again before the call, 1 a value used elsewhere before the call, 1 two calls of the callee on one line, 4 a value where a peer writes a literal): not compared".to_string()),
+        "{:?}",
+        r.omissions
+    );
+    // siblings of a compliant exemplar: the built options diverge with their lines; unknown ones are not compared
+    let out = support::skim(&root, &["radar", "siblings", "main.go:alpha", "--json"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let m = sibling(&v, "main.go:miss").unwrap();
+    assert_eq!(
+        divergences(m),
+        [
+            "missing-call main.go:WithTimeout [supported]",
+            "missing-option main.go:dial without WithTimeout [supported]",
+            "missing-option main.go:save without Timeout [supported]",
+        ]
+    );
+    assert_eq!(
+        m["divergences"][1]["evidence"],
+        serde_json::json!([
+            "main.go:85 opts := []Option{WithRetry(2)}",
+            "main.go:86 dial(\"miss\", opts...)",
+            "exemplar: main.go:33 opts := []Option{WithRetry(2)}",
+            "exemplar: main.go:34 opts = append(opts, WithTimeout(5))",
+            "exemplar: main.go:35 dial(\"alpha\", opts...)",
+        ])
+    );
+    // a sibling whose options are unknown is not compared on them and says why; it is not said to keep them
+    assert_eq!(
+        v["data"]["compliant"],
+        serde_json::json!(["main.go:beta", "main.go:delta", "main.go:gamma"])
+    );
+    assert_eq!(
+        v["data"]["partlyCompared"],
+        serde_json::json!([
+            {"target": "main.go:cond", "notCompared": [
+                "the options passed to main.go:dial (a value built under a branch, a loop or a closure)",
+                "the options passed to main.go:save (a value built under a branch, a loop or a closure)",
+                "the options passed to main.go:send (a value where a peer writes a literal)"]},
+            {"target": "main.go:esc", "notCompared": [
+                "the options passed to main.go:save (a value used elsewhere before the call)",
+                "the options passed to main.go:send (a value where a peer writes a literal)"]},
+            {"target": "main.go:shadow", "notCompared": [
+                "the options passed to main.go:dial (a name declared again before the call)",
+                "the options passed to main.go:save (two calls of the callee on one line)",
+                "the options passed to main.go:send (a value where a peer writes a literal)"]},
+        ])
+    );
+    let text = support::skim(&root, &["radar", "siblings", "main.go:alpha"]).stdout;
+    assert!(
+        text.contains("missing-option main.go:dial without WithTimeout [supported]")
+            && text.contains("  main.go:85 opts := []Option{WithRetry(2)}")
+            && text.contains("## No divergence, not all compared (3)
+main.go:cond: not compared: the options passed to main.go:dial (a value built under a branch, a loop or a closure)"),
+        "{text}"
+    );
+    cited_current(&root, &v);
+    // incremental equals fresh once the member builds the option; the claim and its evidence go with it
+    let main = root.join("main.go");
+    let edited = text_of(&main).replacen(
+        "\topts := []Option{WithRetry(2)}\n\tdial(\"miss\", opts...)",
+        "\topts := []Option{WithRetry(2)}\n\topts = append(opts, WithTimeout(5))\n\tdial(\"miss\", opts...)",
+        1,
+    );
+    std::fs::write(&main, edited).unwrap();
+    let ws = index(&root, &store);
+    let incremental = run(&ws, &store, "");
+    let fresh_store = open_database(":memory:").unwrap();
+    let ws2 = index(&root, &fresh_store);
+    assert_eq!(incremental, run(&ws2, &fresh_store, ""));
+    assert_eq!(
+        lines(&incremental),
+        ["strong call-option main.go:miss main.go:save without Timeout 4/4"]
+    );
+    assert_eq!(
+        find(&incremental, Kind::CallOption, "main.go:miss")[0].evidence[1],
+        "main.go:89 save(\"miss\", &cfg)"
+    );
+}
+
+fn text_of(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap()
+}
+
+/// A library package and its bin: exports reached by declaration, named re-export and export * (one entry module
+/// deep), two of them breaking a norm of their contract group; a test-entry export, a parameterless one, a type-only
+/// re-export of a function, a re-export from another package and a package without entry modules; commands bound one
+/// string case to one function (a function two cases call is no case's own), two of them in other files with one
+/// body, one case calling two functions and one calling none; a second bin without a switch.
+fn library_fixture(root: &Path) {
+    write(root, ".skim-rules.yaml", "radar:\n  minGroup: 3\n");
+    write(
+        root,
+        "lib/package.json",
+        r#"{"name":"kit","main":"dist/index.js","exports":{".":"./dist/index.js","./test":"./dist/test/fake.js"},"bin":{"kit":"dist/cli.js","kit-init":"dist/init.js"}}"#,
+    );
+    write(
+        root,
+        "lib/tsconfig.json",
+        r#"{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","target":"es2022"},"include":["src","../shared"]}"#,
+    );
+    write(
+        root,
+        "lib/src/index.ts",
+        "export { createA } from \"./ops/a\";\nexport { createB as makeB } from \"./ops/b\";\nexport * from \"./ops/c\";\nexport * from \"./more\";\nexport type { Opts } from \"./types\";\nexport type { createF } from \"./ops/f\";\nexport { other } from \"../../shared/other\";\nexport function version(): string {\n  return \"1\";\n}\nexport function parse(text: string): number {\n  return text.length;\n}\n",
+    );
+    write(
+        root,
+        "lib/src/more.ts",
+        "export { createD } from \"./ops/d\";\nexport { createE } from \"./ops/e\";\n",
+    );
+    write(
+        root,
+        "lib/src/types.ts",
+        "export interface Opts {\n  force?: boolean;\n}\n",
+    );
+    write(
+        root,
+        "lib/src/check.ts",
+        "import type { Opts } from \"./types\";\nexport function validate(name: string): void {\n  if (!name) throw new Error(\"name\");\n}\nexport function write(name: string, opts: Opts): number {\n  return opts.force ? name.length : 0;\n}\n",
+    );
+    let head =
+        "import type { Opts } from \"../types\";\nimport { validate, write } from \"../check\";\n";
+    for x in ["a", "b", "c", "d", "e", "f"] {
+        let check = if x == "e" { "" } else { "  validate(name);\n" };
+        let mut text = format!(
+            "{head}export function create{}(name: string, opts: Opts): number {{\n{check}  return write(name + \"{x}\", opts);\n}}\n",
+            x.to_uppercase()
+        );
+        if x == "c" {
+            text += "function hidden(name: string, opts: Opts): number {\n  return write(name, opts);\n}\nexport const alias = hidden;\n";
+        }
+        write(root, &format!("lib/src/ops/{x}.ts"), &text);
+    }
+    write(
+        root,
+        "lib/src/test/fake.ts",
+        "import type { Opts } from \"../types\";\nexport function createFake(name: string, opts: Opts): number {\n  return name.length + (opts.force ? 1 : 0);\n}\n",
+    );
+    write(
+        root,
+        "lib/src/run.ts",
+        "export function load(args: string[]): void {\n  if (!args.length) throw new Error(\"args\");\n}\nexport function exec(cmd: string): void {\n  console.log(cmd);\n}\nexport function track(args: string[]): void {\n  console.log(args.length);\n}\n",
+    );
+    let mut cmd = String::from("import { load, exec } from \"./run\";\n");
+    for (n, loads) in [
+        ("One", true),
+        ("Two", true),
+        ("Three", true),
+        ("Four", false),
+        ("Five", false),
+        ("Six", false),
+    ] {
+        let load = if loads { "  load(args);\n" } else { "" };
+        cmd += &format!(
+            "export async function run{n}(args: string[]) {{\n{load}  exec(args[0] + \"{n}\");\n}}\n"
+        );
+    }
+    write(root, "lib/src/cmd.ts", &cmd);
+    for x in ["alpha", "beta"] {
+        write(
+            root,
+            &format!("lib/src/cmds/{x}.ts"),
+            "import { load, exec } from \"../run\";\nexport async function run(args: string[]) {\n  load(args);\n  exec(args[0]);\n}\n",
+        );
+    }
+    write(
+        root,
+        "lib/src/cli.ts",
+        "import { runOne, runTwo, runThree, runFour, runFive, runSix } from \"./cmd\";\nimport { track } from \"./run\";\nimport * as alpha from \"./cmds/alpha\";\nimport * as beta from \"./cmds/beta\";\nasync function main(argv: string[]) {\n  switch (argv[0]) {\n    case \"one\":\n      track(argv);\n      await runOne(argv);\n      break;\n    case \"two\":\n      track(argv);\n      return runTwo(argv);\n    case \"three\": {\n      await runThree(argv);\n      break;\n    }\n    case \"four\":\n      await runFour(argv);\n      break;\n    case \"alpha\":\n      return alpha.run(argv);\n    case \"beta\":\n      return beta.run(argv);\n    case \"both\":\n      runFive(argv);\n      runSix(argv);\n      break;\n    case \"help\":\n      console.log(\"help\");\n      break;\n  }\n}\nmain(process.argv.slice(2));\n",
+    );
+    write(
+        root,
+        "lib/src/init.ts",
+        "import { exec } from \"./run\";\nif (process.argv[2] === \"one\") exec(\"one\");\n",
+    );
+    write(root, "shared/package.json", r#"{"name":"shared"}"#);
+    write(
+        root,
+        "shared/other.ts",
+        "export interface O {\n  force?: boolean;\n}\nexport function other(name: string, opts: O): number {\n  return name.length + (opts.force ? 2 : 0);\n}\n",
+    );
+    write(root, "app/package.json", r#"{"name":"app"}"#);
+    let mut app = String::new();
+    for (f, op) in [("first", "+"), ("second", "-"), ("third", "*")] {
+        app += &format!(
+            "export function {f}(name: string, n: number): number {{\n  return name.length {op} n;\n}}\n"
+        );
+    }
+    write(root, "app/a.ts", &app);
+}
+
+#[test]
+fn package_exports_and_bin_commands_are_peer_groups_only_where_structure_binds_them() {
+    let root = TmpDir::canonical("radar-library");
+    library_fixture(&root);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    type Shown = (String, Vec<String>, Vec<(String, &'static str)>);
+    let groups: Vec<Shown> = r
+        .groups
+        .iter()
+        .map(|g| (g.label.clone(), g.members.clone(), g.excluded.clone()))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (
+                "commands of bin kit (lib/src/cli.ts:6)".to_string(),
+                vec![
+                    "lib/src/cmd.ts:runFour".to_string(),
+                    "lib/src/cmd.ts:runOne".into(),
+                    "lib/src/cmd.ts:runThree".into(),
+                    "lib/src/cmd.ts:runTwo".into(),
+                    "lib/src/cmds/alpha.ts:run".into(),
+                ],
+                vec![(
+                    "lib/src/cmds/beta.ts:run".to_string(),
+                    "same body as another member"
+                )],
+            ),
+            (
+                "exports of package kit, contract (string, Opts) => number".to_string(),
+                vec![
+                    "lib/src/ops/a.ts:createA".to_string(),
+                    "lib/src/ops/b.ts:createB".into(),
+                    "lib/src/ops/c.ts:createC".into(),
+                    "lib/src/ops/d.ts:createD".into(),
+                    "lib/src/ops/e.ts:createE".into(),
+                ],
+                vec![("lib/src/test/fake.ts:createFake".to_string(), "test file")],
+            ),
+        ]
+    );
+    // a norm broken on precise facts is strong; members that keep it are not named; the command with a copied body
+    // is a duplicate, not a second vote
+    assert_eq!(
+        lines(&r),
+        [
+            "strong missing-leading-call lib/src/cmd.ts:runFour lib/src/run.ts:load 4/4",
+            "strong missing-leading-call lib/src/ops/e.ts:createE lib/src/check.ts:validate 4/4",
+            "weak duplicate lib/src/cmds/alpha.ts:run one body (4 lines) in 2 functions: lib/src/cmds/alpha.ts:run, lib/src/cmds/beta.ts:run 2/2",
+        ]
+    );
+    for o in [
+        "exports of package kit: 1 function(s) re-exported from another package: not grouped",
+        "exports of package kit: 1 function(s) take no parameters or have no signature: no contract to share",
+        "exports of package kit: 1 function(s) share their contract with no other export: no peer group",
+        "commands of bin kit (lib/src/cli.ts:6): of 8 string cases, 1 call more than one project function of their own and 1 none: not bound",
+        "bin kit-init of package kit (lib/src/init.ts): no switch over string cases: no command group",
+    ] {
+        assert!(r.omissions.iter().any(|x| x == o), "{o}: {:?}", r.omissions);
+    }
+    // a package without entry modules or bins, and a file outside the scope, make no group and no omission
+    assert!(
+        !r.omissions.iter().any(|o| o.contains("app")),
+        "{:?}",
+        r.omissions
+    );
+    let scoped = run(&ws, &store, "app/");
+    assert!(scoped.groups.is_empty() && scoped.candidates.is_empty());
+    assert!(
+        !scoped.omissions.iter().any(|o| o.contains("kit")),
+        "{:?}",
+        scoped.omissions
+    );
+
+    // siblings reuse the groups (the test export is related, then excluded): a peer export that breaks one of the
+    // exemplar's properties diverges
+    let s = support::skim(
+        &root,
+        &["radar", "siblings", "lib/src/ops/a.ts:createA", "--json"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&s.stdout).unwrap();
+    assert_eq!(
+        v["data"]["relations"],
+        serde_json::json!([{"label": "exports of package kit, contract (string, Opts) => number", "siblings": 5}])
+    );
+    assert!(sibling(&v, "lib/src/test/fake.ts:createFake").is_none());
+    let e = sibling(&v, "lib/src/ops/e.ts:createE").expect("createE is a sibling");
+    assert!(
+        divergences(e)
+            .iter()
+            .any(|d| d.contains("lib/src/check.ts:validate")),
+        "{:?}",
+        divergences(e)
+    );
+    assert!(sibling(&v, "lib/src/ops/b.ts:createB").is_none());
+    assert!(
+        v["data"]["compliant"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("lib/src/ops/b.ts:createB"))
+    );
+}
+
+/// CLI registrations (Commander, yargs, a dispatched object map) with lookalikes, shadowing and foreign handlers;
+/// Go packages with an alias of an internal function, main, a test file; Python packages with __all__, aliases,
+/// star imports, rebinding, untyped and private functions.
+fn cli_library_fixture(root: &Path) {
+    write(
+        root,
+        ".skim-rules.yaml",
+        r#"radar:
+  minGroup: 3
+"#,
+    );
+    write(
+        root,
+        "go/check/check.go",
+        r#"package check
+
+func Validate(name string) error {
+	return nil
+}
+"#,
+    );
+    write(
+        root,
+        "go/cmd/tool/a.go",
+        r#"package main
+
+import "context"
+
+func Up(ctx context.Context, name string) error { return nil }
+func Down(ctx context.Context, name string) error { return nil }
+func Reset(ctx context.Context, name string) error { return nil }
+"#,
+    );
+    write(
+        root,
+        "go/cmd/tool/main.go",
+        r#"package main
+
+import "context"
+
+func Run(ctx context.Context, name string) error { return nil }
+func Stop(ctx context.Context, name string) error { return nil }
+func Kill(ctx context.Context, name string) error { return nil }
+func main() {}
+"#,
+    );
+    write(
+        root,
+        "go/go.mod",
+        r#"module example.com/kit
+
+go 1.22
+"#,
+    );
+    write(
+        root,
+        "go/internal/impl/impl.go",
+        r#"package impl
+
+import (
+	"context"
+
+	"example.com/kit/check"
+)
+
+func Publish(ctx context.Context, name string) error {
+	if err := check.Validate(name); err != nil {
+		return err
+	}
+	return nil
+}
+
+func Other(ctx context.Context, name string) error {
+	return nil
+}
+"#,
+    );
+    write(
+        root,
+        "go/kit/alias.go",
+        r#"package kit
+
+import "example.com/kit/internal/impl"
+
+var Publish = impl.Publish
+
+var Version = "1"
+"#,
+    );
+    write(
+        root,
+        "go/kit/ops.go",
+        r#"package kit
+
+import (
+	"context"
+
+	"example.com/kit/check"
+)
+
+func Build(ctx context.Context, name string) error {
+	if err := check.Validate(name); err != nil {
+		return err
+	}
+	return run(ctx, name+"b")
+}
+
+func Test(ctx context.Context, name string) error {
+	if err := check.Validate(name); err != nil {
+		return err
+	}
+	return run(ctx, name+"t")
+}
+
+func Lint(ctx context.Context, name string) error {
+	if err := check.Validate(name); err != nil {
+		return err
+	}
+	return run(ctx, name+"l")
+}
+
+func Deploy(ctx context.Context, name string) error {
+	return run(ctx, name+"d")
+}
+
+func run(ctx context.Context, name string) error {
+	return nil
+}
+"#,
+    );
+    write(
+        root,
+        "go/kit/ops_test.go",
+        r#"package kit
+
+import "context"
+
+func Fake(ctx context.Context, name string) error {
+	return nil
+}
+"#,
+    );
+    write(root, "other/package.json", r#"{"name":"other"}"#);
+    write(
+        root,
+        "other/src/cli.ts",
+        r#"import { program } from "commander";
+import { runBuild, runTest, runLint } from "../../tool/src/cmds";
+program.command("a").action(runBuild);
+program.command("b").action(runTest);
+program.command("c").action(runLint);
+"#,
+    );
+    write(
+        root,
+        "py/_vendor/__init__.py",
+        r#"def a(name: str) -> int:
+    return 1
+
+
+def b(name: str) -> int:
+    return 2
+"#,
+    );
+    write(
+        root,
+        "py/pkg/__init__.py",
+        r#"from .ops import build, test as check_all, untyped
+from .more import *
+from os.path import join
+from .ops import lint
+from .alt import lint
+
+__all__ = ["build", "check_all", "deploy", "release", "untyped", "lint", "join"]
+
+
+def deploy(name: str, force: bool = False) -> int:
+    return len(name)
+
+
+def helper(name: str, force: bool = False) -> int:
+    return 0
+"#,
+    );
+    write(
+        root,
+        "py/pkg/alt.py",
+        r#"def lint(name: str, force: bool = False) -> int:
+    return 6
+"#,
+    );
+    write(
+        root,
+        "py/pkg/more.py",
+        r#"from .valid import validate
+
+__all__ = ['release']
+
+
+def release(name: str, force: bool = False) -> int:
+    validate(name)
+    return 7
+
+
+def other(name: str, force: bool = False) -> int:
+    return 8
+"#,
+    );
+    write(
+        root,
+        "py/pkg/ops.py",
+        r#"from .valid import validate
+
+
+def build(name: str, force: bool = False) -> int:
+    validate(name)
+    return 1
+
+
+def test(name: str, force: bool = False) -> int:
+    validate(name)
+    return 2
+
+
+def lint(name: str, force: bool = False) -> int:
+    validate(name)
+    return 3
+
+
+def untyped(name, force=False) -> int:
+    validate(name)
+    return 4
+
+
+def _private(name: str, force: bool = False) -> int:
+    return 5
+"#,
+    );
+    write(
+        root,
+        "py/pkg/valid.py",
+        r#"def validate(name: str) -> None:
+    if not name:
+        raise ValueError(name)
+"#,
+    );
+    write(
+        root,
+        "py/tools/__init__.py",
+        r#"from .impl import *
+from .impl import run as stop
+
+
+def stop(name: str, force: bool = False) -> int:
+    return 0
+
+
+def extra(name: str, force: bool = False) -> int:
+    return 1
+"#,
+    );
+    write(
+        root,
+        "py/tools/impl.py",
+        r#"__all__ = ["a", "b", "run"]
+
+
+def a(name: str, force: bool = False) -> int:
+    return 2
+
+
+def b(name: str, force: bool = False) -> int:
+    return 3
+
+
+def run(name: str, force: bool = False) -> int:
+    return 4
+
+
+def d(name: str, force: bool = False) -> int:
+    return 5
+"#,
+    );
+    write(root, "tool/package.json", r#"{"name":"tool"}"#);
+    write(
+        root,
+        "tool/src/cli.ts",
+        r#"import { Command } from "commander";
+import { runBuild, runTest as test } from "./cmds";
+import * as cmds from "./cmds";
+const program = new Command();
+program.command("build").description("b").action(runBuild);
+program
+  .command("test <file>")
+  .option("-x")
+  .action(test);
+program.command("lint").action(cmds.runLint);
+program.command("deploy").action(cmds.runDeploy);
+program.command("serve", "run the server");
+program.command("inline").action(async () => {});
+const dyn = ["x", "y"].join("");
+program.command(dyn).action(cmds.runLint);
+program.command("remote").command("add").action(cmds.runLint);
+program.parse(process.argv);
+"#,
+    );
+    write(
+        root,
+        "tool/src/cmds.ts",
+        r#"import { load, exec } from "./run";
+export async function runBuild(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "runBuild");
+}
+export async function runTest(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "runTest");
+}
+export async function runLint(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "runLint");
+}
+export async function runDeploy(args: string[]): Promise<void> {
+  exec(args[0] + "runDeploy");
+}
+"#,
+    );
+    write(
+        root,
+        "tool/src/fake.ts",
+        r#"import { Command } from "./not-commander";
+import { program } from "commander";
+import { mBuild, mTest } from "./mcmds";
+const p = new Command();
+p.command("x").action(mBuild);
+export function f(program: any) {
+  program.command("y").action(mTest);
+}
+"#,
+    );
+    write(
+        root,
+        "tool/src/map.ts",
+        r#"import { mBuild, mTest, mLint } from "./mcmds";
+const handlers = { build: mBuild, test: mTest, lint: mLint };
+function main(argv: string[]) {
+  const [cmd, ...rest] = argv;
+  handlers[cmd as keyof typeof handlers](rest);
+}
+main(process.argv.slice(2));
+const colors = { red: mBuild, blue: mTest, green: mLint };
+export function paint(name: string) {
+  return colors[name as keyof typeof colors];
+}
+const ops = { a: mBuild, b: mTest, c: mLint };
+export function apply(key: string) {
+  ops[key as keyof typeof ops]([key]);
+}
+const mixed = { a: mBuild, b: 42 };
+(mixed as any)[process.argv[2]]();
+"#,
+    );
+    write(
+        root,
+        "tool/src/mcmds.ts",
+        r#"import { load, exec } from "./run";
+export async function mBuild(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "mBuild");
+}
+export async function mTest(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "mTest");
+}
+export async function mLint(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "mLint");
+}
+"#,
+    );
+    write(
+        root,
+        "tool/src/not-commander.ts",
+        r#"export class Command {
+  command(n: string): Command {
+    return this;
+  }
+  action(f: unknown): void {}
+}
+"#,
+    );
+    write(
+        root,
+        "tool/src/run.ts",
+        r#"export function load(args: string[]): void {
+  if (!args.length) throw new Error("args");
+}
+export function exec(cmd: string): void {
+  console.log(cmd);
+}
+"#,
+    );
+    write(
+        root,
+        "tool/src/y.ts",
+        r#"import yargs from "yargs";
+import { hideBin } from "yargs/helpers";
+import { yBuild, yTest, yLint } from "./ycmds";
+yargs(hideBin(process.argv))
+  .command("build", "b", {}, yBuild)
+  .command({ command: "test", describe: "t", handler: yTest })
+  .command("lint [x]", "l", (y: any) => y, yLint)
+  .command("help2", "h")
+  .parse();
+"#,
+    );
+    write(
+        root,
+        "tool/src/ycmds.ts",
+        r#"import { load, exec } from "./run";
+export async function yBuild(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "yBuild");
+}
+export async function yTest(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "yTest");
+}
+export async function yLint(args: string[]): Promise<void> {
+  load(args);
+  exec(args[0] + "yLint");
+}
+"#,
+    );
+}
+
+#[test]
+fn commands_bound_by_commander_yargs_or_a_dispatched_map_and_go_and_python_apis_are_peer_groups() {
+    let root = TmpDir::canonical("radar-cli-library");
+    cli_library_fixture(&root);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    let groups: Vec<(String, Vec<String>)> = r
+        .groups
+        .iter()
+        .map(|g| (g.label.clone(), g.members.clone()))
+        .collect();
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        groups,
+        [
+            (
+                "commands of commander (tool/src/cli.ts:5)".to_string(),
+                s(&[
+                    "tool/src/cmds.ts:runBuild",
+                    "tool/src/cmds.ts:runDeploy",
+                    "tool/src/cmds.ts:runLint",
+                    "tool/src/cmds.ts:runTest"
+                ])
+            ),
+            (
+                "commands of object map handlers (tool/src/map.ts:2)".to_string(),
+                s(&[
+                    "tool/src/mcmds.ts:mBuild",
+                    "tool/src/mcmds.ts:mLint",
+                    "tool/src/mcmds.ts:mTest"
+                ])
+            ),
+            (
+                "commands of yargs (tool/src/y.ts:4)".to_string(),
+                s(&[
+                    "tool/src/ycmds.ts:yBuild",
+                    "tool/src/ycmds.ts:yLint",
+                    "tool/src/ycmds.ts:yTest"
+                ])
+            ),
+            // the exported alias of an internal function of the same module is the package's API; main, test files
+            // and internal/ are not
+            (
+                "exports of package example.com/kit/kit, contract func(context.Context, string) error".to_string(),
+                s(&[
+                    "go/internal/impl/impl.go:Publish",
+                    "go/kit/ops.go:Build",
+                    "go/kit/ops.go:Deploy",
+                    "go/kit/ops.go:Lint",
+                    "go/kit/ops.go:Test"
+                ])
+            ),
+            // __all__ decides: an alias (check_all), a star import through more's __all__ (release, not other), the
+            // last import of a rebound name (alt.lint); untyped, private and foreign (join) names are not members
+            (
+                "exports of package pkg, contract (str, bool=) -> int".to_string(),
+                s(&[
+                    "py/pkg/__init__.py:deploy",
+                    "py/pkg/alt.py:lint",
+                    "py/pkg/more.py:release",
+                    "py/pkg/ops.py:build",
+                    "py/pkg/ops.py:test"
+                ])
+            ),
+            // without __all__: public names, a star import through impl's __all__ (not d); stop, bound twice, is
+            // not read
+            (
+                "exports of package tools, contract (str, bool=) -> int".to_string(),
+                s(&[
+                    "py/tools/__init__.py:extra",
+                    "py/tools/impl.py:a",
+                    "py/tools/impl.py:b",
+                    "py/tools/impl.py:run"
+                ])
+            ),
+        ]
+    );
+    // the lookalike Command, the shadowed program, the maps read by a name that is no command line and the private
+    // package make no group; a nested subcommand binds its own action, not its parent's
+    assert!(
+        !r.groups.iter().any(|g| g.label.contains("fake.ts")
+            || g.label.contains("colors")
+            || g.label.contains(" ops ")
+            || g.label.contains("_vendor")
+            || g.label.contains("cmd/tool")),
+        "{groups:?}"
+    );
+    assert_eq!(
+        lines(&r),
+        [
+            "strong missing-leading-call tool/src/cmds.ts:runDeploy tool/src/run.ts:load 3/3",
+            "strong missing-leading-call go/kit/ops.go:Deploy go/check/check.go:Validate 4/4",
+            "strong guard go/kit/ops.go:Deploy go/kit/ops.go:run without a guard 3/3",
+            "weak missing-call go/internal/impl/impl.go:Publish go/kit/ops.go:run 4/4",
+        ]
+    );
+    for o in [
+        "commands of commander (other/src/cli.ts:3): of 3 commands, 0 have an inline handler that is no symbol, 0 a handler that is not one project function and 3 one from another package: not members",
+        "tool/src/cli.ts: 1 command registration(s) bind no handler in their own call chain and 1 have a computed name or a module form: not bound",
+        "commands of commander (tool/src/cli.ts:5): of 6 commands, 1 have an inline handler that is no symbol, 0 a handler that is not one project function and 0 one from another package: not members",
+        "commands of object map mixed (tool/src/map.ts:16): indexed by command-line input, but 1 of 2 values are not one project function of its package: no command group",
+        "tool/src/y.ts: 1 command registration(s) bind no handler in their own call chain and 0 have a computed name or a module form: not bound",
+        "exports of package pkg: 1 function(s) take no parameters or have no typed signature: no contract to share",
+        "exports of package tools: 1 name(s) bound more than once and 0 star import(s) of a module with a non-literal __all__: not read",
+    ] {
+        assert!(r.omissions.iter().any(|x| x == o), "{o}: {:?}", r.omissions);
+    }
+
+    // siblings reuse the command group: the command without the leading call diverges, the others comply
+    let sib = support::skim(
+        &root,
+        &["radar", "siblings", "tool/src/cmds.ts:runBuild", "--json"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&sib.stdout).unwrap();
+    assert_eq!(
+        v["data"]["relations"],
+        serde_json::json!([{"label": "commands of commander (tool/src/cli.ts:5)", "siblings": 3}])
+    );
+    let d = sibling(&v, "tool/src/cmds.ts:runDeploy").expect("runDeploy is a sibling");
+    assert!(
+        divergences(d)
+            .iter()
+            .any(|x| x.contains("tool/src/run.ts:load")),
+        "{:?}",
+        divergences(d)
+    );
+    assert_eq!(
+        v["data"]["compliant"],
+        serde_json::json!(["tool/src/cmds.ts:runLint", "tool/src/cmds.ts:runTest"])
+    );
+
+    // a scope holds only its own groups and claims
+    let scoped = run(&ws, &store, "py/");
+    assert_eq!(scoped.groups.len(), 2, "{:?}", scoped.groups);
+    assert!(scoped.candidates.is_empty() && !scoped.omissions.iter().any(|o| o.contains("tool/")));
+
+    // an edit that gives the deploy command the leading call and drops a yargs command: incremental equals fresh
+    let cmds = root.join("tool/src/cmds.ts");
+    let text = std::fs::read_to_string(&cmds).unwrap();
+    std::fs::write(
+        &cmds,
+        text.replacen(
+            "  exec(args[0] + \"runDeploy\");",
+            "  load(args);\n  exec(args[0] + \"runDeploy\");",
+            1,
+        ),
+    )
+    .unwrap();
+    let y = root.join("tool/src/y.ts");
+    let text = std::fs::read_to_string(&y).unwrap();
+    std::fs::write(
+        &y,
+        text.replacen(
+            "  .command(\"lint [x]\", \"l\", (y: any) => y, yLint)\n",
+            "",
+            1,
+        ),
+    )
+    .unwrap();
+    let ws = index(&root, &store);
+    let incremental = run(&ws, &store, "");
+    let fresh_store = open_database(":memory:").unwrap();
+    let ws2 = index(&root, &fresh_store);
+    let fresh = run(&ws2, &fresh_store, "");
+    assert_eq!(incremental, fresh);
+    assert!(
+        !lines(&fresh).iter().any(|l| l.contains("runDeploy")),
+        "{:?}",
+        lines(&fresh)
+    );
+    let yargs = fresh
+        .groups
+        .iter()
+        .find(|g| g.label.starts_with("commands of yargs"))
+        .unwrap();
+    assert_eq!(
+        yargs.members,
+        s(&["tool/src/ycmds.ts:yBuild", "tool/src/ycmds.ts:yTest"])
+    );
+}
+
+/// Go packages with a deeply nested function, a helper called by two handlers and a test, handlers registered in main
+/// and one in a test file, copies of one function in production, in tests only and in both, a one-line copy, a
+/// generated copy; TS files around an imported core; a python function.
+fn measured_fixture(root: &Path) {
+    write(root, "go/go.mod", "module example.com/m\n\ngo 1.22\n");
+    write(
+        root,
+        "go/main.go",
+        "package main\n\nimport \"net/http\"\n\nfunc deep(a, b, c, d, e bool) int {\n\tif a {\n\t\tif b {\n\t\t\tif c {\n\t\t\t\tif d {\n\t\t\t\t\tif e {\n\t\t\t\t\t\treturn 1\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\treturn 0\n}\n\nfunc helper(x int) int {\n\treturn x + 1\n}\n\nfunc orders(w http.ResponseWriter, r *http.Request) {\n\thelper(1)\n\thelper(2)\n\tdeep(true, true, true, true, true)\n\tusers(w, r)\n}\n\nfunc users(w http.ResponseWriter, r *http.Request) {\n\thelper(2)\n}\n\nfunc admin(w http.ResponseWriter, r *http.Request) {\n\tusers(w, r)\n}\n\nfunc main() {\n\thttp.HandleFunc(\"/orders\", orders)\n\thttp.HandleFunc(\"/users\", users)\n}\n",
+    );
+    write(
+        root,
+        "go/main_test.go",
+        "package main\n\nimport (\n\t\"net/http\"\n\t\"testing\"\n)\n\nfunc probe(w http.ResponseWriter, r *http.Request) {}\n\nfunc TestHelper(t *testing.T) {\n\thttp.HandleFunc(\"/probe\", probe)\n\thelper(3)\n}\n",
+    );
+    let clamp = "func clamp(x int) int {\n\tif x > 9 {\n\t\treturn 9\n\t}\n\treturn x\n}\n";
+    let fake = "func fakeClock() int {\n\tn := 1\n\treturn n\n}\n";
+    let id = "func newID() string {\n\ts := \"id\"\n\treturn s\n}\n";
+    let one = "func one() int { return 1 }\n";
+    for p in ["a", "b"] {
+        write(
+            root,
+            &format!("go/{p}/{p}.go"),
+            &format!("package {p}\n\n{clamp}\n{one}"),
+        );
+        write(
+            root,
+            &format!("go/{p}/{p}_test.go"),
+            &format!("package {p}\n\n{fake}"),
+        );
+    }
+    write(root, "go/a/id.go", &format!("package a\n\n{id}"));
+    write(root, "go/b/id_test.go", &format!("package b\n\n{id}"));
+    write(
+        root,
+        "go/gen/gen.go",
+        &format!("// Code generated by tool. DO NOT EDIT.\n\npackage gen\n\n{clamp}"),
+    );
+    write(
+        root,
+        "ts/package.json",
+        "{\"name\":\"m-ts\",\"type\":\"module\"}\n",
+    );
+    write(
+        root,
+        "ts/tsconfig.json",
+        "{\"compilerOptions\":{\"strict\":true,\"module\":\"esnext\",\"moduleResolution\":\"bundler\",\"target\":\"es2022\"},\"include\":[\"src\"]}\n",
+    );
+    write(
+        root,
+        "ts/src/core.ts",
+        "export function core(x: number): number {\n  return x > 1 && x < 9 ? x : 0;\n}\n",
+    );
+    for f in ["a", "b", "core.test"] {
+        write(
+            root,
+            &format!("ts/src/{f}.ts"),
+            &format!(
+                "import {{ core }} from \"./core\";\n\nexport function use_{}(): number {{\n  return core(1);\n}}\n",
+                f.replace('.', "_")
+            ),
+        );
+    }
+    write(root, "py/app.py", "def f(x):\n    return x\n");
+}
+
+fn measured(ws: &Workspace, store: &Store) -> ComplexityReport {
+    let tests = ws.config.tests();
+    let read = |f: &str| {
+        ws.abs_path(f)
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+    };
+    let project = |f: &str| ws.project_of(f).map_or(String::new(), |p| p.name.clone());
+    complexity(
+        store,
+        &Inputs {
+            scope: &|_| true,
+            is_test: &|f| tests.why(f),
+            read: &read,
+            project: &project,
+            source: &SourceView::new(ws, store),
+            member: None,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn measured_complexity_comes_with_callers_registrations_hubs_and_unmeasured_languages() {
+    let root = TmpDir::canonical("radar-measured");
+    measured_fixture(&root);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let m = measured(&ws, &store);
+    let over: Vec<String> = m
+        .over
+        .iter()
+        .map(|x| format!("{} {:?} {:?}", x.target, x.metrics, x.over()))
+        .collect();
+    assert_eq!(
+        over,
+        [
+            "go/main.go:deep Metrics { cyclomatic: 6, cognitive: 15, nesting: 5 } [\"cognitive 15 >= 15\", \"nesting 5 >= 5\"]"
+        ]
+    );
+    let deep = &m.over[0];
+    // orders calls it once; registrations and test callers are none
+    assert_eq!(
+        (
+            deep.callers,
+            deep.test_callers,
+            deep.registrations,
+            deep.lines
+        ),
+        (1, 0, 0, 14)
+    );
+    // helper: two production callers (orders calls it twice: one caller), the test apart
+    // users: called by orders and admin, registered by main (a registration, not a call); helper and core: two
+    // production callers each (orders calls helper twice: one caller), their tests apart
+    let called: Vec<(&str, usize, usize, usize)> = m
+        .called
+        .iter()
+        .map(|x| {
+            (
+                x.target.as_str(),
+                x.callers,
+                x.test_callers,
+                x.registrations,
+            )
+        })
+        .collect();
+    assert_eq!(
+        called,
+        [
+            ("go/main.go:helper", 2, 1, 0),
+            ("go/main.go:users", 2, 0, 1),
+            ("ts/src/core.ts:core", 2, 1, 0),
+        ]
+    );
+    // production: eleven go functions (six in main.go, clamp and one in a and b, newID), three ts functions, the
+    // python one
+    assert_eq!(m.measured, 15);
+    let hubs: Vec<(&str, usize, usize, usize)> = m
+        .hubs
+        .iter()
+        .map(|h| (h.file.as_str(), h.importers, h.test_importers, h.imports))
+        .collect();
+    assert_eq!(hubs, [("ts/src/core.ts", 2, 1, 0)]);
+    assert!(
+        !m.omissions.iter().any(|o| o.contains("no measurer")),
+        "{:?}",
+        m.omissions
+    );
+    assert!(
+        m.omissions
+            .contains(&"complexity: 1 generated file(s) not measured".to_string()),
+        "{:?}",
+        m.omissions
+    );
+    // probe, TestHelper, two fakeClock, newID, use_core_test
+    assert_eq!((m.measured_tests, m.tests_over), (6, 0));
+}
+
+#[test]
+fn hygiene_lists_production_copies_and_sets_test_only_copies_apart_and_go_tests_leave_peer_groups()
+{
+    let root = TmpDir::canonical("radar-hygiene");
+    measured_fixture(&root);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    let dups: Vec<String> = r
+        .candidates
+        .iter()
+        .filter(|c| c.kind == Kind::Duplicate)
+        .map(|c| format!("{} | {} | {}", c.group, c.subject, c.uncertainty.join("; ")))
+        .collect();
+    assert_eq!(
+        dups,
+        [
+            "production | one body (6 lines) in 2 functions: go/a/a.go:clamp, go/b/b.go:clamp | identical bodies may be intended (adapters, implementations of one interface)",
+            "production and tests | one body (4 lines) in 2 functions: go/a/id.go:newID, go/b/id_test.go:newID | identical bodies may be intended (adapters, implementations of one interface)",
+            "production and tests | one body (3 lines) in 3 functions: ts/src/a.ts:use_a, ts/src/b.ts:use_b, ts/src/core.test.ts:use_core_test | identical bodies may be intended (adapters, implementations of one interface)",
+            "tests only | one body (4 lines) in 2 functions: go/a/a_test.go:fakeClock, go/b/b_test.go:fakeClock | identical bodies may be intended (adapters, implementations of one interface); named as test doubles: go/a/a_test.go:fakeClock, go/b/b_test.go:fakeClock",
+        ]
+    );
+    assert!(r.omissions.contains(
+        &"duplicates: 1 group(s) of identical bodies under 3 lines counted, not listed".to_string()
+    ));
+    assert!(
+        r.omissions
+            .contains(&"duplicates: 1 function(s) in generated files not compared".to_string())
+    );
+    let go = r
+        .groups
+        .iter()
+        .find(|g| g.label.starts_with("http handlers (go"))
+        .unwrap();
+    assert_eq!(
+        go.excluded,
+        [("go/main_test.go:probe".to_string(), "go test file")]
+    );
+
+    // the CLI shows production copies before test-only ones, and the JSON holds the same candidates
+    let text = support::skim(&root, &["radar", "hygiene"]);
+    let json = support::skim(&root, &["radar", "hygiene", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let prod = text.stdout.find("## Duplicates in production (3)").unwrap();
+    let tests = text.stdout.find("## Duplicates in tests only (1)").unwrap();
+    assert!(prod < tests, "{}", text.stdout);
+    for c in v["data"]["candidates"].as_array().unwrap() {
+        assert!(
+            text.stdout.contains(c["subject"].as_str().unwrap()),
+            "{}",
+            text.stdout
+        );
+    }
+}
+
+#[test]
+fn the_complexity_view_shows_in_text_what_its_json_holds_and_equals_a_fresh_index_after_edits() {
+    let root = TmpDir::canonical("radar-complexity-cli");
+    measured_fixture(&root);
+    let text = support::skim(&root, &["radar", "complexity"]);
+    let json = support::skim(&root, &["radar", "complexity", "--json"]);
+    assert_eq!((text.code, json.code), (0, 0), "{}", text.stderr);
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let m = &v["data"]["measured"];
+    assert_eq!(m["over"][0]["target"], "go/main.go:deep");
+    assert_eq!(m["over"][0]["cognitive"], 15);
+    assert_eq!(m["called"][0]["testCallers"], 1);
+    assert_eq!(m["hubs"][0]["file"], "ts/src/core.ts");
+    assert_eq!(m["functions"], 15);
+    for line in [
+        "go/main.go:deep (14 lines): cyclomatic 6, cognitive 15, nesting 5 (convention: cognitive 15 >= 15, nesting 5 >= 5); callers 1 (+0 test), registrations 0, callees 0 (+0 unresolved)",
+        "go/main.go:helper (3 lines): cyclomatic 1, cognitive 0, nesting 0; callers 2 (+1 test), registrations 0, callees 0 (+0 unresolved)",
+        "ts/src/core.ts: imported by 2 production file(s) and 1 test file(s), imports 0",
+    ] {
+        assert!(text.stdout.contains(line), "{line}\n{}", text.stdout);
+    }
+
+    // an edit flattens deep and adds a caller: the incremental index measures what a fresh one does
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    let main = root.join("go/main.go");
+    let src = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(
+        &main,
+        src.replacen("\tif a {\n\t\tif b {", "\tif a && b {\n\t\t{", 1)
+            .replacen(
+                "\thelper(2)\n}\n\nfunc main",
+                "\thelper(2)\n\tdeep(true, true, true, true, true)\n}\n\nfunc main",
+                1,
+            ),
+    )
+    .unwrap();
+    let ws = index(&root, &store);
+    let incremental = measured(&ws, &store);
+    let fresh_store = open_database(":memory:").unwrap();
+    let ws2 = index(&root, &fresh_store);
+    let fresh = measured(&ws2, &fresh_store);
+    assert_eq!(incremental, fresh);
+    assert!(fresh.over.is_empty(), "{:?}", fresh.over);
+}
+
+/// One function-bearing file per syntax language, each with a hand-counted function, nested and bodyless symbols.
+const MEASURED_LANGUAGES: [(&str, &str); 14] = [
+    ("python/p.py", PY_SRC),
+    ("java/K.java", JAVA_SRC),
+    ("rust/f.rs", RUST_SRC),
+    ("ruby/k.rb", RUBY_SRC),
+    ("php/f.php", PHP_SRC),
+    ("bash/f.sh", BASH_SRC),
+    ("lua/f.lua", LUA_SRC),
+    ("scala/o.scala", SCALA_SRC),
+    ("cpp/f.cpp", CPP_SRC),
+    ("csharp/K.cs", CSHARP_SRC),
+    ("dart/f.dart", DART_SRC),
+    ("kotlin/f.kt", KOTLIN_SRC),
+    ("swift/f.swift", SWIFT_SRC),
+    ("elixir/m.ex", ELIXIR_SRC),
+];
+
+const PY_SRC: &str = r#"def f(x, ok):
+    if x > 0 and ok:
+        for i in range(x):
+            pass
+    elif x < 0 or not ok:
+        return -1
+    else:
+        pass
+    y = 1 if ok else 2
+    ys = [v for v in range(3) if v]
+    while x:
+        try:
+            x -= 1
+        except ValueError:
+            break
+    match x:
+        case 1:
+            pass
+        case _:
+            pass
+    g = lambda z: z and ok
+    # if a and b: pass
+    s = "if and or while"
+    def inner():
+        if x:
+            return 1
+    return y
+"#;
+
+const JAVA_SRC: &str = r#"abstract class K {
+  int f(int x, boolean ok) {
+    if (x > 0 && ok) { for (int i = 0; i < x; i++) {} } else if (x < 0 || !ok) { return -1; } else { }
+    for (int v : new int[]{1}) {}
+    while (x > 0) { x--; }
+    do { x++; } while (x < 3);
+    try { g(); } catch (IllegalStateException e) { } catch (Exception e) { } finally { }
+    int y = ok ? 1 : 2;
+    switch (x) { case 1: break; case 2: case 3: break; default: break; }
+    Runnable r = () -> { if (ok) {} };
+    outer: for (;;) { break outer; }
+    return y;
+  }
+  abstract void g();
+  K() { }
+}
+interface I { void h(); }
+"#;
+
+const RUST_SRC: &str = r#"fn f(x: i32, ok: bool) -> i32 {
+    if x > 0 && ok { for i in 0..x {} } else if x < 0 || !ok { return -1; } else {}
+    while x > 0 {}
+    loop { break; }
+    let y = match x { 1 => 2, 2 | 3 if ok => 3, _ => 4 };
+    let c = |z: i32| z > 1 && ok;
+    let Some(v) = Some(1) else { return 0 };
+    'a: loop { break 'a; }
+    fn inner() -> i32 { if true { 1 } else { 2 } }
+    g()?;
+    y
+}
+trait T { fn sig(&self); fn d(&self) { if true {} } }
+"#;
+
+const RUBY_SRC: &str = r#"class K
+  def f(x, ok)
+    if x > 0 && ok
+      x.times { |i| puts i if i }
+    elsif x < 0 || !ok
+      return -1
+    else
+      nil
+    end
+    unless ok then 1 end
+    y = ok ? 1 : 2
+    while x > 0 do x -= 1 end
+    until x > 3 do x += 1 end
+    case x
+    when 1 then 1
+    when 2, 3 then 2
+    else 3
+    end
+    begin
+      g
+    rescue StandardError
+      nil
+    end
+    z = x if ok
+    a = (ok and x) or y
+    y
+  end
+  def self.s; end
+end
+"#;
+
+const PHP_SRC: &str = r#"<?php
+function f($x, $ok) {
+  if ($x > 0 && $ok) { for ($i = 0; $i < $x; $i++) {} } elseif ($x < 0 || !$ok) { return -1; } else { }
+  foreach ([1] as $v) {}
+  while ($x > 0) { $x--; }
+  try { g(); } catch (Exception $e) { }
+  $y = $ok ? 1 : 2; $z = $x ?? 1; $x ??= 2;
+  switch ($x) { case 1: break; default: break; }
+  $m = match($x) { 1, 2 => 'a', default => 'b' };
+  $a = fn($q) => $q || $ok;
+  return $y;
+}
+abstract class K { public function m() { if (true) {} } abstract function n(); }
+"#;
+
+const BASH_SRC: &str = r#"f() {
+  if [ "$1" -gt 0 ] && [ -n "$2" ]; then
+    for i in 1 2; do echo $i; done
+  elif [ "$1" -lt 0 ] || true; then
+    return 1
+  else
+    :
+  fi
+  while true; do break; done
+  case "$1" in
+    a) echo a ;;
+    b|c) echo b ;;
+    *) echo d ;;
+  esac
+  [[ -n "$x" && -z "$y" ]]
+  echo "if && ||" # if && ||
+}
+"#;
+
+const LUA_SRC: &str = r#"function f(x, ok)
+  if x > 0 and ok then
+    for i = 1, x do end
+  elseif x < 0 or not ok then
+    return -1
+  else
+  end
+  for k, v in pairs({}) do end
+  while x > 0 do x = x - 1 end
+  repeat x = x + 1 until x > 3
+  local g = function() return ok and 1 end
+  goto done
+  ::done::
+  return x
+end
+M.m = function(self) if self then end end
+"#;
+
+const SCALA_SRC: &str = r#"object O {
+  def f(x: Int, ok: Boolean): Int = {
+    if (x > 0 && ok) { for (i <- 0 until x) {} } else if (x < 0 || !ok) { return -1 } else {}
+    while (x > 0) {}
+    val y = x match { case 1 => 2; case n if n > 2 => 3; case _ => 4 }
+    try { g() } catch { case e: Exception => () }
+    val c = (z: Int) => z > 1 && ok
+    y
+  }
+  def sig(): Unit
+}
+"#;
+
+const CPP_SRC: &str = r#"int f(int x, bool ok) {
+  if (x > 0 && ok) { for (int i = 0; i < x; i++) {} } else if (x < 0 || !ok) { return -1; } else { }
+  for (int v : xs) {}
+  do { x++; } while (x < 3);
+  try { g(); } catch (...) { }
+  int y = ok ? 1 : 2;
+  switch (x) { case 1: break; case 2: case 3: break; default: break; }
+  auto c = [&]() { return ok and x; };
+  goto end;
+  end:
+  return y;
+}
+int proto(int a);
+struct S { void m() { if (1) {} } };
+"#;
+
+const CSHARP_SRC: &str = r#"abstract class K {
+  int F(int x, bool ok) {
+    if (x > 0 && ok) { for (int i = 0; i < x; i++) {} } else if (x < 0 || !ok) { return -1; } else { }
+    foreach (var v in xs) {}
+    try { G(); } catch (Exception e) when (ok) { }
+    int y = ok ? 1 : 2; var z = o ?? p; x ??= 2;
+    switch (x) { case 1: break; case int n when n > 5: break; default: break; }
+    var w = x switch { 1 => 2, _ => 3 };
+    int Local() { if (ok) return 1; return 0; }
+    return y;
+  }
+  abstract void G();
+  int P() => x > 0 ? 1 : 0;
+}
+"#;
+
+const DART_SRC: &str = r#"int f(int x, bool ok) {
+  if (x > 0 && ok) { for (var i = 0; i < x; i++) {} } else if (x < 0 || !ok) { return -1; } else { }
+  while (x > 0) { x--; }
+  try { g(); } on FormatException { h(); } on Exception catch (e) { } catch (e) { }
+  var y = ok ? 1 : 2; var z = a ?? b;
+  switch (x) { case 1: break; default: break; }
+  var l = [if (ok) 1 else 2];
+  label: for (;;) { break label; }
+  return y;
+}
+abstract class K { void sig(); void m() { if (true) {} } }
+"#;
+
+const KOTLIN_SRC: &str = r#"fun f(x: Int, ok: Boolean): Int {
+    if (x > 0 && ok) { for (i in 0 until x) {} } else if (x < 0 || !ok) { return -1 } else { }
+    while (x > 0) {}
+    do { } while (x < 3)
+    val y = when (x) { 1 -> 2; 2, 3 -> 3; else -> 4 }
+    try { g() } catch (e: Exception) { } finally { }
+    val c = { v: Int -> v > 1 && ok }
+    val e = a ?: b
+    outer@ for (i in 0..1) { break@outer }
+    fun inner(): Int = 1
+    return y
+}
+interface I { fun sig() }
+"#;
+
+const SWIFT_SRC: &str = r#"func f(x: Int, ok: Bool) -> Int {
+    if x > 0 && ok { for i in 0..<x {} } else if x < 0 || !ok { return -1 } else { }
+    while x > 0 {}
+    repeat { } while x < 3
+    guard ok else { return 0 }
+    let y = ok ? 1 : 2
+    let z = a ?? b
+    switch x { case 1: break; case 2, 3: break; default: break }
+    do { try g() } catch { }
+    func inner() -> Int { return 1 }
+    return y
+}
+protocol P { func sig() }
+"#;
+
+const ELIXIR_SRC: &str = r#"defmodule M do
+  def f(x, ok) do
+    if x > 0 and ok do
+      for i <- 1..x, do: i
+    else
+      :neg
+    end
+    cond do
+      x > 1 -> 1
+      true -> 2
+    end
+    case x do
+      1 -> 1
+      n when n > 2 -> 2
+      _ -> 3
+    end
+    fun = fn z -> z && ok end
+    x || ok
+  end
+  def g(x)
+  defp p(x) when x > 0, do: x
+end
+"#;
+
+/// The metrics measure gives each indexed function symbol of a file (one parse of the indexed text), by target, and how
+/// many were declared without a body.
+fn measured_file(
+    store: &Store,
+    ws: &Workspace,
+    file: &str,
+) -> (std::collections::BTreeMap<String, Metrics>, usize) {
+    let symbols = store.symbols().unwrap();
+    let syms: Vec<&skim_core::model::SymbolFact> =
+        symbols.iter().filter(|s| s.file == file).collect();
+    let lang = store.get_file(file).unwrap().unwrap().language;
+    let text = std::fs::read_to_string(ws.abs_path(file).unwrap()).unwrap();
+    let m = measure(&lang, file, &text, &syms).unwrap();
+    assert!(
+        m.unparsed.is_empty() && m.unmatched.is_empty(),
+        "{file}: {m:?}"
+    );
+    let by_target = m
+        .metrics
+        .iter()
+        .map(|(id, x)| (skim::slice::target::display_target(id), *x))
+        .collect();
+    (by_target, m.bodyless)
+}
+
+fn mx(cyclomatic: u32, cognitive: u32, nesting: u32) -> Metrics {
+    Metrics {
+        cyclomatic,
+        cognitive,
+        nesting,
+    }
+}
+
+/// Every function symbol the index gives in each syntax language is measured where it starts; the counts are by hand.
+#[test]
+fn every_syntax_language_measures_its_indexed_function_symbols_by_hand_counts() {
+    let root = TmpDir::canonical("radar-languages");
+    for (path, text) in MEASURED_LANGUAGES {
+        write(&root, path, text);
+    }
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+
+    // python counts elif comprehensions match except and measures an inner def apart
+    let (m, bodyless) = measured_file(&store, &ws, "python/p.py");
+    // f: 1 + if, and, for, elif, or, conditional, for-in clause, if clause, while, except, case 1 (case _ is the
+    // default), the lambda's and = 13. Cognitive: if 1, and 1, for 1+1, elif 1, or 1, else 1, conditional 1,
+    // while 1, except 1+1, match 1, lambda's and 1 = 13. Nesting: for in if and except in while = 2.
+    assert_eq!(m["python/p.py:f"], mx(13, 13, 2), "python/p.py:f");
+    assert_eq!(m["python/p.py:f.inner"], mx(2, 1, 1), "python/p.py:f.inner");
+    assert_eq!((m.len(), bodyless), (2, 0), "python/p.py");
+    // java counts switch groups catches and labels and bodyless methods have no number
+    let (m, bodyless) = measured_file(&store, &ws, "java/K.java");
+    // f: 1 + if, &&, for, else if, ||, for-each, while, do, two catches, ?:, three non-default groups, the lambda's
+    // if, the labeled for = 17. Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, for-each 1, while 1, do 1,
+    // catches 1+1, ?: 1, switch 1, lambda if 1+1, for 1, break outer 1 = 18. Nesting 2.
+    assert_eq!(m["java/K.java:K.f"], mx(17, 18, 2), "java/K.java:K.f");
+    assert_eq!(m["java/K.java:K.K"], mx(1, 0, 0), "java/K.java:K.K");
+    assert_eq!((m.len(), bodyless), (2, 2), "java/K.java");
+    // rust counts match arms guards let else and labels not the question mark
+    let (m, bodyless) = measured_file(&store, &ws, "rust/f.rs");
+    // f: 1 + if, &&, for, else if, ||, while, loop, two non-default arms, the arm guard, closure &&, let-else, loop
+    // = 14. Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, while 1, loop 1, match 1, closure && 1,
+    // let-else 1, loop 1, break 'a 1 = 14. Nesting 2.
+    assert_eq!(m["rust/f.rs:f"], mx(14, 14, 2), "rust/f.rs:f");
+    assert_eq!(m["rust/f.rs:f.inner"], mx(2, 2, 1), "rust/f.rs:f.inner");
+    assert_eq!(m["rust/f.rs:T.d"], mx(2, 1, 1), "rust/f.rs:T.d");
+    assert_eq!(bodyless, 1, "rust/f.rs");
+    // ruby counts unless until modifiers when rescue and word operators
+    let (m, bodyless) = measured_file(&store, &ws, "ruby/k.rb");
+    // f: 1 + if, &&, the block's modifier if, elsif, ||, unless, ?:, while, until, two whens, rescue, modifier if,
+    // and, or = 16. Cognitive: if 1, && 1, block if 1+2 (block one deeper, inside if), elsif 1, || 1, else 1, unless
+    // 1, ?: 1, while 1, until 1, case 1, rescue 1, modifier if 1, and/or two runs 2 = 17. Nesting: the block's if 3.
+    assert_eq!(m["ruby/k.rb:K.f"], mx(16, 17, 3), "ruby/k.rb:K.f");
+    assert_eq!(m["ruby/k.rb:K.s"], mx(1, 0, 0), "ruby/k.rb:K.s");
+    assert_eq!(bodyless, 0, "ruby/k.rb");
+    // php counts elseif match null coalescing and arrow functions
+    let (m, bodyless) = measured_file(&store, &ws, "php/f.php");
+    // f: 1 + if, &&, for, elseif, ||, foreach, while, catch, ?:, ??, ??=, case 1, the match arm, fn's || = 15.
+    // Cognitive: if 1, && 1, for 1+1, elseif 1, || 1, else 1, foreach 1, while 1, catch 1, ?: 1, switch 1, match 1,
+    // fn's || 1 = 14. Nesting 2.
+    assert_eq!(m["php/f.php:f"], mx(15, 14, 2), "php/f.php:f");
+    assert_eq!(m["php/f.php:K.m"], mx(2, 1, 1), "php/f.php:K.m");
+    assert_eq!(bodyless, 1, "php/f.php");
+    // bash counts lists tests case items but not the catch all or strings
+    let (m, bodyless) = measured_file(&store, &ws, "bash/f.sh");
+    // 1 + if, &&, for, elif, ||, while, two case items (not *), [[ && ]] = 10. Cognitive: if 1, && 1, for 1+1, elif 1,
+    // || 1, else 1, while 1, case 1, && 1 = 10. Nesting 2.
+    assert_eq!(m["bash/f.sh:f"], mx(10, 10, 2), "bash/f.sh:f");
+    assert_eq!(bodyless, 0, "bash/f.sh");
+    // lua counts elseif repeat goto and measures an assigned function
+    let (m, bodyless) = measured_file(&store, &ws, "lua/f.lua");
+    // f: 1 + if, and, for, elseif, or, for, while, repeat, the function value's and = 10. Cognitive: if 1, and 1,
+    // for 1+1, elseif 1, or 1, else 1, for 1, while 1, repeat 1, and 1, goto 1 = 12. Nesting 2.
+    assert_eq!(m["lua/f.lua:f"], mx(10, 12, 2), "lua/f.lua:f");
+    assert_eq!(m["lua/f.lua:M.m"], mx(2, 1, 1), "lua/f.lua:M.m");
+    assert_eq!(bodyless, 0, "lua/f.lua");
+    // scala counts case clauses guards and catch cases
+    let (m, bodyless) = measured_file(&store, &ws, "scala/o.scala");
+    // f: 1 + if, &&, for, else if, ||, while, two non-default cases, the guard, the catch case, lambda && = 12.
+    // Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, while 1, match 1, catch 1, lambda && 1 = 11.
+    assert_eq!(m["scala/o.scala:O.f"], mx(12, 11, 2), "scala/o.scala:O.f");
+    assert_eq!(bodyless, 1, "scala/o.scala");
+    // cpp counts cases catch lambdas and word operators
+    let (m, bodyless) = measured_file(&store, &ws, "cpp/f.cpp");
+    // f: 1 + if, &&, for, else if, ||, range for, do, catch, ?:, three non-default cases, the lambda's and = 14.
+    // Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, range for 1, do 1, catch 1, ?: 1, switch 1, and 1,
+    // goto 1 = 14. Nesting 2.
+    assert_eq!(m["cpp/f.cpp:f"], mx(14, 14, 2), "cpp/f.cpp:f");
+    assert_eq!(m["cpp/f.cpp:S.m"], mx(2, 1, 1), "cpp/f.cpp:S.m");
+    assert_eq!(bodyless, 0, "cpp/f.cpp");
+    // csharp counts filters switch expressions and measures local functions apart
+    let (m, bodyless) = measured_file(&store, &ws, "csharp/K.cs");
+    // F: 1 + if, &&, for, else if, ||, foreach, catch, its filter, ?:, ??, ??=, two non-default sections, when,
+    // the non-discard arm, and the if of Local = 17. The index has no symbol for a local function, so Local counts in
+    // F one level deeper. Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, foreach 1, catch 1, ?: 1,
+    // switch 1, switch expression 1, Local's if 1+1 = 14. Nesting 2.
+    assert_eq!(m["csharp/K.cs:K.F"], mx(17, 14, 2), "csharp/K.cs:K.F");
+    assert!(!m.contains_key("csharp/K.cs:K.F.Local"));
+    assert_eq!(m["csharp/K.cs:K.P"], mx(2, 1, 1), "csharp/K.cs:K.P");
+    assert_eq!(bodyless, 1, "csharp/K.cs");
+    // dart counts on and catch handlers collection ifs and if null
+    let (m, bodyless) = measured_file(&store, &ws, "dart/f.dart");
+    // f: 1 + if, &&, for, else if, ||, while, three handlers, ?:, ??, case 1, the collection if, the labeled for = 15.
+    // Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, while 1, handlers 3, ?: 1, switch 1, collection if 1,
+    // its else 1, for 1, break label 1 = 17. Nesting 2.
+    assert_eq!(m["dart/f.dart:f"], mx(15, 17, 2), "dart/f.dart:f");
+    assert_eq!(m["dart/f.dart:K.m"], mx(2, 1, 1), "dart/f.dart:K.m");
+    assert_eq!(bodyless, 1, "dart/f.dart");
+    // kotlin counts when entries elvis and labeled jumps
+    let (m, bodyless) = measured_file(&store, &ws, "kotlin/f.kt");
+    // f: 1 + if, &&, for, else if, ||, while, do, two non-else entries, catch, lambda &&, ?:, for = 14. Cognitive:
+    // if 1, && 1, for 1+1, else if 1, || 1, else 1, while 1, do 1, when 1, catch 1, && 1, for 1, break@outer 1 = 14.
+    assert_eq!(m["kotlin/f.kt:f"], mx(14, 14, 2), "kotlin/f.kt:f");
+    assert_eq!(m["kotlin/f.kt:f.inner"], mx(1, 0, 0), "kotlin/f.kt:f.inner");
+    assert_eq!(bodyless, 1, "kotlin/f.kt");
+    // swift counts guard nil coalescing and switch entries
+    let (m, bodyless) = measured_file(&store, &ws, "swift/f.swift");
+    // f: 1 + if, &&, for, else if, ||, while, repeat, guard, ?:, ??, two non-default entries, catch = 14.
+    // Cognitive: if 1, && 1, for 1+1, else if 1, || 1, else 1, while 1, repeat 1, guard 1, ?: 1, switch 1, catch 1
+    // = 13. Nesting 2.
+    assert_eq!(m["swift/f.swift:f"], mx(14, 13, 2), "swift/f.swift:f");
+    assert_eq!(
+        m["swift/f.swift:f.inner"],
+        mx(1, 0, 0),
+        "swift/f.swift:f.inner"
+    );
+    assert_eq!(bodyless, 1, "swift/f.swift");
+    // elixir counts if cond case clauses and short circuits
+    let (m, bodyless) = measured_file(&store, &ws, "elixir/m.ex");
+    // f: 1 + if, and, for, cond's first clause, case 1 and the when clause, when, fn's &&, || = 10. Cognitive: if 1,
+    // and 1, for 1+1, else 1, cond 1, case 1, && 1, || 1 = 9. Nesting 2.
+    // p: the guard's when
+    assert_eq!(m["elixir/m.ex:M.f"], mx(10, 9, 2), "elixir/m.ex:M.f");
+    assert_eq!(m["elixir/m.ex:M.p"], mx(2, 0, 0), "elixir/m.ex:M.p");
+    assert_eq!(bodyless, 1, "elixir/m.ex");
+
+    // the radar measures the same symbols and names the bodyless ones instead of giving them a number
+    let (functions, bodyless) = MEASURED_LANGUAGES
+        .iter()
+        .map(|(p, _)| measured_file(&store, &ws, p))
+        .fold((0, 0), |(f, b), (m, n)| (f + m.len(), b + n));
+    let report = measured(&ws, &store);
+    assert_eq!(report.measured, functions);
+    assert_eq!(
+        report.unmeasured,
+        Unmeasured {
+            bodyless,
+            ..Unmeasured::default()
+        }
+    );
+}
+
+/// Every group of a run as (label, members).
+fn grouped(r: &RadarReport) -> Vec<(String, Vec<String>)> {
+    r.groups
+        .iter()
+        .map(|g| (g.label.clone(), g.members.clone()))
+        .collect()
+}
+
+/// The report of a tree indexed from nothing.
+fn fresh(root: &Path) -> RadarReport {
+    let store = open_database(":memory:").unwrap();
+    let ws = index(root, &store);
+    run(&ws, &store, "")
+}
+
+/// An argument that was not read never proves an option absent, whatever the type of the parameter it is passed to:
+/// peers write Config{TTL: n} where one passes a local that holds TTL and one a local another function filled.
+#[test]
+fn a_go_argument_not_read_never_proves_an_option_absent_in_any_kind_of_slot() {
+    for (i, slot) in ["Config", "any", "...Config", "...any", "Mode"]
+        .into_iter()
+        .enumerate()
+    {
+        let root = TmpDir::canonical(&format!("radar-go-slots-{i}"));
+        write(&root, "go.mod", "module example.com/orbit\n\ngo 1.22\n");
+        let mut go = format!(
+            "package orbit\n\ntype Config struct {{ TTL int; Key int }}\ntype Mode interface {{ flag() }}\n\nfunc (c Config) flag() {{}}\nfunc apply(c {slot}) {{}}\nfunc fill(c *Config) {{ c.TTL = 5 }}\n\n"
+        );
+        for (name, n) in ["A", "B", "C", "D", "E"].into_iter().zip(1..) {
+            go += &format!("func {name}(x int) {{ apply(Config{{TTL: {n}}}) }}\n");
+        }
+        go += "func Local(x int) {\n\tcfg := Config{TTL: 9}\n\tapply(cfg)\n}\nfunc Alias(x int) {\n\tcfg := Config{Key: 3}\n\tfill(&cfg)\n\tapply(cfg)\n}\nfunc Empty(x int) { apply(Config{}) }\n";
+        write(&root, "app.go", &go);
+        assert_eq!(support::skim(&root, &["index"]).code, 0);
+        let options: Vec<String> = lines(&fresh(&root))
+            .into_iter()
+            .filter(|l| l.contains("call-option"))
+            .collect();
+        // a concrete struct parameter lets the local be read: one more peer that passes TTL
+        let peers = if slot == "Config" { "6/6" } else { "5/5" };
+        assert_eq!(
+            options,
+            [format!(
+                "strong call-option app.go:Empty app.go:apply without TTL {peers}"
+            )],
+            "{slot}"
+        );
+        let out = support::skim(&root, &["radar", "siblings", "app.go:A", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        let missing: Vec<&str> = v["data"]["siblings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| divergences(s).iter().any(|d| d.contains("without TTL")))
+            .map(|s| s["target"].as_str().unwrap())
+            .collect();
+        assert_eq!(missing, ["app.go:Empty"], "{slot}: {}", out.stdout);
+        let partly = v["data"]["partlyCompared"].to_string();
+        assert!(
+            !v["data"]["compliant"].to_string().contains("Alias"),
+            "{slot}"
+        );
+        assert!(partly.contains("Alias"), "{slot}: {partly}");
+        assert_eq!(
+            partly.contains("Local"),
+            slot != "Config",
+            "{slot}: {partly}"
+        );
+    }
+}
+
+/// The same in python and TS: a positional argument may be the parameter peers name, a spread or a local may hold it.
+#[test]
+fn python_and_ts_arguments_not_read_never_prove_an_option_absent() {
+    let root = TmpDir::canonical("radar-opaque-args");
+    let mut py = String::from(
+        "class Job:\n    def run(self, x):\n        raise NotImplementedError\n\n    def save(self, x, timeout=0):\n        return x\n\n",
+    );
+    for (c, args) in [
+        ("A", "x, timeout=1"),
+        ("B", "x, timeout=2"),
+        ("C", "x, timeout=3"),
+        ("D", "x, timeout=4"),
+        ("Positional", "x, 5"),
+        ("Spread", "x, **self.kw"),
+        ("Star", "*x"),
+        ("Without", "x"),
+    ] {
+        py += &format!(
+            "class {c}(Job):\n    def run(self, x):\n        return self.save({args})\n\n"
+        );
+    }
+    write(&root, "jobs.py", &py);
+    support::radar_jobs_ts(&root);
+    let server = root.join("src/server.ts");
+    let mut ts = text_of(&server);
+    for (name, arg) in [("local", "opts"), ("spread", "{ retries: 1, ...opts }")] {
+        ts += &format!(
+            "export function {name}(req: any, res: any) {{\n  validate(req);\n  if (!allowed(req)) return;\n  const opts = {{ timeout: 5, retries: 2 }};\n  res.json(save(req, {arg}));\n}}\napp.post(\"/{name}\", {name});\n"
+        );
+    }
+    std::fs::write(&server, ts).unwrap();
+    let options: Vec<String> = lines(&fresh(&root))
+        .into_iter()
+        .filter(|l| l.contains("call-option"))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            "strong call-option src/server.ts:noTimeout src/store.ts:save without timeout 5/5",
+            "weak call-option jobs.py:Without.run jobs.py:Job.save without timeout 4/4",
+        ]
+    );
+}
+
+/// A package is its directory: packages that share a name are apart, in Python, TS and Go.
+#[test]
+fn packages_of_one_name_are_separate_groups_and_a_rebound_name_is_no_export() {
+    let root = TmpDir::canonical("radar-same-name");
+    for (i, d) in ["cat", "fox"].into_iter().enumerate() {
+        write(
+            &root,
+            &format!("{d}/tools/__init__.py"),
+            &format!(
+                "def foo(x: int) -> int:\n    return x + {i}1\n\n\ndef bar(x: int) -> int:\n    return x + {i}2\n"
+            ),
+        );
+        write(
+            &root,
+            &format!("ts/{d}/package.json"),
+            r#"{"name":"twin","main":"a.ts"}"#,
+        );
+        write(
+            &root,
+            &format!("ts/{d}/a.ts"),
+            &format!(
+                "export function one(x: number): number {{\n  return x + {i}3;\n}}\nexport function two(x: number): number {{\n  return x + {i}4;\n}}\n"
+            ),
+        );
+        write(
+            &root,
+            &format!("go/{d}/go.mod"),
+            "module example.com/twin\n\ngo 1.22\n",
+        );
+        write(
+            &root,
+            &format!("go/{d}/a.go"),
+            &format!(
+                "package twin\n\nfunc One(x int) int {{ return x + {i}5 }}\nfunc Two(x int) int {{ return x + {i}6 }}\n"
+            ),
+        );
+    }
+    write(
+        &root,
+        "scale/__init__.py",
+        "from .prom import foo, bar, xyz, reset, late\n\nreset = None\n",
+    );
+    write(
+        &root,
+        "scale/prom.py",
+        "def foo(x: int) -> int:\n    return x\n\n\ndef bar(x: int) -> int:\n    return x + 1\n\n\ndef xyz(x: int) -> int:\n    return x + 2\n\n\ndef reset(x: int) -> int:\n    return x + 3\n\n\ndef late(x: int) -> int:\n    return x + 4\n\n\nif foo(1):\n    late = None\n",
+    );
+    let r = fresh(&root);
+    let two = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+    assert_eq!(
+        grouped(&r),
+        [
+            (
+                "exports of package example.com/twin (go/cat), contract func(int) int".to_string(),
+                two("go/cat/a.go:One", "go/cat/a.go:Two")
+            ),
+            (
+                "exports of package example.com/twin (go/fox), contract func(int) int".into(),
+                two("go/fox/a.go:One", "go/fox/a.go:Two")
+            ),
+            (
+                "exports of package scale, contract (int) -> int".into(),
+                vec![
+                    "scale/prom.py:bar".into(),
+                    "scale/prom.py:foo".into(),
+                    "scale/prom.py:xyz".into()
+                ]
+            ),
+            (
+                "exports of package tools (cat/tools), contract (int) -> int".into(),
+                two("cat/tools/__init__.py:bar", "cat/tools/__init__.py:foo")
+            ),
+            (
+                "exports of package tools (fox/tools), contract (int) -> int".into(),
+                two("fox/tools/__init__.py:bar", "fox/tools/__init__.py:foo")
+            ),
+            (
+                "exports of package twin (ts/cat), contract (number) => number".into(),
+                two("ts/cat/a.ts:one", "ts/cat/a.ts:two")
+            ),
+            (
+                "exports of package twin (ts/fox), contract (number) => number".into(),
+                two("ts/fox/a.ts:one", "ts/fox/a.ts:two")
+            ),
+        ],
+        "{:?}",
+        r.omissions
+    );
+    assert!(
+        r.omissions.contains(&"exports of package scale: 2 name(s) bound more than once and 0 star import(s) of a module with a non-literal __all__: not read".to_string()),
+        "{:?}",
+        r.omissions
+    );
+}
+
+const CLI_FNS: &str = "export {};\nfunction audit() { return true }\nfunction alpha() { audit(); return 1; }\nfunction beta() { audit(); return 2; }\nfunction gamma() { audit(); return 3; }\nfunction delta() { return 4; }\n";
+
+/// A CLI name that is bound again holds something else; a map with one function under two commands is still a table.
+#[test]
+fn a_reassigned_cli_name_binds_nothing_and_one_function_may_serve_two_commands() {
+    let root = TmpDir::canonical("radar-cli-reassigned");
+    write(&root, "package.json", r#"{"name":"zebra"}"#);
+    let cmd = "program.command('one').action(alpha);\nprogram.command('two').action(beta);\nprogram.command('three').action(gamma);\nprogram.command('four').action(delta);\n";
+    let map = "const ops = { a: alpha, b: beta, c: gamma, d: delta";
+    for (f, text) in [
+        (
+            "reassign",
+            format!(
+                "import {{ program as orig }} from 'commander';\nlet program = orig;\nprogram = other;\n{cmd}"
+            ),
+        ),
+        (
+            "destructured",
+            format!(
+                "import {{ program as orig }} from 'commander';\nlet program = orig;\n({{ program }} = other);\n{cmd}"
+            ),
+        ),
+        (
+            "notcli",
+            format!("{map} }};\nlet job = process.argv[2];\njob = 'd';\nops[job]();\n"),
+        ),
+        (
+            "written",
+            format!("{map} }};\nops.a = other;\nops[process.argv[2]]();\n"),
+        ),
+        (
+            "alias",
+            format!("{map}, extra: alpha }};\nops[process.argv[2]]();\n"),
+        ),
+    ] {
+        write(&root, &format!("{f}.ts"), &format!("{CLI_FNS}{text}"));
+    }
+    let r = fresh(&root);
+    assert_eq!(
+        grouped(&r),
+        [(
+            "commands of object map ops (alias.ts:7)".to_string(),
+            ["alpha", "beta", "delta", "gamma"]
+                .map(|f| format!("alias.ts:{f}"))
+                .to_vec()
+        )]
+    );
+    assert!(
+        r.omissions.contains(&"written.ts: object map ops is indexed by command-line input and may be written to after its declaration (line 8): no command group".to_string())
+            && !r.omissions.iter().any(|o| o.contains("not one project function")),
+        "{:?}",
+        r.omissions
+    );
+}
+
+/// Commander commands built apart and given to .addCommand are peers like those of .command; what the file does not
+/// build with one name and one handler is counted.
+#[test]
+fn commands_given_to_add_command_are_peers_or_a_counted_omission() {
+    let root = TmpDir::canonical("radar-add-command");
+    write(&root, "package.json", r#"{"name":"zebra"}"#);
+    let main = "import { Command, createCommand } from 'commander';\nimport { made } from './made';\nconst program = new Command();\nprogram.addCommand(new Command('one').description('1').action(alpha));\nconst two = new Command('two');\ntwo.option('-x').action(beta);\nprogram.addCommand(two, { hidden: true });\nprogram.addCommand(createCommand('three').action(gamma)).addCommand(new Command().name('four').action(delta));\nconst group = new Command('group');\nconst sub = group.command('sub');\nsub.action(epsilon);\nprogram.addCommand(group);\nprogram.addCommand(made);\nclass Local { constructor(n: string) {} action(f: unknown) { return this } }\nprogram.addCommand(new Local('local').action(alpha) as any);\nprogram.addCommand(make('x'));\nprogram.addCommand(new Command(dyn).action(alpha));\nprogram.addCommand(new Command('bare'));\nconst twice = new Command('twice').action(alpha);\ntwice.action(beta);\nprogram.addCommand(twice);\n";
+    write(
+        &root,
+        "main.ts",
+        &format!("{CLI_FNS}function epsilon() {{ audit(); return 5; }}\n{main}"),
+    );
+    write(
+        &root,
+        "made.ts",
+        "import { Command } from 'commander';\nexport const made = new Command('made');\n",
+    );
+    // a class of the project's own, and a parameter that shadows the package's program
+    write(
+        &root,
+        "lookalike.ts",
+        &format!(
+            "{CLI_FNS}class Command {{ constructor(n: string) {{}} action(f: unknown) {{ return this }} addCommand(c: Command) {{ return this }} }}\nconst program = new Command('p');\nprogram.addCommand(new Command('a').action(alpha));\nprogram.addCommand(new Command('b').action(beta));\nprogram.addCommand(new Command('c').action(gamma));\n"
+        ),
+    );
+    write(
+        &root,
+        "shadow.ts",
+        &format!(
+            "{CLI_FNS}import {{ Command, program }} from 'commander';\nexport function wire(program: any) {{\n  program.addCommand(new Command('a').action(alpha));\n  program.addCommand(new Command('b').action(beta));\n  program.addCommand(new Command('c').action(gamma));\n}}\n"
+        ),
+    );
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    assert_eq!(
+        grouped(&r),
+        [(
+            "commands of commander (main.ts:11)".to_string(),
+            ["alpha", "beta", "delta", "epsilon", "gamma"]
+                .map(|f| format!("main.ts:{f}"))
+                .to_vec()
+        )]
+    );
+    assert_eq!(
+        lines(&r)
+            .into_iter()
+            .filter(|l| l.contains("missing"))
+            .collect::<Vec<_>>(),
+        ["strong missing-leading-call main.ts:delta main.ts:audit 4/4"]
+    );
+    // made (another file), Local (a class of the project's own), make('x') (a call), dyn (no static name), bare (no handler), twice (two handlers)
+    assert!(
+        r.omissions.contains(&"main.ts: 6 command(s) given to .addCommand are not built in the file with one static name and one handler: not bound".to_string()),
+        "{:?}",
+        r.omissions
+    );
+    // incremental equals fresh after a handler moves out of the chain
+    let file = root.join("main.ts");
+    let text = text_of(&file).replacen("two.option('-x').action(beta);", "two.option('-x');", 1);
+    std::fs::write(&file, text).unwrap();
+    let ws = index(&root, &store);
+    let incremental = run(&ws, &store, "");
+    assert_eq!(incremental, fresh(&root));
+    assert!(
+        !grouped(&incremental)[0]
+            .1
+            .contains(&"main.ts:beta".to_string())
+    );
+}
+
+/// A queue consumer and an HTTP handler are each registered once, and neither registration is a caller.
+#[test]
+fn queue_consumers_and_http_handlers_both_count_as_registrations_and_not_as_callers() {
+    let root = TmpDir::canonical("radar-registrations");
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"orbit","dependencies":{"bullmq":"5.0.0","express":"4.0.0"}}"#,
+    );
+    write(
+        &root,
+        "job.ts",
+        "import { Worker } from \"bullmq\";\nimport express from \"express\";\nfunction receive(data: any) { return data.id; }\nfunction web(req: any, resp: any) { return resp.send(req.path) }\nnew Worker('job', receive);\nexpress().get('/item', web);\nfunction a() { receive({id:1}); web(1,2) }\nfunction b() { receive({id:2}); web(3,4) }\n",
+    );
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let m = measured(&ws, &store);
+    let called: Vec<(&str, usize, usize)> = m
+        .called
+        .iter()
+        .map(|x| (x.target.as_str(), x.callers, x.registrations))
+        .collect();
+    assert_eq!(called, [("job.ts:receive", 2, 1), ("job.ts:web", 2, 1)]);
+}
+
+/// Functions that differ in name, comments and layout alone are one body: one vote in a peer group, one duplicate in
+/// hygiene; code that differs in a literal, or in the block a statement is in, is another body.
+#[test]
+fn one_body_under_several_names_is_one_vote_and_one_duplicate() {
+    let root = TmpDir::canonical("radar-same-body");
+    write(&root, "go.mod", "module example.com/helix\n\ngo 1.22\n");
+    let mut go = String::from("package helix\n\nfunc ping(x int) int { return x + 2 }\n\n");
+    for f in ["Alpha", "Beta", "Gamma", "Delta"] {
+        go += &format!("func {f}(x int) int {{\n\t// {f} is a copy\n\treturn ping(x)\n}}\n\n");
+    }
+    go += "func Epsilon(x int) int { return x - 1 }\n\ntype run struct{}\n\nfunc (run *run) run(s string) string {\n\tif s == \"a  b\" {\n\t\treturn s\n\t}\n\treturn \"\"\n}\n\nfunc (run *run) again(s string) string {\n\tif s == \"a  b\" {\n\t\treturn s\n\t}\n\treturn \"\"\n}\n\nfunc other(s string) string {\n\tif s == \"a b\" {\n\t\treturn s\n\t}\n\treturn \"\"\n}\n";
+    write(&root, "peers.go", &go);
+    write(
+        &root,
+        "a.py",
+        "def one(x):\n    if x:\n        x += 1\n        x += 2\n    return x\n\n\ndef two(x):  # a copy\n    if x:\n        x += 1\n\n        x += 2\n    return x\n\n\ndef three(x):\n    if x:\n        x += 1\n    x += 2\n    return x\n",
+    );
+    write(
+        &root,
+        "a.ts",
+        "export function one(x: number): string {\n  const r = /a b/;\n  return `v ${x} ${r}`;\n}\nexport function two(x: number): string {\n  /* a copy */ const r = /a b/;\n  return `v ${x} ${r}`;\n}\nexport function three(x: number): string {\n  const r = /a b/;\n  return `v  ${x} ${r}`;\n}\n",
+    );
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let r = run(&ws, &store, "");
+    let g = &r.groups[0];
+    assert_eq!(
+        (g.n, g.excluded.len(), g.members.clone()),
+        (
+            2,
+            3,
+            vec!["peers.go:Alpha".to_string(), "peers.go:Epsilon".into()]
+        )
+    );
+    assert_eq!(
+        lines(&r),
+        [
+            "weak duplicate a.py:one one body (5 lines) in 2 functions: a.py:one, a.py:two 2/2",
+            "weak duplicate a.ts:one one body (4 lines) in 2 functions: a.ts:one, a.ts:two 2/2",
+            "weak duplicate peers.go:Alpha one body (4 lines) in 4 functions: peers.go:Alpha, peers.go:Beta, peers.go:Delta, peers.go:Gamma 4/4",
+            "weak duplicate peers.go:run.again one body (6 lines) in 2 functions: peers.go:run.again, peers.go:run.run 2/2",
+        ]
+    );
+    // a file changed since it was indexed casts no vote and is named, not counted as another body
+    std::fs::write(root.join("a.py"), "def one(x):\n    return x\n").unwrap();
+    let r = run(&ws, &store, "");
+    assert!(
+        r.omissions.contains(
+            &"duplicates: 1 file(s) not compared (unreadable or changed since indexed)".to_string()
+        ),
+        "{:?}",
+        r.omissions
+    );
+    assert!(!lines(&r).iter().any(|l| l.contains("a.py")));
+}
+
+/// A functional option is the function called, not its name: a peer passing another package's Mul does not pass ours.
+#[test]
+fn options_of_one_name_from_two_packages_are_two_options() {
+    let root = TmpDir::canonical("radar-foreign-option");
+    write(&root, "go.mod", "module example.com/helix\n\ngo 1.22\n");
+    write(
+        &root,
+        "foreign/op.go",
+        "package foreign\n\nfunc Mul(n int) func(*int) { return func(x *int) { *x -= n } }\n",
+    );
+    let mut go = String::from(
+        "package helix\n\nimport \"example.com/helix/foreign\"\n\ntype Option func(*int)\n\nfunc mul(n int) Option { return func(x *int) { *x *= n } }\nfunc emit(x int, opts ...Option) int { return x }\n",
+    )
+    .replace("func mul", "func Mul");
+    for (n, f) in ["Alpha", "Beta", "Gamma", "Delta"].into_iter().enumerate() {
+        go += &format!("func {f}(x int) int {{ return emit(x, Mul({n})) }}\n");
+    }
+    go += "func Epsilon(x int) int { return emit(x, foreign.Mul(9)) }\nfunc Zeta(x int) int { return emit(x) }\n";
+    write(&root, "peers.go", &go);
+    let r = fresh(&root);
+    let options: Vec<String> = lines(&r)
+        .into_iter()
+        .filter(|l| l.contains("call-option"))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            "strong call-option peers.go:Epsilon peers.go:emit without peers.go:Mul 4/5",
+            "strong call-option peers.go:Zeta peers.go:emit without peers.go:Mul 4/5",
+        ]
+    );
+    let zeta = find(&r, Kind::CallOption, "peers.go:Zeta");
+    assert_eq!(zeta[0].counterexamples, ["peers.go:Epsilon"]);
+}
+
+const TEMPLATED: &str = "export function f(x: number): number {\n  const g = (y: number): string => {\n    return `a ${x} ${y}`;\n  };\n  return g(1).length;\n}\nexport const PREFIX: string = '/v1';\n";
+
+/// Code after a template with a substitution is code: an edit there is a change of its symbol for blast and radar
+/// change, and of the file's interface for the files that import it; comments, layout and a nested symbol's edit are
+/// no change of the function around them.
+#[test]
+fn an_edit_after_a_template_substitution_is_seen_by_the_index_blast_and_radar_change() {
+    let root = TmpDir::canonical("radar-template-hash");
+    write(&root, "package.json", r#"{"name":"tpl"}"#);
+    write(
+        &root,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"strict\":true,\"module\":\"esnext\",\"moduleResolution\":\"bundler\",\"target\":\"es2022\"},\"include\":[\"src\"]}\n",
+    );
+    write(&root, "src/core.ts", TEMPLATED);
+    write(
+        &root,
+        "src/use.ts",
+        "import { PREFIX, f } from './core';\nexport function url(n: number): string {\n  return PREFIX + f(n);\n}\n",
+    );
+    write(&root, ".gitignore", ".skim/\n");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&*root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "a"]);
+    let store = open_database(":memory:").unwrap();
+    let hash = |store: &Store| {
+        store
+            .get_symbol("src/core.ts#f")
+            .unwrap()
+            .unwrap()
+            .body_hash
+    };
+    // the files re-extracted after core.ts becomes text; the store then equals a fresh one
+    let edit = |text: &str| -> Vec<String> {
+        write(&root, "src/core.ts", text);
+        let ws = load_workspace(&root.to_string_lossy()).unwrap();
+        let r = index_workspace(&ws, &store, &Native).unwrap();
+        let fresh = open_database(":memory:").unwrap();
+        index(&root, &fresh);
+        assert_eq!(
+            store.dump().unwrap().to_json(),
+            fresh.dump().unwrap().to_json()
+        );
+        r.reextracted
+    };
+    edit(TEMPLATED);
+    let first = hash(&store);
+    assert!(edit(TEMPLATED).is_empty());
+    edit(&TEMPLATED.replace("  return g(1)", "  // why\n\n  return  g(1)"));
+    assert_eq!(hash(&store), first, "comments and layout");
+    edit(&TEMPLATED.replace("a ${x}", "b ${x}"));
+    assert_eq!(hash(&store), first, "the nested symbol's own edit");
+    let prefix = edit(&TEMPLATED.replace("'/v1'", "'/v2'"));
+    assert_eq!(prefix, ["src/core.ts", "src/use.ts"]);
+    edit(TEMPLATED);
+    let changed = TEMPLATED.replace("return g(1).length", "return 999 + x");
+    assert_eq!(edit(&changed), ["src/core.ts"]);
+    assert_ne!(hash(&store), first);
+
+    git(&["commit", "-q", "-am", "b"]);
+    let out = support::skim(&root, &["blast", "--base", "HEAD~1", "--json"]);
+    assert!(
+        out.stdout.contains("\"src/core.ts:f\"") && out.stdout.contains("\"modified\""),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+
+    // radar change: two callers gain a condition after their template, the function they call is not changed
+    let callers = |guard: &str| {
+        let mut s = String::from("import { f } from './core';\n");
+        for n in ["one", "two"] {
+            s += &format!(
+                "export function {n}(x: number): number {{\n  const g = (y: number): string => {{\n    return `{n} DD{{x}} DD{{y}}`;\n  }};\n  g(1);\n  {guard}return f(x);\n  return 0;\n}}\n"
+            );
+        }
+        s.replace("DD", "\u{24}")
+    };
+    write(&root, "src/callers.ts", &callers(""));
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "c"]);
+    write(&root, "src/callers.ts", &callers("if (x > 0) "));
+    git(&["commit", "-q", "-am", "d"]);
+    let out = support::skim(
+        &root,
+        &[
+            "radar", "change", "--base", "HEAD~1", "--head", "HEAD", "--json",
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let found = v["data"]["candidates"].as_array().unwrap();
+    assert!(
+        found.len() == 1
+            && found[0]["check"] == "change_shape"
+            && found[0]["target"] == "src/core.ts:f",
+        "{}",
+        out.stdout
+    );
+}
+
+/// A name that code outside tests assigns again does not say which function runs: it is no export. An assignment in a
+/// test does not count.
+#[test]
+fn functions_and_go_vars_assigned_again_are_no_exports() {
+    let root = TmpDir::canonical("radar-assigned-again");
+    write(&root, "js/package.json", r#"{"name":"js","main":"a.js"}"#);
+    write(
+        &root,
+        "js/a.js",
+        "export function one(x) { return x + 1 }\nexport function two(x) { return x + 2 }\nexport function gone(x) { return x + 3 }\nexport let held = (x) => x + 4;\nexport let kept = (x) => x + 5;\ngone = two;\nexport function set() { held = two }\n",
+    );
+    write(&root, "go/go.mod", "module example.com/kit\n\ngo 1.22\n");
+    write(
+        &root,
+        "go/internal/impl/i.go",
+        "package impl\n\nfunc A(x int) int { return x + 1 }\nfunc B(x int) int { return x + 2 }\nfunc C(x int) int { return x + 3 }\nfunc E(x int) int { return x + 4 }\nfunc F(x int) int { return x + 5 }\n",
+    );
+    write(
+        &root,
+        "go/kit.go",
+        "package kit\n\nimport \"example.com/kit/internal/impl\"\n\nvar A = impl.A\nvar B = impl.B\nvar C = impl.C\nvar E = impl.E\nvar F = impl.F\n\nfunc Swap() { B = nil }\nfunc D(x int) int { return x + 9 }\n",
+    );
+    write(
+        &root,
+        "go/use/u.go",
+        "package use\n\nimport \"example.com/kit\"\n\nfunc Set() { kit.C = nil }\nfunc Read() int { f := kit.A; return f(1) + kit.A(2) }\n",
+    );
+    write(
+        &root,
+        "go/use/v.go",
+        "package use\n\nimport k \"example.com/kit\"\n\nfunc Point() { p := &k.F; *p = nil }\n",
+    );
+    // another package's field of the same name is not the var
+    write(
+        &root,
+        "go/other/o.go",
+        "package other\n\ntype T struct{ A int }\n\nfunc Set(t *T) { t.A = 1 }\n",
+    );
+    write(
+        &root,
+        "go/kit_test.go",
+        "package kit\n\nimport \"testing\"\n\nfunc TestE(t *testing.T) { E = nil }\n",
+    );
+    let r = fresh(&root);
+    assert_eq!(
+        grouped(&r),
+        [
+            (
+                "exports of package example.com/kit, contract func(int) int".to_string(),
+                vec![
+                    "go/internal/impl/i.go:A".to_string(),
+                    "go/internal/impl/i.go:E".into(),
+                    "go/kit.go:D".into()
+                ]
+            ),
+            (
+                "exports of package js, contract (any) => any".into(),
+                vec![
+                    "js/a.js:kept".into(),
+                    "js/a.js:one".into(),
+                    "js/a.js:two".into()
+                ]
+            ),
+        ]
+    );
+    assert!(
+        r.omissions.contains(&"exports and commands: 5 function(s) that may be assigned again after their declaration: not members: go/kit.go:B, go/kit.go:C, go/kit.go:F, js/a.js:gone, js/a.js:held".to_string()),
+        "{:?}",
+        r.omissions
+    );
+}
+
+/// Radar about one member finds the copies the whole report finds, though it parses only the files that may hold one.
+#[test]
+fn radar_about_one_member_finds_the_same_copies_as_the_whole_report() {
+    let root = TmpDir::canonical("radar-member-copies");
+    write(
+        &root,
+        "a.ts",
+        "export function one(x: number): string {\n  const s = 'a  b';\n  return s + x;\n}\n",
+    );
+    write(
+        &root,
+        "b.ts",
+        "/** doc */\nexport function another(x: number): string { // said\n  const s =\n    'a  b';\n\n  /* why */ return s + x;\n}\nexport function near(x: number): string {\n  const s = 'a  b';\n  return x + s;\n}\n",
+    );
+    write(
+        &root,
+        "c.tsx",
+        "export function v(p: any) {\n  return <b>\n    don't\n    go\n  </b>;\n}\nexport function w(p: any) {\n  return <b>\n      don't\n      go</b>;\n}\n",
+    );
+    write(
+        &root,
+        "d.tsx",
+        "export function u(p: any) {\n  return <b>\n        don't\n        go\n</b>;\n}\n",
+    );
+    write(
+        &root,
+        "p.py",
+        "def f(x):\n    if x:\n        return 1\n    return 2\n",
+    );
+    write(
+        &root,
+        "q.py",
+        "def g(x):\n    # why\n    if x:\n\n        return 1\n    return 2\n",
+    );
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let whole = run(&ws, &store, "");
+    let tests = ws.config.tests();
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).ok();
+    let mut found = 0;
+    for s in store.symbols().unwrap().iter() {
+        let source = SourceView::new(&ws, &store);
+        let one = radar(
+            &store,
+            &CallGraph::new(&store),
+            &ws.config.radar,
+            &Inputs {
+                scope: &|_| true,
+                is_test: &|f| tests.why(f),
+                read: &read,
+                project: &|_| String::new(),
+                source: &source,
+                member: Some(&s.id),
+            },
+        )
+        .unwrap();
+        let mine: Vec<&String> = one.candidates.iter().map(|c| &c.subject).collect();
+        let target = skim::slice::target::display_target(&s.id);
+        let want: Vec<&String> = whole
+            .candidates
+            .iter()
+            .filter(|c| c.subject.ends_with(&target) || c.subject.contains(&format!("{target},")))
+            .map(|c| &c.subject)
+            .collect();
+        assert_eq!(mine, want, "{target}");
+        found += mine.len();
+    }
+    assert_eq!(found, 7);
+}
+
+const OPTIONS_GO: &str = "package o\n\ntype Option func(*int)\n\nfunc WithTTL(n int) Option { return func(p *int) { *p = n } }\nfunc WithKey(n int) Option { return func(p *int) { *p += n } }\nfunc call(x int, opts ...Option) {}\n";
+
+/// Eight functions that call with WithTTL and one that does what body says: whether it is claimed to lack WithTTL, is
+/// said to keep every property, and what is not compared.
+fn against_ttl_peers(tag: &str, more: &str, body: &str) -> (bool, bool, String) {
+    let root = TmpDir::canonical(&format!("radar-ttl-{tag}"));
+    write(&root, "go.mod", "module example.com/o\n\ngo 1.22\n");
+    let mut go = format!("{OPTIONS_GO}{more}");
+    for i in 0..8 {
+        go += &format!("func P{i}(x int) {{\n\tcall(x, WithTTL({i}))\n}}\n");
+    }
+    go += &format!("func Uses(x int) {{\n{body}}}\n");
+    write(&root, "a.go", &go);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let claimed = lines(&fresh(&root))
+        .iter()
+        .any(|l| l.contains("call-option a.go:Uses a.go:call without WithTTL"));
+    let out = support::skim(&root, &["radar", "siblings", "a.go:P1", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let uses = sibling(&v, "a.go:Uses");
+    let diverges =
+        uses.is_some_and(|u| divergences(u).iter().any(|d| d.contains("missing-option")));
+    assert_eq!(claimed, diverges, "{tag}: outliers and siblings disagree");
+    let compliant = v["data"]["compliant"].to_string().contains("a.go:Uses");
+    let partly = v["data"]["partlyCompared"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["target"] == "a.go:Uses");
+    let unread = [uses, partly]
+        .into_iter()
+        .flatten()
+        .map(|u| u["notCompared"].to_string())
+        .collect();
+    (claimed, compliant, unread)
+}
+
+/// Every call of the callee counts: the option is missing only when each call was read and none passes it.
+#[test]
+fn an_option_is_missing_only_when_every_call_was_read_and_none_passes_it() {
+    let mixed = "several calls, only some with the option";
+    for (tag, body, claimed, compliant, why) in [
+        (
+            "none",
+            "\tcall(x)\n\tcall(x, WithKey(1))\n",
+            true,
+            false,
+            "",
+        ),
+        (
+            "both",
+            "\tcall(x, WithTTL(1))\n\tcall(x, WithTTL(2))\n",
+            false,
+            true,
+            "",
+        ),
+        (
+            "second",
+            "\tcall(x)\n\tcall(x, WithTTL(4))\n",
+            false,
+            false,
+            mixed,
+        ),
+        (
+            "first",
+            "\tcall(x, WithTTL(4))\n\tcall(x)\n",
+            false,
+            false,
+            mixed,
+        ),
+        (
+            "unread",
+            "\tcall(x)\n\tcall(x, make2()...)\n",
+            false,
+            false,
+            "a value built by a call or another expression",
+        ),
+    ] {
+        let more = "func make2() []Option { return nil }\n";
+        let (c, k, n) = against_ttl_peers(&format!("calls-{tag}"), more, body);
+        assert_eq!((c, k), (claimed, compliant), "{tag}: {n}");
+        assert!(n.contains(why), "{tag}: {n}");
+    }
+}
+
+/// An option function counts as one option only when its body is seen to build it; a helper that may return another
+/// option is not compared, and an option proven beside it still counts.
+#[test]
+fn an_option_function_not_seen_to_build_its_option_is_not_compared() {
+    let unread = "an option function not seen to build its option";
+    for (tag, more, arg, claimed) in [
+        (
+            "closure",
+            "func Own() Option { return func(p *int) { *p = 7 } }\n",
+            "Own()",
+            true,
+        ),
+        (
+            "converted",
+            "func Own() Option { return Option(func(p *int) { *p = 7 }) }\n",
+            "Own()",
+            true,
+        ),
+        (
+            "branches",
+            "func Own(b bool) Option {\n\tif b {\n\t\treturn func(p *int) { *p = 1 }\n\t}\n\treturn func(p *int) { *p = 2 }\n}\n",
+            "Own(true)",
+            true,
+        ),
+        (
+            "returns-call",
+            "func Own() Option { return WithTTL(3) }\n",
+            "Own()",
+            false,
+        ),
+        (
+            "applies-call",
+            "func Own() Option { return func(p *int) { WithTTL(3)(p) } }\n",
+            "Own()",
+            false,
+        ),
+        (
+            "stored",
+            "var kept = WithTTL(3)\n\nfunc Own() Option { return kept }\n",
+            "Own()",
+            false,
+        ),
+        (
+            "applies-stored",
+            "var kept = WithTTL(3)\n\nfunc Own() Option { return func(p *int) { kept(p) } }\n",
+            "Own()",
+            false,
+        ),
+        (
+            "handed",
+            "func Own(o Option) Option { return o }\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "one-branch",
+            "func Own(b bool) Option {\n\tif b {\n\t\treturn WithTTL(1)\n\t}\n\treturn func(p *int) { *p = 2 }\n}\n",
+            "Own(true)",
+            false,
+        ),
+        (
+            "handed-closure",
+            "func Own(o Option) Option {\n\treturn func(p *int) {\n\t\t*p = 1\n\t\to(nil)\n\t}\n}\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "stored-branch",
+            "var kept = WithTTL(3)\n\nfunc Own(b bool) Option {\n\tif b {\n\t\treturn kept\n\t}\n\treturn func(p *int) { *p = 2 }\n}\n",
+            "Own(true)",
+            false,
+        ),
+        (
+            "copied-target",
+            "var kept = WithTTL(3)\n\nfunc Own() Option {\n\treturn func(p *int) {\n\t\td := *p\n\t\tkept(&d)\n\t\t*p = d\n\t}\n}\n",
+            "Own()",
+            false,
+        ),
+        (
+            "appended",
+            "type Set struct{ o []Option }\n\nvar kept = WithTTL(3)\n\nfunc Own(s *Set) Option { return func(p *int) { s.o = append(s.o, kept) } }\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "appended-parameter",
+            "type Set struct{ o []Option }\n\nfunc Own(s *Set, f func(*int)) Option { return func(p *int) { s.o = append(s.o, f) } }\n",
+            "Own(nil, WithTTL(3))",
+            false,
+        ),
+        (
+            "outer-local",
+            "var kept = WithTTL(3)\n\nfunc Own() Option {\n\tk := kept\n\treturn func(p *int) { k(p) }\n}\n",
+            "Own()",
+            false,
+        ),
+        (
+            "outer-local-held",
+            "type Set struct{ o Option }\n\nvar kept = WithTTL(3)\n\nfunc Own(s *Set) Option {\n\tk := kept\n\treturn func(p *int) { s.o = k }\n}\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "method",
+            "type Set struct{}\n\nfunc (s *Set) on(p *int) { WithTTL(3)(p) }\n\nfunc Own(s *Set) Option { return func(p *int) { s.on(p) } }\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "locals",
+            "type Level int\n\nfunc Own(n int) Option {\n\tm := max(n, 1)\n\treturn func(p *int) {\n\t\td := *p\n\t\td = int(Level(m)) + len(\"x\")\n\t\t*p = d\n\t}\n}\n",
+            "Own(1)",
+            true,
+        ),
+        (
+            "converted-hook",
+            "type Hook func(*int)\n\nfunc Own(h Hook) Option { return Option(h) }\n",
+            "Own(nil)",
+            false,
+        ),
+        (
+            "kept-hook",
+            "type Set struct{ h []Hook }\ntype Hook func(*int)\n\nfunc Own(s *Set, h Hook) Option { return func(p *int) { s.h = append(s.h, h) } }\n",
+            "Own(nil, nil)",
+            true,
+        ),
+        ("outside", "", "ext.Own()", false),
+    ] {
+        let more = if tag == "outside" {
+            "func use() { ext.Own() }\n"
+        } else {
+            more
+        };
+        let (c, k, n) =
+            against_ttl_peers(&format!("own-{tag}"), more, &format!("\tcall(x, {arg})\n"));
+        assert_eq!((c, k), (claimed, false), "{tag}: {n}");
+        assert!(
+            claimed || tag == "outside" || n.contains(unread),
+            "{tag}: {n}"
+        );
+    }
+    let (c, _, n) = against_ttl_peers(
+        "own-beside",
+        "func Own() Option { return WithKey(3) }\n",
+        "\tcall(x, WithTTL(4), Own())\n",
+    );
+    assert!(!c && !n.contains("options passed to a.go:call"), "{n}");
+}
+
+/// An object map is a command table only when every use of it is a proven read; an export is one function only when no
+/// form of assignment gives its name another.
+#[test]
+fn a_map_or_function_counts_only_when_its_uses_are_proven_reads() {
+    let root = TmpDir::canonical("radar-proven-reads");
+    write(&root, "package.json", r#"{"name":"z","main":"./m.ts"}"#);
+    let map = "const ops: any = { a: alpha, b: beta, c: gamma };\n";
+    let read = [
+        ("plain", ""),
+        (
+            "keys",
+            "for (const k of Object.keys(ops)) console.log(k);\n",
+        ),
+        (
+            "has",
+            "if (!('a' in ops) || !ops.hasOwnProperty('b') || !ops.a) throw 1;\n",
+        ),
+        (
+            "handed",
+            "function show(o: any) { return Object.entries(o).length; }\nshow(ops);\n",
+        ),
+        ("other", "const own: any = { ops: 1 };\nown.ops = 2;\n"),
+    ];
+    let written = [
+        ("del", "delete ops.a;\n"),
+        ("assign", "Object.assign(ops, { a: 5 });\n"),
+        ("define", "Object.defineProperty(ops, 'a', { value: 5 });\n"),
+        ("alias", "const o2 = ops;\no2.a = 5;\n"),
+        ("param", "wipe(ops);\nfunction wipe(o: any) { o.a = 5; }\n"),
+        ("elem", "ops['a'] = 5;\n"),
+        ("destr", "({ x: ops.a } = { x: 5 } as any);\n"),
+        ("forof", "for (ops.a of [1]) {}\n"),
+        ("held", "const box = { ops };\n"),
+        ("method", "ops.__defineGetter__('a', () => 5);\n"),
+    ];
+    for (n, s) in read.iter().chain(&written) {
+        write(
+            &root,
+            &format!("{n}.ts"),
+            &format!("{CLI_FNS}{map}{s}ops[process.argv[2]]();\n"),
+        );
+    }
+    // an exported map another file writes to
+    write(
+        &root,
+        "shared.ts",
+        &format!("{CLI_FNS}export {map}ops[process.argv[2]]();\n"),
+    );
+    write(
+        &root,
+        "writer.ts",
+        "import { ops } from './shared';\nops.a = 5;\n",
+    );
+    let mut m = String::new();
+    for (i, n) in ["one", "two", "a", "b", "c", "d", "e"]
+        .into_iter()
+        .enumerate()
+    {
+        m += &format!("export function {n}(x: number): number {{ return x + {i}; }}\n");
+    }
+    m += "// @ts-ignore\n[a] = [one];\n// @ts-ignore\n({ b } = { b: one });\n// @ts-ignore\n({ q: c } = { q: one });\n// @ts-ignore\nfor (d of [one]) {}\nfunction local(e: any) { e = one; return e; }\nlocal(two);\n";
+    write(&root, "m.ts", &m);
+    let r = fresh(&root);
+    let maps: Vec<String> = grouped(&r)
+        .into_iter()
+        .filter(|g| g.0.contains("object map"))
+        .map(|g| g.0)
+        .collect();
+    let mut want: Vec<String> = read
+        .iter()
+        .map(|(n, _)| format!("commands of object map ops ({n}.ts:7)"))
+        .collect();
+    want.sort();
+    assert_eq!(maps, want);
+    for (n, _) in &written {
+        assert!(
+            r.omissions
+                .iter()
+                .any(|o| o.starts_with(&format!("{n}.ts: object map ops is indexed"))),
+            "{n}: {:?}",
+            r.omissions
+        );
+    }
+    assert!(
+        r.omissions.contains(&"commands of object map ops (shared.ts:7): used in writer.ts:2, which may write to it: no command group".to_string()),
+        "{:?}",
+        r.omissions
+    );
+    let exports = &grouped(&r)
+        .into_iter()
+        .find(|g| g.0.starts_with("exports of package z"))
+        .unwrap()
+        .1;
+    assert_eq!(exports, &["m.ts:e", "m.ts:one", "m.ts:two"]);
+}
+
+/// A line break that ends a statement is part of a body; one that does not is layout.
+#[test]
+fn a_line_break_that_ends_a_statement_makes_another_body() {
+    let root = TmpDir::canonical("radar-line-ends");
+    write(
+        &root,
+        "a.ts",
+        "export function one(x: number) {\n  const y = x + 1;\n  return y;\n}\nexport function two(x: number) {\n  const y = x + 1;\n  return\n  y;\n}\nexport function three(x: number) {\n  const y = x\n    + 1;\n  return y;\n}\n",
+    );
+    write(
+        &root,
+        "a.rb",
+        "def one(x)\n  y = x\n  -y\nend\n\ndef two(x)\n  y = x -y\nend\n\ndef three(x)\n  y = x # said\n\n  -y\nend\n",
+    );
+    write(
+        &root,
+        "a.kt",
+        "fun one(x: Int): Any? {\n  val y = x + 1\n  return y\n}\nfun two(x: Int): Any? {\n  val y = x + 1\n  return\n  y\n}\nfun three(x: Int): Any? {\n\n  val y = x + 1\n  return y\n}\n",
+    );
+    let subjects: Vec<String> = fresh(&root)
+        .candidates
+        .into_iter()
+        .map(|c| c.subject)
+        .collect();
+    assert_eq!(
+        subjects,
+        [
+            "one body (4 lines) in 2 functions: a.kt:one, a.kt:three",
+            "one body (4 lines) in 2 functions: a.rb:one, a.rb:three",
+            "one body (4 lines) in 2 functions: a.ts:one, a.ts:three",
+        ]
+    );
+}
+
+/// Casts around an assignment target, at any level, do not hide it; a cast that only reads does not count.
+#[test]
+fn an_assignment_through_a_cast_is_an_assignment() {
+    let root = TmpDir::canonical("radar-cast-targets");
+    write(&root, "package.json", r#"{"name":"z","main":"./m.ts"}"#);
+    let mut m = String::new();
+    for (i, n) in ["one", "two", "a", "b", "c", "d", "e", "f"]
+        .into_iter()
+        .enumerate()
+    {
+        m += &format!("export function {n}(x: number): number {{ return x + {i}; }}\n");
+    }
+    m += "(a as any) = one;\n(<any>b) = one;\n(c satisfies any)++;\n([d as any] as any) = [one];\nfor ((e as any) of [one]) {}\n[(f as any)];\n(two as any)(1);\n";
+    write(&root, "m.ts", &m);
+    write(
+        &root,
+        "cli.ts",
+        &format!(
+            "{CLI_FNS}const ops: any = {{ a: alpha, b: beta, c: gamma }};\n([ops.a] as any) = [5];\nops[process.argv[2]]();\n"
+        ),
+    );
+    let r = fresh(&root);
+    assert_eq!(
+        grouped(&r),
+        [(
+            "exports of package z, contract (number) => number".to_string(),
+            vec!["m.ts:f".to_string(), "m.ts:one".into(), "m.ts:two".into()]
+        )],
+        "{:?}",
+        r.omissions
+    );
+}
+
+/// A map frozen where it is declared is the same table; one that is no const object literal is named.
+#[test]
+fn a_frozen_map_is_a_table_and_another_dispatched_value_is_an_omission() {
+    let root = TmpDir::canonical("radar-frozen-map");
+    write(&root, "package.json", r#"{"name":"z"}"#);
+    let map = "{ a: alpha, b: beta, c: gamma }";
+    for (n, decl) in [
+        ("frozen", format!("const ops: any = Object.freeze({map});")),
+        ("angle", format!("const ops = <any>{map};")),
+        ("sealed", format!("const ops: any = Object.seal({map});")),
+        ("loose", format!("let ops: any = {map};")),
+        (
+            "own",
+            format!(
+                "const Object = {{ freeze: (x: any) => ({{}}) }};\nconst ops: any = Object.freeze({map});"
+            ),
+        ),
+    ] {
+        write(
+            &root,
+            &format!("{n}.ts"),
+            &format!("{CLI_FNS}{decl}\nops[process.argv[2]]();\n"),
+        );
+    }
+    let r = fresh(&root);
+    let labels: Vec<String> = grouped(&r).into_iter().map(|g| g.0).collect();
+    assert_eq!(
+        labels,
+        [
+            "commands of object map ops (angle.ts:7)",
+            "commands of object map ops (frozen.ts:7)"
+        ]
+    );
+    for (n, line) in [("sealed", 7), ("loose", 7), ("own", 8)] {
+        let want = format!(
+            "{n}.ts: ops (line {line}) is indexed by command-line input but is not one const object literal: no command group"
+        );
+        assert!(r.omissions.contains(&want), "{want}: {:?}", r.omissions);
+    }
+}
+
+/// A write to an exported Go var counts however the file imports the package; vars declared in pairs or with a func type
+/// are exports, and one whose type says something else is named.
+#[test]
+fn go_vars_are_followed_through_every_import_and_every_form_of_declaration() {
+    let root = TmpDir::canonical("radar-go-var-forms");
+    write(&root, "go.mod", "module example.com/kit\n\ngo 1.22\n");
+    let mut imp = String::from("package impl\n\nfunc G[T any](x T) T { return x }\n");
+    for (i, n) in ["A", "B", "C", "D", "E", "F", "H", "I"]
+        .into_iter()
+        .enumerate()
+    {
+        imp += &format!("func {n}(x int) int {{ return x + {i} }}\n");
+    }
+    write(&root, "internal/impl/i.go", &imp);
+    write(
+        &root,
+        "kit.go",
+        "package kit\n\nimport \"example.com/kit/internal/impl\"\n\ntype Fn func(int) int\n\nvar A = impl.A\nvar B = impl.B\nvar C = impl.C\nvar D func(int) int = impl.D\nvar E, F = impl.E, (impl.F)\nvar H Fn = impl.H\nvar I any = impl.I\nvar J = func(x int) int { return x }\nvar K = impl.G[int]\n",
+    );
+    write(
+        &root,
+        "raw/r.go",
+        "package raw\n\nimport `example.com/kit`\n\nfunc Z() { kit.A = nil }\n",
+    );
+    write(
+        &root,
+        "twice/t.go",
+        "package twice\n\nimport (\n\ta \"example.com/kit\"\n\tb \"example.com/kit\"\n)\n\nfunc Y() int { return a.A(1) }\nfunc Z() { b.B = nil }\n",
+    );
+    write(
+        &root,
+        "escaped/e.go",
+        "package escaped\n\nimport \"example.com/k\\x69t\"\n\nfunc Z() { kit.C = nil }\n",
+    );
+    // the path in a comment is no import: x.D is another type's field
+    write(
+        &root,
+        "other/o.go",
+        "package other\n\n// not example.com/kit\ntype T struct{ D int }\n\nfunc Z(x *T) { x.D = 1 }\n",
+    );
+    let r = fresh(&root);
+    let members = grouped(&r)
+        .into_iter()
+        .find(|g| g.0.starts_with("exports of package example.com/kit,"))
+        .map(|g| g.1);
+    assert_eq!(
+        members,
+        Some(vec![
+            "internal/impl/i.go:D".to_string(),
+            "internal/impl/i.go:E".into(),
+            "internal/impl/i.go:F".into()
+        ]),
+        "{:?}",
+        r.omissions
+    );
+    for want in [
+        "exports and commands: 3 function(s) that may be assigned again after their declaration: not members: kit.go:A, kit.go:B, kit.go:C",
+        "exports of package example.com/kit: 4 exported var(s) hold a function literal, an instance of a generic function or a function under a named type: not grouped",
+    ] {
+        assert!(
+            r.omissions.iter().any(|o| o == want),
+            "{want}: {:?}",
+            r.omissions
+        );
+    }
+}
+
+/// Eight calls with lib.WithTTL and one that passes an option of o built from what it is given: whether the last is
+/// claimed to lack WithTTL. more are the files that make the case; src is o's code after its import of lib.
+fn against_lib_peers(tag: &str, module: &str, more: &[(&str, String)], src: &str) -> bool {
+    let root = TmpDir::canonical(&format!("radar-carry-{tag}"));
+    write(&root, "go.mod", &format!("module {module}\n\ngo 1.22\n"));
+    write(
+        &root,
+        "lib/lib.go",
+        "package lib\n\ntype Cfg struct {\n\tTTL, Key int\n\tOpts []Option\n\tAny any\n}\ntype Option func(*Cfg)\n\nfunc WithTTL(n int) Option { return func(c *Cfg) { c.TTL = n } }\nfunc Call(x int, opts ...Option) {}\n",
+    );
+    for (f, t) in more {
+        write(&root, f, t);
+    }
+    let (imports, body) = src.split_once("---\n").unwrap_or(("", src));
+    let mut go = format!("package o\n\nimport (\n\t\"{module}/lib\"\n{imports})\n\n{body}\n");
+    for i in 0..8 {
+        go += &format!("func P{i}(x int) {{\n\tlib.Call(x, lib.WithTTL({i}))\n}}\n");
+    }
+    write(&root, "o/o.go", &go);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let r = fresh(&root);
+    let claimed = lines(&r)
+        .iter()
+        .any(|l| l.contains("call-option o/o.go:Uses lib/lib.go:Call without WithTTL"));
+    if !claimed {
+        assert!(
+            r.omissions
+                .iter()
+                .any(|o| o.contains("1 an option function not seen to build its option")),
+            "{tag}: {:?}",
+            r.omissions
+        );
+    }
+    claimed
+}
+
+/// An option a parameter can bring in, in any part of its type, makes the option function unread; a type that cannot
+/// hold one keeps it compared.
+#[test]
+fn an_option_carried_inside_a_parameter_is_not_read() {
+    let conf = |module: &str| {
+        (
+            "conf/conf.go",
+            format!(
+                "package conf\n\nimport \"{module}/lib\"\n\ntype Settings struct {{\n\tKey  int\n\tMore []lib.Option\n}}\ntype Plain struct{{ Key int }}\n"
+            ),
+        )
+    };
+    let own = |ty: &str, param: &str, stmt: &str| {
+        format!(
+            "{ty}\n\nfunc Own({param}) lib.Option {{ return func(c *lib.Cfg) {{ {stmt} }} }}\nfunc Uses(x int) {{\n\tlib.Call(x, Own(given()))\n}}\n"
+        )
+    };
+    let settings = "type S struct { Key int; O []lib.Option }";
+    let add = "c.Opts = append(c.Opts, s.O...)";
+    let cases: &[(&str, &str, String, bool)] = &[
+        // no parameter brings these in: the body names an option of the package, or a local that holds one
+        (
+            "package-var",
+            "",
+            "var kept = lib.WithTTL(3)\n\nfunc Own() lib.Option { return func(c *lib.Cfg) { c.Opts = append(c.Opts, kept) } }\nfunc Uses(x int) {\n\tlib.Call(x, Own())\n}\n".into(),
+            false,
+        ),
+        (
+            "outer-local",
+            "",
+            "var kept = lib.WithTTL(3)\n\nfunc Own() lib.Option {\n\tk := kept\n\treturn func(c *lib.Cfg) { c.Opts = append(c.Opts, k) }\n}\nfunc Uses(x int) {\n\tlib.Call(x, Own())\n}\n".into(),
+            false,
+        ),
+        ("append", "", own(settings, "s S", add), false),
+        ("assign", "", own(settings, "s *S", "c.Opts = s.O"), false),
+        ("cfg", "", own("", "s *lib.Cfg", "c.Opts = s.Opts"), false),
+        (
+            "receiver-like",
+            "",
+            own(
+                "type In struct{ O lib.Option }\ntype S struct{ In }",
+                "s S",
+                "c.Opts = append(c.Opts, s.O)",
+            ),
+            false,
+        ),
+        (
+            "nested",
+            "",
+            own(
+                "type A struct{ B map[string][]B }\ntype B struct{ O lib.Option }",
+                "s A",
+                "c.Opts = append(c.Opts, s.B[\"k\"][0].O)",
+            ),
+            false,
+        ),
+        (
+            "map",
+            "",
+            own(
+                "",
+                "s map[string]lib.Option",
+                "c.Opts = append(c.Opts, s[\"k\"])",
+            ),
+            false,
+        ),
+        (
+            "generic",
+            "",
+            own(
+                "type Box[T any] struct{ V T }",
+                "s Box[lib.Option]",
+                "c.Opts = append(c.Opts, s.V)",
+            ),
+            false,
+        ),
+        (
+            "alias",
+            "",
+            own("type Os = []lib.Option", "s Os", "c.Opts = s"),
+            false,
+        ),
+        (
+            "field-func",
+            "",
+            own(
+                "type S struct{ F func(*lib.Cfg) }",
+                "s S",
+                "c.Opts[0] = s.F",
+            ),
+            false,
+        ),
+        (
+            "any-local",
+            "",
+            own("", "s any", "v := s; c.Opts = append(c.Opts, v)"),
+            false,
+        ),
+        (
+            "asserted",
+            "",
+            own("", "s any", "c.Opts[0] = s.(lib.Option)"),
+            false,
+        ),
+        (
+            "converted",
+            "",
+            own(
+                "type Hook func(*lib.Cfg)",
+                "s Hook",
+                "c.Opts[0] = lib.Option(s)",
+            ),
+            true,
+        ),
+        (
+            "standard-generic",
+            "\t\"sync/atomic\"\n---\n",
+            own("", "s *atomic.Pointer[lib.Option]", "c.Any = s"),
+            false,
+        ),
+        (
+            "other-package",
+            "\t\"example.com/k/conf\"\n---\n",
+            own("", "s conf.Settings", "c.Opts = s.More"),
+            false,
+        ),
+        (
+            "unread",
+            "\t\"example.com/k/gone\"\n---\n",
+            own("", "s gone.T", "c.Key = s.Key"),
+            false,
+        ),
+        (
+            "plain",
+            "",
+            own(
+                "type S struct { Key int; Names []string; M map[string]bool }",
+                "s S",
+                "c.Key = s.Key",
+            ),
+            true,
+        ),
+        (
+            "plain-package",
+            "\t\"example.com/k/conf\"\n---\n",
+            own("", "s conf.Plain", "c.Key = s.Key"),
+            true,
+        ),
+        (
+            "recursive",
+            "",
+            own(
+                "type S struct { Key int; Next *S; Kids []S }",
+                "s *S",
+                "c.Key = s.Next.Key",
+            ),
+            true,
+        ),
+        (
+            "duration",
+            "\t\"time\"\n---\n",
+            own("", "s time.Duration", "c.Key = int(s)"),
+            true,
+        ),
+        (
+            "client",
+            "\t\"net/http\"\n---\n",
+            own("", "s *http.Client", "c.Any = s"),
+            true,
+        ),
+        (
+            "versioned",
+            "\t\"math/rand/v2\"\n---\n",
+            own("", "s *rand.Rand", "c.Any = s"),
+            true,
+        ),
+        (
+            "hook",
+            "",
+            own("type Hook func(string)", "s Hook", "c.Any = s"),
+            true,
+        ),
+        (
+            "interface",
+            "",
+            own("type Log interface{ Print(string) }", "s Log", "c.Any = s"),
+            true,
+        ),
+        (
+            "generic-plain",
+            "",
+            own("type Box[T any] struct{ V T }", "s Box[int]", "c.Key = s.V"),
+            true,
+        ),
+    ];
+    for (tag, imports, src, claimed) in cases {
+        let got = against_lib_peers(
+            tag,
+            "example.com/k",
+            &[conf("example.com/k")],
+            &format!("{imports}{src}"),
+        );
+        // a conversion is covered in the package of the option type alone: here lib.Option(...) is no known callee
+        let want = *claimed && *tag != "converted";
+        assert_eq!(got, want, "{tag}");
+    }
+    // in the option type's own package a closure that converts another func type to an option is seen; one that only
+    // keeps the value builds its own option
+    for (tag, stmt, claimed) in [
+        (
+            "closure-converts",
+            "c.Opts = append(c.Opts, Option(h))",
+            false,
+        ),
+        ("closure-keeps", "c.Any = h", true),
+    ] {
+        let file = format!(
+            "package lib\n\ntype Hook func(*Cfg)\n\nfunc Own(h Hook) Option {{ return func(c *Cfg) {{ {stmt} }} }}\n"
+        );
+        let uses = "func Uses(x int) {\n\tlib.Call(x, lib.Own(lib.Hook(lib.WithTTL(3))))\n}\n";
+        let got = against_lib_peers(tag, "example.com/k", &[("lib/own.go", file)], uses);
+        assert_eq!(got, claimed, "{tag}");
+    }
+    // a module named without a dot, even like a standard package, is the project's own
+    for module in ["myapp", "log"] {
+        let src = format!(
+            "\t\"{module}/conf\"\n---\n{}",
+            own("", "s conf.Settings", "c.Opts = s.More")
+        );
+        assert!(
+            !against_lib_peers(&format!("dotless-{module}"), module, &[conf(module)], &src),
+            "{module}"
+        );
+    }
+}
+
+/// A type from outside the project cannot name the option type when the option type's own package imports its package;
+/// an import in a test or an ignored file proves nothing.
+#[test]
+fn an_outside_type_is_read_only_through_an_import_of_the_option_types_package() {
+    let own = |param: &str| {
+        format!(
+            "\t\"third.org/q\"\n---\nfunc Own(s {param}) lib.Option {{ return func(c *lib.Cfg) {{ c.Any = s }} }}\nfunc Uses(x int) {{\n\tlib.Call(x, Own(given()))\n}}\n"
+        )
+    };
+    let using = |clause: &str, head: &str, import: &str| {
+        format!("{head}package {clause}\n\nimport {import}\n\nvar _ q.T\n")
+    };
+    let q = "\"third.org/q\"";
+    for (tag, file, text, param, claimed) in [
+        ("imported", "lib/q.go", using("lib", "", q), "*q.T", true),
+        (
+            "raw",
+            "lib/q.go",
+            using("lib", "", "\u{60}third.org/q\u{60}"),
+            "*q.T",
+            true,
+        ),
+        (
+            "renamed",
+            "lib/q.go",
+            using("lib", "", &format!("z {q}")),
+            "*q.T",
+            true,
+        ),
+        (
+            "not-imported",
+            "lib/q.go",
+            "package lib\n".into(),
+            "*q.T",
+            false,
+        ),
+        (
+            "by-the-function-only",
+            "o/q.go",
+            using("o", "", q),
+            "*q.T",
+            false,
+        ),
+        (
+            "test-file",
+            "lib/q_test.go",
+            using("lib", "", q),
+            "*q.T",
+            false,
+        ),
+        (
+            "test-package",
+            "lib/q_test.go",
+            using("lib_test", "", q),
+            "*q.T",
+            false,
+        ),
+        (
+            "ignored",
+            "lib/q.go",
+            using("lib", "//go:build ignore\n\n", q),
+            "*q.T",
+            false,
+        ),
+        (
+            "main-beside",
+            "lib/a.go",
+            using("main", "", q),
+            "*q.T",
+            false,
+        ),
+        (
+            "argument",
+            "lib/q.go",
+            using("lib", "", q),
+            "q.Box[lib.Option]",
+            false,
+        ),
+    ] {
+        let got = against_lib_peers(
+            &format!("outside-{tag}"),
+            "example.com/k",
+            &[(file, text)],
+            &own(param),
+        );
+        assert_eq!(got, claimed, "{tag}");
+    }
+    // a test package whose file comes first does not stand for the package
+    let beside = [
+        ("lib/a_test.go", using("lib_test", "", q)),
+        ("lib/q.go", using("lib", "", q)),
+    ];
+    assert!(against_lib_peers(
+        "outside-test-first",
+        "example.com/k",
+        &beside,
+        &own("*q.T")
+    ));
+    // a required or vendored module may be named like a standard package
+    let log = own("*log.T")
+        .replace("third.org/q", "log/x")
+        .replace("*log.T", "*x.T");
+    let required = (
+        "go.mod",
+        "module example.com/k\n\ngo 1.22\n\nrequire log/x v1.0.0\n".to_string(),
+    );
+    assert!(!against_lib_peers(
+        "outside-required",
+        "example.com/k",
+        &[required],
+        &log
+    ));
+    let vendored = (
+        "vendor/log/x/x.go",
+        "package x\n\ntype T struct{}\n".to_string(),
+    );
+    assert!(!against_lib_peers(
+        "outside-vendored",
+        "example.com/k",
+        &[vendored],
+        &log
+    ));
 }
