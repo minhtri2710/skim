@@ -1,6 +1,8 @@
 //! The help text (kept in step with the commands in cli.rs).
 
 pub const USAGE: &str = r#"Usage: skim <command> [options]
+       skim help [command]
+       skim --version
 
 Commands:
   index [path]                                   Index the project into .skim/skim.db
@@ -237,7 +239,7 @@ pub fn recovery(command: Option<&str>) -> String {
             .map(|(_, n)| n)
     });
     format!(
-        "Usage: skim <command> [options]\n{}Commands: {}\nskim <command> --help shows one command; skim --help shows all\n",
+        "Usage: skim <command> [options]\n{}Commands: {}\nskim help <command> or skim <command> --help shows one command; skim help or skim --help shows all\n",
         closest.map_or(String::new(), |n| format!("Did you mean: skim {n}\n")),
         names.join(", ")
     )

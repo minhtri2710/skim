@@ -24,6 +24,41 @@ fn help_and_no_command_print_usage_with_distinct_exit_codes() {
 }
 
 #[test]
+fn version_and_help_answer_without_touching_the_project() {
+    let fx = Fixture::new("app");
+    let version = skim(&fx.root, &["--version"]);
+    assert_eq!(
+        (version.code, version.stdout.as_str()),
+        (0, concat!("skim ", env!("CARGO_PKG_VERSION"), "\n"))
+    );
+    let all = skim(&fx.root, &["--help"]);
+    let help = skim(&fx.root, &["help"]);
+    assert_eq!((help.code, &help.stdout), (0, &all.stdout));
+    let ctx = skim(&fx.root, &["context", "--help"]);
+    let help_ctx = skim(&fx.root, &["help", "context"]);
+    assert_eq!((help_ctx.code, &help_ctx.stdout), (0, &ctx.stdout));
+    let unknown = skim(&fx.root, &["help", "contxt"]);
+    assert_eq!(unknown.code, 2);
+    assert!(unknown.stdout.is_empty());
+    assert!(unknown.stderr.starts_with(
+        "skim: unknown command: contxt\nUsage: skim <command> [options]\nDid you mean: skim context\n"
+    ));
+    // malformed metadata calls fail with exit 2 and never run the command
+    for args in [
+        &["help", "context", "refs"][..],
+        &["help", "--json"],
+        &["--version=1"],
+        &["--version", "--json"],
+        &["--version", "index"],
+        &["install", "--version"],
+    ] {
+        let r = skim(&fx.root, args);
+        assert_eq!((r.code, r.stdout.is_empty()), (2, true), "{args:?}");
+    }
+    assert!(!fx.root.join(".skim").exists() && !fx.root.join(".mcp.json").exists());
+}
+
+#[test]
 fn usage_errors_exit_2_on_stderr_and_failures_of_gate_commands_exit_3() {
     let fx = Fixture::new("app");
     let unknown = skim(&fx.root, &["bogus"]);

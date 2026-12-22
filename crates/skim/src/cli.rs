@@ -976,7 +976,47 @@ fn run_index(args: &Args) -> Result<i32> {
     emit_plain(args, &ops::index_packet(&report))
 }
 
+/// `--version` and `help` answer from the binary alone: no workspace, index or telemetry, and never a command.
+fn is_metadata(args: &Args) -> bool {
+    args.has("version") || args.command.as_deref() == Some("help")
+}
+
+fn run_version(args: &Args) -> Result<i32> {
+    let bare = args.command.is_none()
+        && args.positionals.is_empty()
+        && args.flags.keys().all(|f| f == "version" || f == "root")
+        && matches!(args.flags.get("version"), Some(Flag::On));
+    if !bare {
+        return usage("--version takes no value, command or other option");
+    }
+    out(&format!("skim {VERSION}\n"));
+    Ok(0)
+}
+
+fn run_help(args: &Args) -> Result<i32> {
+    if args.flags.keys().any(|f| f != "help" && f != "root") || args.positionals.len() > 1 {
+        return usage("help takes at most one command and no other option");
+    }
+    let Some(command) = args.positionals.first() else {
+        out(USAGE);
+        return Ok(0);
+    };
+    match command_help(command) {
+        Some(help) => {
+            out(&help);
+            Ok(0)
+        }
+        None => usage(format!("unknown command: {command}")),
+    }
+}
+
 fn run(args: &Args) -> Result<i32> {
+    if args.has("version") {
+        return run_version(args);
+    }
+    if args.command.as_deref() == Some("help") {
+        return run_help(args);
+    }
     let Some(command) = args.command.as_deref() else {
         out(USAGE);
         return Ok(if args.has("help") { 0 } else { 2 });
@@ -1065,18 +1105,20 @@ pub fn main(argv: Vec<String>) -> i32 {
         }
         Ok(args) => match run(&args) {
             Ok(code) => (
-                Some(args.root.clone()),
+                (!is_metadata(&args)).then_some(args.root.clone()),
                 args.command.clone(),
                 Outcome::Ok,
                 code,
             ),
             Err(err) => {
-                let code = report_failure(
-                    args.command.as_deref().or(first_positional.as_deref()),
-                    &err,
-                );
+                let subject = if args.command.as_deref() == Some("help") {
+                    args.positionals.first().map(String::as_str)
+                } else {
+                    args.command.as_deref().or(first_positional.as_deref())
+                };
+                let code = report_failure(subject, &err);
                 (
-                    Some(args.root.clone()),
+                    (!is_metadata(&args)).then_some(args.root.clone()),
                     args.command.clone(),
                     Outcome::of(&err),
                     code,
