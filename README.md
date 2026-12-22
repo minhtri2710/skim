@@ -78,7 +78,7 @@ server that is missing or fails leaves the scope edges as they are and says so i
 Built-in side effects and entry points: TS/JS (pg, mysql2, Prisma, TypeORM, Mongoose, knex, drizzle,
 Redis, Kafka, AMQP, BullMQ, AWS SDK, fetch/axios/undici, node:fs, child_process; Express, Fastify, Koa,
 Hono, Next.js routes, NestJS controllers and message handlers), Python (requests/httpx, DB-API, SQLAlchemy,
-Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go (net/http, database/sql,
+Django ORM, boto3, kafka, celery; Flask, FastAPI, Django urls, celery tasks), Go (net/http, database/sql, os/exec,
 sarama/kafka-go; gin, echo, chi) and Java (Spring JdbcTemplate, RestTemplate, WebClient, KafkaTemplate;
 `@*Mapping`, `@KafkaListener`, `@RabbitListener`), Ruby (Rails routes, ActiveRecord, Sidekiq `perform_async`),
 PHP (Laravel `Route::*`, `DB::*`, Eloquent), C# (ASP.NET `[Http*]`/`[Route]`, `MapGet`..., `SaveChanges`,
@@ -375,27 +375,39 @@ absent at that ref.
 
 ## Radar
 
-`skim radar` compares peers: handlers of one entry-point kind in one project and language, or overrides of one
-method. Test files, generated files and duplicate bodies are excluded, and duplicates count as one voter. With at
+`skim radar` compares peers: handlers of one entry-point kind in one project and language, overrides of one
+method, a package's exports of one contract (TS/JS entry modules, Go packages, Python `__init__.py` and `__all__`),
+or the commands a bin switch, Commander (`.command`, and `.addCommand` of a command built in the same file), yargs or a
+map indexed by the command line binds. Test files and generated files are excluded. Functions that differ only in their
+name, comments or layout (except a line break that ends a statement) have one body and count as one voter. With at
 least 5 distinct members, it reports members that break what 80% of their peers do:
 - lead with a call (`missing-leading-call`, `late-leading-call`);
-- pass an option to a shared callee (`call-option`, for Python keywords and TS/JS object keys);
+- pass an option to a shared callee (`call-option`: Python keywords, TS/JS object keys, Go struct-literal fields and
+  functional options);
 - guard a shared call with a condition (`guard`);
 - make a call or reach an effect kind.
 
 Each candidate has its support k of n, counterexamples, confidence and the source lines of the member and of a
 peer. Candidates on edges below 0.85 confidence are hypotheses. The views are `peers` (groups and norms),
-`hygiene` (identical bodies) and `complexity`. Unsupported cases are listed as omissions. Radar results are
+`hygiene` (functions with one body apart from name, comments and layout) and `complexity` (cyclomatic, cognitive and nesting depth of function symbols in TS/JS,
+Python, Go, Java, Rust, Ruby, PHP, C#, C/C++, Bash, Kotlin, Swift, Scala, Dart, Elixir and Lua; a function without a
+measurable body is counted apart, never as 0). Go options are read only when the call, or a local built in
+straight-line code before it, shows them; otherwise they are unknown, with the reason (for one, a Go option function that
+uses a package constant, another package or a method is not compared). In any language, an argument that
+was not read never counts as a missing option, and every call of the callee in a function counts: when only some pass an
+option, it is reported as not compared. In rare Go forms Radar can still wrongly report an option as missing (see
+docs/specs/b-outliers.md). Unsupported cases are listed as omissions. Radar results are
 statistical anomalies: `skim check`, its gates and exit codes never use them. `radar.expected` in
 `.skim-rules.yaml` marks intended exceptions with a note.
 
 `skim radar siblings src/server.ts:create` propagates from an exemplar you confirmed. It compares the peers the facts
-relate to it: its entry-point group, the overrides of its base method, and the symbols wrapped by a decorator the
-project defines. It reports the peers that lack or break one of its verified properties: a call, the call it leads with,
+relate to it: the other members of each peer group it is in (entry points, overrides, package exports, commands) and
+the symbols wrapped by a decorator the project defines. It reports the peers that lack or break one of its verified properties: a call, the call it leads with,
 a guard or option of a call, the wrapper, or an effect it reaches. Each divergence has its status. A missing call or
 effect is inconclusive when the sibling's unresolved calls may reach it, and those calls are listed with their lines.
 Each diverging sibling's verified source is shown with the lines it rests on. Siblings that keep every property are
-counted. They are hypotheses, never findings or gates.
+listed; those with no divergence but a property that could not be read are listed apart, with what was not compared
+(JSON `partlyCompared`). They are hypotheses, never findings or gates.
 
 `skim radar --goal "missing authorization check"` ranks one view's candidates by a goal, offline. A candidate is
 ranked only when a goal word is in its claim (the call, option or effect it is about) or in its member (name,
