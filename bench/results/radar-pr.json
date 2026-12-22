@@ -1,0 +1,1120 @@
+{
+ "protocol": {
+  "rubricSha256": "e94ba33f0e6bba330e8f488fe8654f3e9e9d4e60ac608124289a51e046bdff7a",
+  "sampleSha256": "91d106ea596d3cf3bf7b9af377ee9dba328d244516ac522148929074816be49c"
+ },
+ "binaries": {
+  "baseline": {
+   "name": "skim-rx7",
+   "sha256": "0ac6e8920be21d8d2b5f65a73b9a71b123fca64ec8df453b13cd6911eaaf4d37"
+  },
+  "candidate": {
+   "name": "skim-rel",
+   "sha256": "5c2755616624794f4a08cff266fa2be8d808fe469ad55692f0b4d16cafce3560"
+  }
+ },
+ "prs": [
+  {
+   "repo": "yargs/yargs",
+   "number": 2675,
+   "source": "github",
+   "real": true,
+   "base": "aa68075f00fc97711b2086151298c911f4bdd203",
+   "head": "1341519c0a3755072325e1b70f8fbaedd54c4d5b",
+   "verified": {
+    "base": "aa68075f00fc97711b2086151298c911f4bdd203",
+    "head": "1341519c0a3755072325e1b70f8fbaedd54c4d5b"
+   },
+   "changedFiles": 2,
+   "sourceFiles": 2,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "spf13/cobra",
+   "number": 2397,
+   "source": "github",
+   "real": true,
+   "base": "746ef07158728502482cea9f880a6f4b21ef29a9",
+   "head": "ad460ea8f249db69c943a365fb84f3a59042d54e",
+   "verified": {
+    "base": "746ef07158728502482cea9f880a6f4b21ef29a9",
+    "head": "ad460ea8f249db69c943a365fb84f3a59042d54e"
+   },
+   "changedFiles": 3,
+   "sourceFiles": 2,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "spf13/cobra",
+   "number": 2390,
+   "source": "github",
+   "real": true,
+   "base": "85c12c2201a7d2bb8d2a731d41cfd8557a025c90",
+   "head": "f2878bab8c96afd6e36968af96343b35dbb82a82",
+   "verified": {
+    "base": "85c12c2201a7d2bb8d2a731d41cfd8557a025c90",
+    "head": "f2878bab8c96afd6e36968af96343b35dbb82a82"
+   },
+   "changedFiles": 1,
+   "sourceFiles": 1,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": []
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": []
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "uber-go/zap",
+   "number": 1591,
+   "source": "github",
+   "real": true,
+   "base": "bb1a55dd13257cf7cbd06b4146674c67ca614dea",
+   "head": "5ae580e125a8d47b8159e37a6e2e33a8f46c2e18",
+   "verified": {
+    "base": "bb1a55dd13257cf7cbd06b4146674c67ca614dea",
+    "head": "5ae580e125a8d47b8159e37a6e2e33a8f46c2e18"
+   },
+   "changedFiles": 2,
+   "sourceFiles": 2,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "uber-go/zap",
+   "number": 1589,
+   "source": "github",
+   "real": true,
+   "base": "3532124e52751881368f661fc4ba7a57dcd2bd42",
+   "head": "4892335e05f14bce8a98a69a577fcf3844a42623",
+   "verified": {
+    "base": "3532124e52751881368f661fc4ba7a57dcd2bd42",
+    "head": "4892335e05f14bce8a98a69a577fcf3844a42623"
+   },
+   "changedFiles": 2,
+   "sourceFiles": 2,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "uber-go/zap",
+   "number": 1587,
+   "source": "github",
+   "real": true,
+   "base": "5ae580e125a8d47b8159e37a6e2e33a8f46c2e18",
+   "head": "3532124e52751881368f661fc4ba7a57dcd2bd42",
+   "verified": {
+    "base": "5ae580e125a8d47b8159e37a6e2e33a8f46c2e18",
+    "head": "3532124e52751881368f661fc4ba7a57dcd2bd42"
+   },
+   "changedFiles": 2,
+   "sourceFiles": 2,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "uber-go/zap",
+   "number": 1580,
+   "source": "github",
+   "real": true,
+   "base": "40527448ed0312db8f638ca18fca68c5b322b290",
+   "head": "5bef1076ffac9019f626d4d8b1bd91697ec53fda",
+   "verified": {
+    "base": "40527448ed0312db8f638ca18fca68c5b322b290",
+    "head": "5bef1076ffac9019f626d4d8b1bd91697ec53fda"
+   },
+   "changedFiles": 6,
+   "sourceFiles": 1,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "5 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "5 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "pallets/click",
+   "number": 3929,
+   "source": "github",
+   "real": true,
+   "base": "4f776f287abe8ccccad8085ecfd8e1dbf33466f0",
+   "head": "656c391b60c93f2cb052967f7e9c66a8d678900d",
+   "verified": {
+    "base": "4f776f287abe8ccccad8085ecfd8e1dbf33466f0",
+    "head": "656c391b60c93f2cb052967f7e9c66a8d678900d"
+   },
+   "changedFiles": 14,
+   "sourceFiles": 7,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "7 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "2 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "7 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "2 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "pallets/click",
+   "number": 3924,
+   "source": "github",
+   "real": true,
+   "base": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+   "head": "4f776f287abe8ccccad8085ecfd8e1dbf33466f0",
+   "verified": {
+    "base": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+    "head": "4f776f287abe8ccccad8085ecfd8e1dbf33466f0"
+   },
+   "changedFiles": 24,
+   "sourceFiles": 18,
+   "runs": {
+    "baseline": {
+     "candidates": [
+      "3fb3755a645b",
+      "2317a3b7394a",
+      "cd34cae65a70",
+      "73f7dcfb11c8",
+      "0d5ae1968936"
+     ],
+     "unadjudicated": 0,
+     "omissions": [
+      "6 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "11 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [
+      "3fb3755a645b",
+      "2317a3b7394a",
+      "cd34cae65a70",
+      "73f7dcfb11c8",
+      "0d5ae1968936"
+     ],
+     "unadjudicated": 0,
+     "omissions": [
+      "6 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "11 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "pallets/click",
+   "number": 3921,
+   "source": "github",
+   "real": true,
+   "base": "e38188e9e205005d5af5f9e59df51904c984586a",
+   "head": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+   "verified": {
+    "base": "e38188e9e205005d5af5f9e59df51904c984586a",
+    "head": "08b803cf32ceb2ae6a772c62d5da42757a897d44"
+   },
+   "changedFiles": 10,
+   "sourceFiles": 9,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "4 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "4 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "pallets/click",
+   "number": 3920,
+   "source": "github",
+   "real": true,
+   "base": "8d0cd41bb5c36b792cc3a22d2c668472b8b9b079",
+   "head": "e38188e9e205005d5af5f9e59df51904c984586a",
+   "verified": {
+    "base": "8d0cd41bb5c36b792cc3a22d2c668472b8b9b079",
+    "head": "e38188e9e205005d5af5f9e59df51904c984586a"
+   },
+   "changedFiles": 33,
+   "sourceFiles": 18,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "15 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "14 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "15 changed file(s) are not indexed (no language facts): only their paths are seen",
+      "14 changed test file(s) are not judged; tests still count as implementations"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "encode/httpx",
+   "number": 3871,
+   "source": "github",
+   "real": true,
+   "base": "7cff5f79bc78649bbcd3fd9aa7a74c86e0f63016",
+   "head": "c894c553dbbc6ecc25843d9ea8159a1e826f01d3",
+   "verified": {
+    "base": "7cff5f79bc78649bbcd3fd9aa7a74c86e0f63016",
+    "head": "c894c553dbbc6ecc25843d9ea8159a1e826f01d3"
+   },
+   "changedFiles": 2,
+   "sourceFiles": 1,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "1 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    }
+   },
+   "failure": null
+  },
+  {
+   "repo": "encode/httpx",
+   "number": 3832,
+   "source": "github",
+   "real": true,
+   "base": "b5addb64f0161ff6bfe94c124ef76f6a1fba5254",
+   "head": "c34809e815221374e8b334fc39a21063daac921e",
+   "verified": {
+    "base": "b5addb64f0161ff6bfe94c124ef76f6a1fba5254",
+    "head": "c34809e815221374e8b334fc39a21063daac921e"
+   },
+   "changedFiles": 5,
+   "sourceFiles": 1,
+   "runs": {
+    "baseline": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "4 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    },
+    "candidate": {
+     "candidates": [],
+     "unadjudicated": 0,
+     "omissions": [
+      "4 changed file(s) are not indexed (no language facts): only their paths are seen"
+     ]
+    }
+   },
+   "failure": null
+  }
+ ],
+ "excluded": [
+  {
+   "repo": "tj/commander.js",
+   "number": 2710,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "tj/commander.js",
+   "number": 2704,
+   "reason": "cannot pin: single-parent commit not marked as the squash of this PR"
+  },
+  {
+   "repo": "tj/commander.js",
+   "number": 2310,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "tj/commander.js",
+   "number": 1814,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "tj/commander.js",
+   "number": 1549,
+   "reason": "cannot pin: single-parent commit not marked as the squash of this PR"
+  },
+  {
+   "repo": "yargs/yargs",
+   "number": 2685,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "yargs/yargs",
+   "number": 2683,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "yargs/yargs",
+   "number": 2682,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "yargs/yargs",
+   "number": 2676,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "spf13/cobra",
+   "number": 2607,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "spf13/cobra",
+   "number": 2599,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "spf13/cobra",
+   "number": 2429,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "uber-go/zap",
+   "number": 1581,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "pallets/click",
+   "number": 3918,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "encode/httpx",
+   "number": 3872,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "encode/httpx",
+   "number": 3836,
+   "reason": "no Go/TS/JS/Python source changed"
+  },
+  {
+   "repo": "encode/httpx",
+   "number": 3834,
+   "reason": "no Go/TS/JS/Python source changed"
+  }
+ ],
+ "candidates": [
+  {
+   "id": "3fb3755a645b",
+   "repo": "pallets/click",
+   "number": 3924,
+   "check": "unneeded_compat_shim",
+   "target": "src/click/core.py:Parameter.__init_subclass__",
+   "claims": [
+    "src/click/core.py:Parameter.__init_subclass__ is newly marked deprecated and kept"
+   ],
+   "cited": [
+    "src/click/core.py:2795"
+   ]
+  },
+  {
+   "id": "2317a3b7394a",
+   "repo": "pallets/click",
+   "number": 3924,
+   "check": "unneeded_compat_shim",
+   "target": "src/click/core.py:Parameter.consume_value",
+   "claims": [
+    "src/click/core.py:Parameter.consume_value is newly marked deprecated and kept"
+   ],
+   "cited": [
+    "src/click/core.py:3092"
+   ]
+  },
+  {
+   "id": "cd34cae65a70",
+   "repo": "pallets/click",
+   "number": 3924,
+   "check": "accommodation_layer_workaround",
+   "target": "src/click/core.py:Command._parse_args",
+   "claims": [
+    "src/click/core.py:Command._parse_args is added over unchanged src/click/core.py:iter_params_for_processing: 1 caller(s) now call it instead"
+   ],
+   "cited": [
+    "src/click/core.py:1385",
+    "src/click/core.py:1383"
+   ]
+  },
+  {
+   "id": "73f7dcfb11c8",
+   "repo": "pallets/click",
+   "number": 3924,
+   "check": "accommodation_layer_workaround",
+   "target": "src/click/core.py:Parameter._consume_value",
+   "claims": [
+    "src/click/core.py:Parameter._consume_value is added over unchanged src/click/core.py:Context._default_map_has: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._consume_value is added over unchanged src/click/core.py:Context.lookup_default: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._consume_value is added over unchanged src/click/core.py:Parameter.get_default: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._consume_value is added over unchanged src/click/core.py:Parameter.value_from_envvar: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._consume_value is added over unchanged src/click/types.py:ParamType.split_envvar_value: 1 caller(s) now call it instead"
+   ],
+   "cited": [
+    "src/click/core.py:3097",
+    "src/click/core.py:3095"
+   ]
+  },
+  {
+   "id": "0d5ae1968936",
+   "repo": "pallets/click",
+   "number": 3924,
+   "check": "accommodation_layer_workaround",
+   "target": "src/click/core.py:Parameter._handle_parse_result",
+   "claims": [
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/core.py:Context.get_parameter_source: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/core.py:Context.set_parameter_source: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/core.py:Parameter.process_value: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/core.py:_format_deprecated_suffix: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/core.py:augment_usage_errors: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/termui.py:style: 1 caller(s) now call it instead",
+    "src/click/core.py:Parameter._handle_parse_result is added over unchanged src/click/utils.py:echo: 1 caller(s) now call it instead"
+   ],
+   "cited": [
+    "src/click/core.py:3375",
+    "src/click/core.py:3373"
+   ]
+  }
+ ],
+ "labels": {
+  "first": [
+   {
+    "candidate": "3fb3755a645b",
+    "label": "F",
+    "rationale": "The hook itself is not deprecated. It issues warnings about subclasses overriding two other members, and the cited line belongs to the older warning about human_readable_name, which the base already had.",
+    "read": [
+     "head/src/click/core.py:2785-2807",
+     "base/src/click/core.py:2392-2393"
+    ]
+   },
+   {
+    "candidate": "2317a3b7394a",
+    "label": "V",
+    "rationale": "The method does gain a deprecation warning and stays. The PR documents the deprecation, tests it and still honours subclass overrides, so keeping the public method for a transition is deliberate and leaves a reviewer nothing to act on.",
+    "read": [
+     "head/src/click/core.py:3077-3095",
+     "head/src/click/core.py:3398-3401",
+     "base/src/click/core.py:2668",
+     "head/docs/upgrade-guides.md:21",
+     "head/tests/test_deprecations.py:102-135"
+    ]
+   },
+   {
+    "candidate": "cd34cae65a70",
+    "label": "F",
+    "rationale": "The rerouting is real, but the stated zero direct callers left is wrong: a test still calls the wrapped function directly. The private method is also the rewritten body of the public one rather than a layer over that helper.",
+    "read": [
+     "head/src/click/core.py:1382-1423",
+     "head/tests/test_commands.py:417"
+    ]
+   },
+   {
+    "candidate": "73f7dcfb11c8",
+    "label": "F",
+    "rationale": "The rerouting is real, but the caller counts are too low for two of the five wrapped symbols: get_default is also called on a parameter in Context.invoke, and lookup_default is called directly by tests.",
+    "read": [
+     "head/src/click/core.py:3077-3142",
+     "head/src/click/core.py:906",
+     "head/src/click/core.py:3859",
+     "head/tests/test_defaults.py:199",
+     "head/tests/test_defaults.py:216-217"
+    ]
+   },
+   {
+    "candidate": "0d5ae1968936",
+    "label": "F",
+    "rationale": "The rerouting is real, but several counts of direct callers left are too low: tests call process_value on parameters directly, one test caller of get_parameter_source is missed, and the hundreds of echo calls in tests are not counted.",
+    "read": [
+     "head/src/click/core.py:3343-3426",
+     "head/tests/test_arguments.py:640-644",
+     "head/tests/test_options.py:3456",
+     "head/tests/test_basic.py:16"
+    ]
+   }
+  ],
+  "second": [
+   {
+    "candidate": "3fb3755a645b",
+    "label": "F",
+    "rationale": "The cited warning already existed and concerns a property override. The new warning concerns a different override, not deprecation of the subclass hook itself.",
+    "read": [
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2383",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2393",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:2785",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:2795",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:2799",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:2805"
+    ]
+   },
+   {
+    "candidate": "2317a3b7394a",
+    "label": "V",
+    "rationale": "The retained method now warns and delegates, while parsing deliberately honors existing subclass overrides. A test checks that an override can still change the result, so removing this bridge would break supported behavior.",
+    "read": [
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2668",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2692",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2936",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3077",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3082",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3092",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3095",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3398",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3401",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_deprecations.py:102",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_deprecations.py:122",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_deprecations.py:135"
+    ]
+   },
+   {
+    "candidate": "cd34cae65a70",
+    "label": "F",
+    "rationale": "The parsing call moved into the private method, but a command test still calls the ordering function directly. Zero remaining callers holds only if tests are excluded, a restriction not stated in the finding.",
+    "read": [
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:170",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:1390",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:1397",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:173",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:1383",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:1385",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:1423",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_commands.py:417"
+    ]
+   },
+   {
+    "candidate": "73f7dcfb11c8",
+    "label": "F",
+    "rationale": "The lookup moved as described, but two other methods still call the parameter default getter, not one. Context invocation requests a parameter default and the option override explicitly calls its parent implementation.",
+    "read": [
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:918",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2632",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2668",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2709",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:3394",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:906",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3044",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3095",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3097",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3139",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3506",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3837",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3859"
+    ]
+   },
+   {
+    "candidate": "0d5ae1968936",
+    "label": "F",
+    "rationale": "Outside the new handler only two library callers query the parameter source, not nine. Counting tests would contradict the claimed two remaining styling callers, since tests call the styling function in addition to both library callers.",
+    "read": [
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2913",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2932",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2935",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2941",
+     "target/arch/full/rz/pr/snap/click-08b803cf32ceb2ae6a772c62d5da42757a897d44/src/click/core.py:2955",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:1849",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:1877",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3373",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3375",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3394",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/core.py:3422",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/shell_completion.py:651",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/src/click/termui.py:809",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_testing.py:269",
+     "target/arch/full/rz/pr/snap/click-4f776f287abe8ccccad8085ecfd8e1dbf33466f0/tests/test_testing.py:276"
+    ]
+   }
+  ],
+  "final": [
+   {
+    "candidate": "3fb3755a645b",
+    "label": "F",
+    "rationale": "The hook itself is not deprecated. It issues warnings about subclasses overriding two other members, and the cited line belongs to the older warning about human_readable_name, which the base already had.",
+    "read": [
+     "head/src/click/core.py:2785-2807",
+     "base/src/click/core.py:2392-2393"
+    ]
+   },
+   {
+    "candidate": "2317a3b7394a",
+    "label": "V",
+    "rationale": "The method does gain a deprecation warning and stays. The PR documents the deprecation, tests it and still honours subclass overrides, so keeping the public method for a transition is deliberate and leaves a reviewer nothing to act on.",
+    "read": [
+     "head/src/click/core.py:3077-3095",
+     "head/src/click/core.py:3398-3401",
+     "base/src/click/core.py:2668",
+     "head/docs/upgrade-guides.md:21",
+     "head/tests/test_deprecations.py:102-135"
+    ]
+   },
+   {
+    "candidate": "cd34cae65a70",
+    "label": "F",
+    "rationale": "The rerouting is real, but the stated zero direct callers left is wrong: a test still calls the wrapped function directly. The private method is also the rewritten body of the public one rather than a layer over that helper.",
+    "read": [
+     "head/src/click/core.py:1382-1423",
+     "head/tests/test_commands.py:417"
+    ]
+   },
+   {
+    "candidate": "73f7dcfb11c8",
+    "label": "F",
+    "rationale": "The rerouting is real, but the caller counts are too low for two of the five wrapped symbols: get_default is also called on a parameter in Context.invoke, and lookup_default is called directly by tests.",
+    "read": [
+     "head/src/click/core.py:3077-3142",
+     "head/src/click/core.py:906",
+     "head/src/click/core.py:3859",
+     "head/tests/test_defaults.py:199",
+     "head/tests/test_defaults.py:216-217"
+    ]
+   },
+   {
+    "candidate": "0d5ae1968936",
+    "label": "F",
+    "rationale": "The rerouting is real, but several counts of direct callers left are too low: tests call process_value on parameters directly, one test caller of get_parameter_source is missed, and the hundreds of echo calls in tests are not counted.",
+    "read": [
+     "head/src/click/core.py:3343-3426",
+     "head/tests/test_arguments.py:640-644",
+     "head/tests/test_options.py:3456",
+     "head/tests/test_basic.py:16"
+    ]
+   }
+  ]
+ },
+ "scores": {
+  "coverage": {
+   "sampled": 30,
+   "eligible": 13,
+   "analyzed": 13,
+   "changedFiles": 106,
+   "changedSourceFiles": 66
+  },
+  "agreement": {
+   "n": 5,
+   "same": 5,
+   "raw": 1,
+   "kappa": 1
+  },
+  "baseline": {
+   "adjudicated": 5,
+   "unadjudicated": 0,
+   "judgedFiles": 30,
+   "zeroCandidatePrs": 12,
+   "claimBeyondInterval": false,
+   "first": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   },
+   "second": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   },
+   "final": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   }
+  },
+  "candidate": {
+   "adjudicated": 5,
+   "unadjudicated": 0,
+   "judgedFiles": 30,
+   "zeroCandidatePrs": 12,
+   "claimBeyondInterval": false,
+   "first": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   },
+   "second": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   },
+   "final": {
+    "counts": {
+     "F": 4,
+     "V": 1,
+     "M": 0,
+     "D": 0,
+     "I": 0
+    },
+    "structural": {
+     "hits": 1,
+     "of": 5,
+     "value": 0.2,
+     "wilson95": [
+      0.036,
+      0.624
+     ]
+    },
+    "meaningful": {
+     "hits": 0,
+     "of": 5,
+     "value": 0,
+     "wilson95": [
+      0,
+      0.434
+     ]
+    },
+    "worstCase": {
+     "structural": {
+      "hits": 1,
+      "of": 5,
+      "value": 0.2,
+      "wilson95": [
+       0.036,
+       0.624
+      ]
+     },
+     "meaningful": {
+      "hits": 0,
+      "of": 5,
+      "value": 0,
+      "wilson95": [
+       0,
+       0.434
+      ]
+     }
+    }
+   }
+  }
+ }
+}
