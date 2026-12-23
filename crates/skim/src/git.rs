@@ -1,6 +1,9 @@
 //! git subprocess helpers (src/git.ts).
 
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
@@ -131,6 +134,27 @@ impl Hardened {
         }
     }
 
+    /// git that stops at a time or output limit instead of running on. Its exit code is the caller's to read: git grep
+    /// exits 1 when nothing matches, and prints what it could not read to stderr without failing. It fetches nothing: an
+    /// object a partial clone lacks is unreadable (GIT_NO_LAZY_FETCH; a git that does not know it is allowed no
+    /// transport either).
+    pub fn bounded(
+        &self,
+        args: &[&str],
+        time: Duration,
+        bytes: usize,
+    ) -> Result<Bounded, GitError> {
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .current_dir(&self.cwd);
+        bounded(command, time, bytes).map_err(|e| GitError::Spawn(e.to_string()))
+    }
+
     fn git_with(
         &self,
         args: &[&str],
@@ -147,6 +171,98 @@ impl Hardened {
             GitError::Failed(format!("git {} failed: {stderr}", args.join(" ")))
         })
     }
+}
+
+/// What a bounded process wrote.
+#[derive(Debug)]
+pub struct Bounded {
+    /// Its stdout; whole lines only when it was stopped.
+    pub stdout: String,
+    /// Its trimmed stderr, cut to MAX_STDERR.
+    pub stderr: String,
+    /// Its exit code; None when a limit stopped it or a signal ended it.
+    pub code: Option<i32>,
+    /// Which limit stopped it.
+    pub stopped: Option<&'static str>,
+}
+
+const MAX_STDERR: usize = 4096;
+
+/// Runs a process until it ends, the time is up or it has written more than bytes, and reaps it. Both pipes are read at
+/// once, so neither can fill up and hold it.
+fn bounded(mut command: Command, time: Duration, bytes: usize) -> std::io::Result<Bounded> {
+    let deadline = Instant::now() + time;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (done, ended) = mpsc::channel();
+    let read = |mut pipe: Box<dyn Read + Send>, keep: usize, stop: bool| {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let (out, done) = (kept.clone(), done.clone());
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 65536];
+            let mut over = false;
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let mut out = out.lock().expect("no panic while held");
+                let room = keep - out.len();
+                out.extend_from_slice(&chunk[..n.min(room)]);
+                // stderr is read on past what is kept
+                if n > room && stop {
+                    over = true;
+                    break;
+                }
+            }
+            let _ = done.send(over);
+        });
+        kept
+    };
+    let stdout = read(Box::new(child.stdout.take().expect("piped")), bytes, true);
+    let stderr = read(
+        Box::new(child.stderr.take().expect("piped")),
+        MAX_STDERR,
+        false,
+    );
+    let mut stopped = None;
+    for _ in 0..2 {
+        match ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(false) => {}
+            Ok(true) => {
+                stopped = Some("output");
+                break;
+            }
+            Err(_) => {
+                stopped = Some("time");
+                break;
+            }
+        }
+    }
+    // both pipes are closed: the process is ending, unless it closed them itself and runs on
+    while stopped.is_none() && child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            stopped = Some("time");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if stopped.is_some() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let mut text = std::mem::take(&mut *stdout.lock().expect("no panic while held"));
+    if stopped.is_some() {
+        text.truncate(text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
+    }
+    let errors = String::from_utf8_lossy(&stderr.lock().expect("no panic while held")).into_owned();
+    Ok(Bounded {
+        stdout: String::from_utf8_lossy(&text).into_owned(),
+        stderr: skim_core::js::trim(&errors).to_string(),
+        code: status.code().filter(|_| stopped.is_none()),
+        stopped,
+    })
 }
 
 /// One git process: its stdout, or its exit code and trimmed stderr.
@@ -278,6 +394,67 @@ mod tests {
         .concat();
         expected.sort();
         assert_eq!(drivers, expected);
+    }
+
+    fn shell(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    const LONG: Duration = Duration::from_secs(120);
+
+    /// The limits are told apart by what stopped the process, never by how long it took, so load changes nothing.
+    #[test]
+    fn a_bounded_process_stops_at_its_limits_and_is_reaped() {
+        let dir = TmpDir::new("git-bounded");
+        let pid = dir.join("pid");
+        let endless = format!(
+            "echo $$ > '{}'; printf 'one\\ntw'; exec sleep 600",
+            pid.display()
+        );
+        // the limit starts once the process has written what it will write
+        let mut wait = Duration::from_millis(100);
+        let r = loop {
+            let r = bounded(shell(&endless), wait, 1000).unwrap();
+            if !r.stdout.is_empty() {
+                break r;
+            }
+            wait *= 2;
+        };
+        assert_eq!((r.stopped, r.code), (Some("time"), None));
+        assert_eq!(r.stdout, "one\n", "a cut line is dropped");
+        let id = std::fs::read_to_string(&pid).unwrap();
+        assert!(
+            !shell(&format!("kill -0 {} 2>/dev/null", id.trim()))
+                .status()
+                .unwrap()
+                .success(),
+            "the process is gone"
+        );
+        let r = bounded(shell("yes line"), LONG, 1003).unwrap();
+        assert_eq!((r.stopped, r.code), (Some("output"), None));
+        assert_eq!(r.stdout, "line\n".repeat(200));
+        // exactly the limit is not over it
+        let r = bounded(shell("printf '12345\\n'"), LONG, 6).unwrap();
+        assert_eq!(
+            (r.stopped, r.code, r.stdout.as_str()),
+            (None, Some(0), "12345\n")
+        );
+    }
+
+    #[test]
+    fn a_bounded_process_is_read_on_both_pipes_and_keeps_its_exit_code() {
+        let r = bounded(
+            shell("yes err | head -c 1000000 >&2; yes out | head -c 1000000; exit 3"),
+            LONG,
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!((r.stopped, r.code), (None, Some(3)));
+        assert_eq!(r.stdout.len(), 1_000_000);
+        assert!(r.stderr.starts_with("err\nerr") && r.stderr.len() <= MAX_STDERR);
+        assert!(bounded(Command::new("/no/such/program"), LONG, 10).is_err());
     }
 
     #[test]

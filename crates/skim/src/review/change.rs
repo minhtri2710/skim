@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use super::drift::{ArchitectureDrift, CoChangeSource, architecture_drift};
 use crate::blast::blast::{BlastReport, blast_radius};
-use crate::blast::git::{FileDiff, Revision, diff, index_revision, path_map, revision_label};
+use crate::blast::git::{
+    FileDiff, PathMap, Revision, diff, index_revision, path_map, revision_label,
+};
 use crate::error::Result;
 use crate::git::{Repo, repo_of};
 use crate::slice::graph::CallGraph;
@@ -76,6 +78,8 @@ pub fn diff_findings(base: &[FindingFact], head: &[FindingFact]) -> FindingDiff 
 
 pub struct Change {
     pub repo: Repo,
+    /// Repository paths of the workspace projects as index paths.
+    pub paths: PathMap,
     pub base: String,
     pub head: Revision,
     pub diffs: Vec<FileDiff>,
@@ -139,6 +143,7 @@ pub fn analyze_change(
     if !with_findings {
         return Ok(Change {
             repo,
+            paths,
             base: base.into(),
             head: head.clone(),
             diffs,
@@ -173,6 +178,7 @@ pub fn analyze_change(
     let findings = diff_findings(&base_store.list_findings()?, &head_findings);
     Ok(Change {
         repo,
+        paths,
         base: base.into(),
         head: head.clone(),
         diffs,

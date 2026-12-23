@@ -129,8 +129,8 @@ Commands:
                                                  hypotheses, never check findings or gates
   radar change [--base <ref>] [--head <ref>] [--scope path] [--system1 <jev|subq|openai> [--dry-run]]
                                                  Design-review candidates of one change (base: merge-base with
-                                                 origin/main, else main, else HEAD~1; head: the working tree): call
-                                                 sites patched around an unchanged owner, compatibility shims, schema
+                                                 origin/main, else main, else HEAD~1; head: the working tree): guard
+                                                 words added near calls of an unchanged symbol, compatibility shims, schema
                                                  version bumps without a schema change, old and new paths side by side,
                                                  layers over unchanged code, machinery for an unchosen guarantee,
                                                  one-implementation abstractions, swallowed errors; each with facts,

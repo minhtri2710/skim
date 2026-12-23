@@ -425,8 +425,8 @@ are reordered by P(relevant), with the static rank beside each.
 indexes, the blast radius, renames and at most 20 commit subjects, and lists candidates of eight checks. It judges the
 net change from base to head, not each commit: a state introduced and undone inside the range is not seen, and commit
 subjects are context only:
-- `change_shape`: two or more callers of an unchanged symbol gain a condition around their call to it;
-- `unneeded_compat_shim`: a moved symbol re-exported from its old file, or a new deprecation marker;
+- `change_shape`: two or more changed callers of an unchanged symbol have an added line with a guard word near their call to it; whether it guards the call, or only moved, is not known;
+- `unneeded_compat_shim`: a moved symbol re-exported from its old file, a symbol newly marked deprecated, or an added line that names a deprecation (what it deprecates, if anything, is not known);
 - `gratuitous_schema_version_bump`: a schema or format version raised with no table, migration, schema file or DDL change;
 - `half_migrated_intermediate_state`: a new `fooV2` or `newFoo` beside a `foo` that stays;
 - `accommodation_layer_workaround`: callers rerouted through a new wrapper of an unchanged symbol;
