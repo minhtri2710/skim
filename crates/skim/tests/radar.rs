@@ -3858,8 +3858,13 @@ fn radar_about_one_member_finds_the_same_copies_as_the_whole_report() {
         "q.py",
         "def g(x):\n    # why\n    if x:\n\n        return 1\n    return 2\n",
     );
+    assert_eq!(copies_by_member(&root), 7);
+}
+
+/// The copies radar finds about each symbol alone, which parses whole files: the same as in the whole report.
+fn copies_by_member(root: &Path) -> usize {
     let store = open_database(":memory:").unwrap();
-    let ws = index(&root, &store);
+    let ws = index(root, &store);
     let whole = run(&ws, &store, "");
     let tests = ws.config.tests();
     let read = |f: &str| std::fs::read_to_string(root.join(f)).ok();
@@ -3891,7 +3896,204 @@ fn radar_about_one_member_finds_the_same_copies_as_the_whole_report() {
         assert_eq!(mine, want, "{target}");
         found += mine.len();
     }
-    assert_eq!(found, 7);
+    found
+}
+
+/// The whole report parses only the functions whose text may be a copy: what a comment mark, a name, a column or a line
+/// end does to the text hides none.
+#[test]
+fn copies_are_found_whatever_their_text_holds() {
+    let root = TmpDir::canonical("radar-copies-text");
+    // each pair is one body under two names; the first stands in a file long enough that it is read apart from it
+    let pair = |ext: &str, one: &str, two: &str| {
+        let rest = "// the rest of a long file\n".repeat(200);
+        write(&root, &format!("a/{ext}"), &format!("{one}{rest}"));
+        write(&root, &format!("b/{ext}"), two);
+    };
+    // comment marks in a string, a regular expression, a template and its substitution, beside comments
+    pair(
+        "marks.ts",
+        "export function one(x: string) {\n  const u = 'http://a' + \"/*\"; // it's said\n  return x.replace(/[/*]\\/\\/`/, `//${/* why */ u + '//'}/*`);\n}\n",
+        "export function two(x: string) {\n  const u = 'http://a' + \"/*\";\n  return x.replace(/[/*]\\/\\/`/, `//${u + '//'}/*`); /* ` */\n}\n",
+    );
+    pair(
+        "marks.go",
+        "package p\n\nfunc one(x string) string {\n\tr := '\"' // it's `said\n\treturn x + \"//\" + `/*\n//` + string(r)\n}\n",
+        "package p\n\nfunc two(x string) string {\n\tr := '\"'\n\t/* \" */ return x + \"//\" + `/*\n//` + string(r)\n}\n",
+    );
+    // names no token holds alone, and a receiver named like its method
+    let quoted = |c: &str| {
+        format!(
+            "export class {c} {{\n  'run it'(x: number) {{\n    return x * 31;\n  }}\n  ['go' ](x: number) {{\n    return x * 32;\n  }}\n}}\n"
+        )
+    };
+    pair("quoted.ts", &quoted("A"), &quoted("B"));
+    pair(
+        "default.ts",
+        "export default (x: number) => {\n  return x * 33;\n};\n",
+        "export default (x: number) => {\n  return x * 33; // said\n};\n",
+    );
+    pair(
+        "receiver.go",
+        "package p\n\ntype T struct{ n int }\n\nfunc (get *T) get() int {\n\treturn get.n * 34\n}\n",
+        "package p\n\ntype T struct{ n int }\n\nfunc (get *T) take() int {\n\treturn get.n * 34\n}\n",
+    );
+    // two functions meet on a line, after text whose UTF-16 columns are not its bytes
+    pair(
+        "line.ts",
+        "export function one() {\n  return '\u{1F600}é' + 35;\n} /* \u{1F600} */ export function next() {\n  return 36;\n}\n",
+        "export function two() {\n  return '\u{1F600}é' + 35; }\nexport function other() {\n  return 36;\n}\n",
+    );
+    // line ends only TypeScript knows, and \\r\\n
+    pair(
+        "ends.ts",
+        "// a\u{2028}// b\rexport function one(x: number) {\r\n  return x * 37;\r\n}\r\n",
+        "export function two(x: number) {\n  return x * 37;\n}\n",
+    );
+    pair(
+        "block.ts",
+        "export function one(x: number) {\n  /* said */ return x * 45;\n}\n",
+        "export function two(x: number) {\n  return x * 45;\n}\n",
+    );
+    // code in a comment, beside a copy without one
+    pair(
+        "code.ts",
+        "export function one(x: number) {\n  // y = { x: [x + 1] };\n  return x * 50;\n}\n",
+        "export function two(x: number) {\n  return x * 50;\n}\n",
+    );
+    // code in the comments of both, the shorter text on either side; and beside a comment without code
+    let noted = |name: &str, n: i32, note: &str| {
+        format!("export function {name}(x: number) {{\n  // {note}\n  return x * {n};\n}}\n")
+    };
+    let (short, long) = ("y = 1;", "y = { x: [x + 1], z: [x + 2] };");
+    pair(
+        "noted.ts",
+        &noted("one", 51, short),
+        &noted("two", 51, long),
+    );
+    pair("said.ts", &noted("one", 52, "s"), &noted("two", 52, long));
+    pair(
+        "told.ts",
+        &noted("one", 53, "said at some length"),
+        &noted("two", 53, "=;"),
+    );
+    // a mark in a string takes the rest of its line with it, which is another rest in the copy; only one has code in a
+    // comment
+    pair(
+        "rest.ts",
+        "export function one(x: any) {\n  x('//', x, 'a long rest', 54)\n}\n",
+        "export function two(x: any) {\n  x('//',\n    x, 'a long rest', 54) // y = 1;\n}\n",
+    );
+    // what await and yield mean in a decorator is said by the function around: a keyword before a regular expression, or
+    // a name that is divided. The functions around differ, so only the methods are compared
+    for (file, around, word, n) in [
+        ("keyword.ts", "async function", "await", 46),
+        ("divided.ts", "function", "await", 47),
+        ("yields.ts", "function*", "yield", 48),
+    ] {
+        let text = |name: &str| {
+            format!(
+                "export {around} {name}(d: any, g: any) {{\n  class K {{\n    @d({word} /x/g) run() {{\n      return {n};\n    }}\n  }}\n  return [K, '{name}'];\n}}\n"
+            )
+        };
+        pair(file, &text("one"), &text("two"));
+    }
+    // a function the end of the file cuts off
+    pair(
+        "open.ts",
+        "export const one = (x: number) => {\n  const y = x;\n  return y * 49;\n",
+        "export const two = (x: number) => {\n  const y = x;\n  return y * 49;\n",
+    );
+    // a callback is named for its line, which its text does not hold
+    let route = |more: &str| {
+        format!(
+            "import express from 'express';\nconst app = express();\n{more}app.get('/x', (q: any, r: any) => {{\n  r.send(q.id * 44);\n}});\n"
+        )
+    };
+    pair("route.ts", &route(""), &route("\n\n"));
+    // await, a word outside an async function, and yield
+    pair(
+        "await.ts",
+        "export async function one(x: Promise<number>) {\n  const y = await (x);\n  return y * 39;\n}\nexport function* each(x: number) {\n  yield (x);\n  return 40;\n}\n",
+        "export async function two(x: Promise<number>) {\n  const y = await (x); // said\n  return y * 39;\n}\nexport function* all(x: number) {\n  yield (x);\n  return 40;\n}\n",
+    );
+    // a syntax error, and a conflict the TS scanner skips
+    pair(
+        "broken.go",
+        "package p\n\nfunc one(x int) int {\n\ty := x +\n\treturn y // 41\n}\n",
+        "package p\n\nfunc two(x int) int {\n\ty := x +\n\treturn y\n}\n",
+    );
+    pair(
+        "broken.ts",
+        "export function one(x: number) {\n  const y = x +;\n  return y * 42;\n}\n",
+        "export function two(x: number) {\n  const y = x +; // said\n  return y * 42;\n}\n",
+    );
+    pair(
+        "conflict.ts",
+        "export function one(x: number) {\n<<<<<<< ours\n  return x * 43;\n=======\n  return x;\n>>>>>>> theirs\n}\n",
+        "export function two(x: number) {\n  return x * 43;\n}\n",
+    );
+    let r = fresh(&root);
+    let copies: Vec<String> = r
+        .candidates
+        .iter()
+        .filter(|c| c.kind == Kind::Duplicate)
+        .map(|c| c.subject.split(": ").nth(1).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            "a/await.ts:each, b/await.ts:all",
+            "a/await.ts:one, b/await.ts:two",
+            "a/block.ts:one, b/block.ts:two",
+            "a/broken.go:one, b/broken.go:two",
+            "a/broken.ts:one, b/broken.ts:two",
+            "a/code.ts:one, b/code.ts:two",
+            "a/conflict.ts:one, b/conflict.ts:two",
+            "a/default.ts:default, b/default.ts:default",
+            "a/divided.ts:one.K.run, b/divided.ts:two.K.run",
+            "a/ends.ts:one, b/ends.ts:two",
+            "a/keyword.ts:one.K.run, b/keyword.ts:two.K.run",
+            "a/line.ts:next, b/line.ts:other",
+            "a/line.ts:one, b/line.ts:two",
+            "a/marks.go:one, b/marks.go:two",
+            "a/marks.ts:one, b/marks.ts:two",
+            "a/noted.ts:one, b/noted.ts:two",
+            "a/open.ts:one, b/open.ts:two",
+            "a/quoted.ts:A.run it, b/quoted.ts:B.run it",
+            "a/receiver.go:T.get, b/receiver.go:T.take",
+            "a/rest.ts:one, b/rest.ts:two",
+            "a/route.ts:callback@3, b/route.ts:callback@5",
+            "a/said.ts:one, b/said.ts:two",
+            "a/told.ts:one, b/told.ts:two",
+            "a/yields.ts:one.K.run, b/yields.ts:two.K.run",
+        ]
+    );
+    assert_eq!(copies_by_member(&root), 2 * copies.len());
+}
+
+/// Where too many functions hold code in their comments to compare each with every other, all are parsed: a copy is
+/// still found.
+#[test]
+fn copies_are_found_among_many_functions_with_code_in_their_comments() {
+    let root = TmpDir::canonical("radar-copies-many");
+    let mut go = String::from("package p\n");
+    for i in 0..300 {
+        go += &format!(
+            "\nfunc f{i}(x int) int {{\n\t// y := {{{i}}}\n\treturn x + {}\n}}\n",
+            i.max(1)
+        );
+    }
+    write(&root, "a.go", &go);
+    let subjects: Vec<String> = fresh(&root)
+        .candidates
+        .into_iter()
+        .map(|c| c.subject)
+        .collect();
+    assert_eq!(
+        subjects,
+        ["one body (4 lines) in 2 functions: a.go:f0, a.go:f1"]
+    );
 }
 
 const OPTIONS_GO: &str = "package o\n\ntype Option func(*int)\n\nfunc WithTTL(n int) Option { return func(p *int) { *p = n } }\nfunc WithKey(n int) Option { return func(p *int) { *p += n } }\nfunc call(x int, opts ...Option) {}\n";

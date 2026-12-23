@@ -17,6 +17,7 @@ use tsrs_core::{P, tspath};
 use crate::extract::util::{children, end, line_of, start};
 
 mod bodies;
+mod extent;
 mod syntax;
 
 /// Symbol kinds that are functions with a body to measure.
@@ -94,6 +95,70 @@ pub(crate) fn body_tokens(
 }
 
 pub(crate) use bodies::may_hold;
+pub(crate) use extent::{Extent, extents, line_starts, shared};
+
+/// measure, with the extent of each body (extent), to compare it with functions that are not parsed.
+pub(crate) fn measure_extents(
+    language: &str,
+    path: &str,
+    text: &str,
+    symbols: &[&SymbolFact],
+) -> Option<(Measurement, Vec<Extent>)> {
+    let names: HashMap<&str, &str> = symbols
+        .iter()
+        .map(|s| (s.id.as_str(), s.name.as_str()))
+        .collect();
+    let (mut bodies, mut extents) = (HashMap::new(), Vec::new());
+    let mut m = read(language, path, text, symbols, &mut |id, tokens| {
+        extents.push(Extent::of_tokens(&tokens, names[id]));
+        bodies.insert(id.to_string(), bodies::digest(&tokens));
+    })?;
+    m.bodies = bodies;
+    Some((m, extents))
+}
+
+/// The body of a TS/JS function from a parse of its own text (own), not of its file; None when that is not known to read
+/// it as the file does: the text alone has a syntax error or is not one function from end to end, it says yield, or it
+/// says await and reads another way in an async function than in one that is not.
+pub(crate) fn body_alone(symbol: &SymbolFact, own: &str) -> Option<String> {
+    if own.contains("yield") {
+        return None;
+    }
+    if !own.contains("await") {
+        return body_within(symbol, own, "", "");
+    }
+    let body = body_within(symbol, own, "function p() {", "}")?;
+    (body_within(symbol, own, "async () => {", "}")? == body).then_some(body)
+}
+
+fn body_within(symbol: &SymbolFact, own: &str, open: &str, close: &str) -> Option<String> {
+    // an expression, a variable, a property, a class member, a declaration
+    let around = [
+        ("(", ")"),
+        ("let ", ";"),
+        ("({", "})"),
+        ("class p {", "}"),
+        ("", ""),
+    ];
+    around.iter().find_map(|(head, tail)| {
+        let head = format!("{open}{head}");
+        let mut alone = symbol.clone();
+        (alone.range.start_line, alone.range.start_col) = (1, head.len() as i64 + 1);
+        let mut w = Walker::new(&[&alone]);
+        let mut body = None;
+        let clean = typescript(
+            &symbol.file,
+            &format!("{head}{own}{tail}{close}"),
+            &mut w,
+            &mut |_, tokens| body = Some(bodies::digest(&tokens)),
+        );
+        let whole = w
+            .functions
+            .iter()
+            .all(|f| (f.2, f.3) == (head.len(), head.len() + own.len()));
+        body.filter(|_| clean && whole)
+    })
+}
 
 fn read(
     language: &str,
@@ -102,48 +167,10 @@ fn read(
     symbols: &[&SymbolFact],
     each: &mut dyn FnMut(&str, Vec<String>),
 ) -> Option<Measurement> {
-    let at: HashMap<(i64, i64), &str> = symbols
-        .iter()
-        .filter(|s| FUNCTION_KINDS.contains(&s.kind.as_str()))
-        .map(|s| ((s.range.start_line, s.range.start_col), s.id.as_str()))
-        .collect();
-    let mut w = Walker {
-        at,
-        names: symbols
-            .iter()
-            .map(|s| (s.id.as_str(), s.name.as_str()))
-            .collect(),
-        functions: Vec::new(),
-        out: HashMap::new(),
-        stack: vec![Metrics::default()],
-        chained: false,
-        bodyless: 0,
-        unparsed: Vec::new(),
-    };
+    let mut w = Walker::new(symbols);
     match language {
         "typescript" | "javascript" => {
-            let region = tsrs_core::arena::Region::new_scratch(64 << 10);
-            let _scratch = region.enter_scratch();
-            // the parser wants an absolute name; the logical path under a root gives its script kind
-            let name = format!("/{path}");
-            let opts = SourceFileParseOptions {
-                file_name: name.clone(),
-                path: tspath::Path::new(name.as_str()),
-                ..Default::default()
-            };
-            let sf = tsrs_parser::parse_source_file(
-                opts,
-                text,
-                tsrs_core::ensure_script_kind_from_file_name(&name),
-            );
-            let lines: HashSet<i64> = w.at.keys().map(|k| k.0).collect();
-            let mut ts = Ts {
-                w: &mut w,
-                sf,
-                lines,
-            };
-            ts.visit(sf.as_node(), 0);
-            bodies::ts(sf, &w.functions, each);
+            typescript(path, text, &mut w, each);
         }
         _ => syntax::walk(language, text, &mut w, each)?,
     }
@@ -157,6 +184,38 @@ fn read(
         unparsed: w.unparsed,
         unmatched,
     })
+}
+
+/// Walks the parsed text of a TS/JS file; whether it parsed without an error.
+fn typescript(
+    path: &str,
+    text: &str,
+    w: &mut Walker,
+    each: &mut dyn FnMut(&str, Vec<String>),
+) -> bool {
+    let region = tsrs_core::arena::Region::new_scratch(64 << 10);
+    let _scratch = region.enter_scratch();
+    // the parser wants an absolute name; the logical path under a root gives its script kind
+    let name = format!("/{path}");
+    let opts = SourceFileParseOptions {
+        file_name: name.clone(),
+        path: tspath::Path::new(name.as_str()),
+        ..Default::default()
+    };
+    let sf = tsrs_parser::parse_source_file(
+        opts,
+        text,
+        tsrs_core::ensure_script_kind_from_file_name(&name),
+    );
+    let lines: HashSet<i64> = w.at.keys().map(|k| k.0).collect();
+    let mut ts = Ts {
+        w: &mut *w,
+        sf,
+        lines,
+    };
+    ts.visit(sf.as_node(), 0);
+    bodies::ts(sf, &w.functions, each);
+    sf.diagnostics().is_empty()
 }
 
 struct Walker<'a> {
@@ -174,7 +233,27 @@ struct Walker<'a> {
     unparsed: Vec<String>,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
+    fn new(symbols: &[&'a SymbolFact]) -> Walker<'a> {
+        Walker {
+            at: symbols
+                .iter()
+                .filter(|s| FUNCTION_KINDS.contains(&s.kind.as_str()))
+                .map(|s| ((s.range.start_line, s.range.start_col), s.id.as_str()))
+                .collect(),
+            names: symbols
+                .iter()
+                .map(|s| (s.id.as_str(), s.name.as_str()))
+                .collect(),
+            functions: Vec::new(),
+            out: HashMap::new(),
+            stack: vec![Metrics::default()],
+            chained: false,
+            bodyless: 0,
+            unparsed: Vec::new(),
+        }
+    }
+
     fn has_body(&mut self, id: &str, start: usize, end: usize) {
         let name = self.names.get(id).copied().unwrap_or_default();
         self.functions

@@ -13,7 +13,10 @@ mod library;
 
 use crate::config::{Expected, Radar};
 use crate::error::Result;
-use crate::rules::metrics::{FUNCTION_KINDS, Measurement, Metrics, body_tokens, may_hold, measure};
+use crate::rules::metrics::{
+    Extent, FUNCTION_KINDS, Measurement, Metrics, body_alone, body_tokens, extents, line_starts,
+    may_hold, measure, measure_extents, shared,
+};
 use crate::slice::go_args::{Arg, Gap, OptionCall, Type, Value};
 use crate::slice::graph::{CallGraph, Direction};
 use crate::slice::source::SourceView;
@@ -1085,7 +1088,7 @@ fn report(
     let functions = match (functions, inputs.member) {
         (Some(f), _) => f,
         (None, None) => {
-            read = Functions::read(store, inputs)?;
+            read = Functions::compared(store, inputs)?;
             &read
         }
         (None, Some(m)) => {
@@ -1385,7 +1388,7 @@ fn complexities(store: &Store, inputs: &Inputs, functions: &Functions) -> Result
             generated_files += 1;
             continue;
         }
-        let Some(m) = &read.measured else {
+        let Reading::Whole(m) = &read.measured else {
             let functions = syms
                 .iter()
                 .filter(|s| FUNCTION_KINDS.contains(&s.kind.as_str()))
@@ -1710,17 +1713,26 @@ fn duplicates(
 /// The body of a function, as metrics::bodies compares it.
 enum Body<'f> {
     Is(&'f str),
+    /// One no other function has.
+    Own,
     /// Declared without one.
     Without,
     /// The file's text is not the one the index holds.
     Unread,
 }
 
-/// The functions of one file, from one parse of its indexed text.
+/// The functions of one file, from its indexed text.
 struct FileFunctions {
     generated: bool,
-    /// None for a language without a measurer.
-    measured: Option<Measurement>,
+    measured: Reading,
+}
+
+enum Reading {
+    /// No measurer for the language.
+    No,
+    Whole(Measurement),
+    /// The bodies, by symbol id, of the functions another may share; every other function has one of its own.
+    Shared(HashMap<String, String>),
 }
 
 /// The functions of the files read that have some, measured once; None for a file whose text is not the indexed
@@ -1763,19 +1775,7 @@ fn copies(store: &Store, inputs: &Inputs, id: &str) -> Result<HashSet<String>> {
     }
     let tokens = tokens.unwrap_or_default();
     let holds = crate::par::map(&texts, |(file, all, text)| {
-        // where each line of the index starts
-        let script = crate::lang::is_typescript_family(crate::lang::language_of(file));
-        let mut starts = vec![0];
-        let mut chars = text.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
-            let ends = c == '\n'
-                || (script
-                    && (matches!(c, '\u{2028}' | '\u{2029}')
-                        || (c == '\r' && chars.peek().is_none_or(|n| n.1 != '\n'))));
-            if ends {
-                starts.push(i + c.len_utf8());
-            }
-        }
+        let starts = line_starts(crate::lang::language_of(file), text);
         all.iter().any(|s| {
             let from = starts.get((s.range.start_line - 1).max(0) as usize);
             let to = starts
@@ -1795,7 +1795,134 @@ fn copies(store: &Store, inputs: &Inputs, id: &str) -> Result<HashSet<String>> {
     Ok(out)
 }
 
+/// Files whose text and parse are held at once: one per worker of par::map, as more only costs memory.
+const BATCH: usize = 8;
+
 impl Functions {
+    /// Which functions have one body, for a report that needs no other measure of them. A function is parsed only when
+    /// its text does not rule out that another has its body (metrics::extents), or when its declaration equals another
+    /// symbol's, which decides where no body is found (body).
+    fn compared(store: &Store, inputs: &Inputs) -> Result<Functions> {
+        let (files, symbols) = (store.files()?, store.symbols()?);
+        let mut by_file: HashMap<&str, Vec<&SymbolFact>> = HashMap::new();
+        let mut declared: HashMap<&str, usize> = HashMap::new();
+        for s in symbols.iter() {
+            *declared.entry(&s.body_hash).or_default() += 1;
+            if FUNCTION_KINDS.contains(&s.kind.as_str()) {
+                by_file.entry(&s.file).or_default().push(s);
+            }
+        }
+        let texts: Vec<(&FileFact, &Vec<&SymbolFact>, Option<String>)> = files
+            .iter()
+            .filter(|f| (inputs.scope)(&f.path))
+            .filter_map(|f| Some((f, by_file.get(f.path.as_str())?, (inputs.read)(&f.path))))
+            .collect();
+        let each: Vec<&(&FileFact, &Vec<&SymbolFact>, Option<String>)> = texts.iter().collect();
+        let told = crate::par::map(&each, |&(f, functions, text)| {
+            let text = text
+                .as_ref()
+                .filter(|t| skim_core::model::sha256(t) == f.content_hash)?;
+            Some((text, extents(&f.language, text, functions)))
+        });
+        let mut out = HashMap::new();
+        let mut all: Vec<Extent> = Vec::new();
+        let mut own: Vec<(&FileFact, &SymbolFact, &str)> = Vec::new();
+        let mut whole: Vec<(&FileFact, &Vec<&SymbolFact>, &String)> = Vec::new();
+        for ((f, functions, _), told) in texts.iter().zip(told) {
+            match told {
+                None => {
+                    out.insert(f.path.clone(), None);
+                }
+                Some((text, None)) => whole.push((f, functions, text)),
+                Some((text, Some(extents))) => {
+                    let read = FileFunctions {
+                        generated: generated(text),
+                        measured: Reading::Shared(HashMap::new()),
+                    };
+                    out.insert(f.path.clone(), Some(read));
+                    for (s, (text, extent)) in functions.iter().zip(extents) {
+                        own.push((f, s, text));
+                        all.push(extent);
+                    }
+                }
+            }
+        }
+        let mut parse = |whole: &[(&FileFact, &Vec<&SymbolFact>, &String)]| {
+            let mut extents = Vec::new();
+            for batch in whole.chunks(BATCH) {
+                let read = crate::par::map(batch, |(f, functions, text)| {
+                    measure_extents(&f.language, &f.path, text, functions)
+                });
+                for ((f, _, text), read) in batch.iter().zip(read) {
+                    let measured = read.map_or(Reading::No, |(m, more)| {
+                        extents.extend(more);
+                        Reading::Whole(m)
+                    });
+                    let generated = generated(text);
+                    out.insert(
+                        f.path.clone(),
+                        Some(FileFunctions {
+                            generated,
+                            measured,
+                        }),
+                    );
+                }
+            }
+            extents
+        };
+        all.extend(parse(&whole));
+        let shared = shared(&all);
+        let wanted: Vec<&(&FileFact, &SymbolFact, &str)> = own
+            .iter()
+            .zip(shared)
+            .filter(|((_, s, _), shared)| {
+                *shared || (!s.body_hash.is_empty() && declared[s.body_hash.as_str()] > 1)
+            })
+            .map(|(x, _)| x)
+            .collect();
+        // a function is parsed apart from its file only where that reads much less than the file
+        const APART: usize = 8;
+        let mut length: HashMap<&str, usize> = HashMap::new();
+        for (f, _, text) in &wanted {
+            *length.entry(&f.path).or_default() += text.len();
+        }
+        let mut again: BTreeSet<&str> = texts
+            .iter()
+            .filter_map(|(f, _, text)| Some((f.path.as_str(), text.as_ref()?.len())))
+            .filter(|(f, all)| length.get(f).is_some_and(|n| n * APART > *all))
+            .map(|(f, _)| f)
+            .collect();
+        let mut alone: Vec<(&SymbolFact, String)> = Vec::new();
+        for (f, s, text) in wanted {
+            if again.contains(f.path.as_str()) {
+                continue;
+            }
+            let script = crate::lang::is_typescript_family(Some(&f.language));
+            match script.then(|| body_alone(s, text)).flatten() {
+                Some(body) => alone.push((s, body)),
+                None => {
+                    again.insert(&f.path);
+                }
+            }
+        }
+        let whole: Vec<(&FileFact, &Vec<&SymbolFact>, &String)> = texts
+            .iter()
+            .filter(|(f, ..)| again.contains(f.path.as_str()))
+            .filter_map(|(f, functions, text)| Some((*f, *functions, text.as_ref()?)))
+            .collect();
+        parse(&whole);
+        for (s, body) in alone {
+            if let Some(Some(FileFunctions {
+                measured: Reading::Shared(bodies),
+                ..
+            })) = out.get_mut(&s.file)
+            {
+                bodies.insert(s.id.clone(), body);
+            }
+        }
+        Ok(Functions(out))
+    }
+
     fn read(store: &Store, inputs: &Inputs) -> Result<Functions> {
         Functions::read_only(store, inputs, |_| true)
     }
@@ -1805,8 +1932,6 @@ impl Functions {
         inputs: &Inputs,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<Functions> {
-        /// Files whose text and parse are held at once: one per worker of par::map, as more only costs memory.
-        const BATCH: usize = 8;
         let (files, symbols) = (store.files()?, store.symbols()?);
         let mut by_file: HashMap<&str, Vec<&SymbolFact>> = HashMap::new();
         for s in symbols.iter() {
@@ -1833,7 +1958,8 @@ impl Functions {
                     .filter(|t| skim_core::model::sha256(t) == f.content_hash)?;
                 Some(FileFunctions {
                     generated: generated(text),
-                    measured: measure(&f.language, &f.path, text, &by_file[f.path.as_str()]),
+                    measured: measure(&f.language, &f.path, text, &by_file[f.path.as_str()])
+                        .map_or(Reading::No, Reading::Whole),
                 })
             });
             out.extend(texts.iter().map(|(f, _)| f.path.clone()).zip(read));
@@ -1855,13 +1981,14 @@ impl Functions {
         }
         match self.0.get(&s.file) {
             None | Some(None) => Body::Unread,
-            Some(Some(FileFunctions { measured: None, .. })) => declared(),
-            Some(Some(FileFunctions {
-                measured: Some(m), ..
-            })) => match m.bodies.get(&s.id) {
-                Some(b) => Body::Is(b),
-                None if m.unmatched.contains(&s.id) => declared(),
-                None => Body::Without,
+            Some(Some(f)) => match &f.measured {
+                Reading::No => declared(),
+                Reading::Shared(bodies) => bodies.get(&s.id).map_or(Body::Own, |b| Body::Is(b)),
+                Reading::Whole(m) => match m.bodies.get(&s.id) {
+                    Some(b) => Body::Is(b),
+                    None if m.unmatched.contains(&s.id) => declared(),
+                    None => Body::Without,
+                },
             },
         }
     }

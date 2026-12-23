@@ -21,6 +21,9 @@ use crate::workspace::{Workspace, discover_files};
 use skim_core::js;
 use skim_core::model::{EffectFact, SymbolFact};
 use skim_core::output::packet::{Basis, Citation};
+use tsrs_ast::SourceFile;
+use tsrs_core::P;
+use tsrs_core::arena::Region;
 
 /// Caveat for symbols whose language has no statement-level analysis.
 pub const NO_STATEMENTS_CAVEAT: &str = "statement slices and flow maps cover TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart and C/C++: this file is analyzed at syntax level (symbols, imports, calls through scopes)";
@@ -87,6 +90,8 @@ pub struct SourceView<'w> {
     units: RefCell<HashMap<String, Rc<Unit>>>,
     /// TS/JS statement units from a parse of the indexed text alone, without the compiler (outline).
     outlines: RefCell<HashMap<String, Rc<Unit>>>,
+    /// The TS/JS file last parsed for an outline, in the region that holds it.
+    script: RefCell<Option<(String, P<SourceFile>, Region)>>,
     /// The tree-sitter file last parsed for a symbol: the symbols of a file are mostly read one after another.
     tree: RefCell<Option<(String, Rc<lang::tree::Tree>)>>,
     /// What the flow graph says of the calls on a line of a symbol, derived when a path first goes through it.
@@ -135,6 +140,7 @@ impl<'w> SourceView<'w> {
             sources: Sources::new(workspace, store),
             units: RefCell::default(),
             outlines: RefCell::default(),
+            script: RefCell::default(),
             tree: RefCell::default(),
             sites: RefCell::default(),
             derived: Default::default(),
@@ -198,6 +204,7 @@ impl<'w> SourceView<'w> {
         self.projects.borrow_mut().clear();
         self.units.borrow_mut().clear();
         self.outlines.borrow_mut().clear();
+        *self.script.borrow_mut() = None;
         *self.tree.borrow_mut() = None;
         self.sites.borrow_mut().clear();
     }
@@ -262,21 +269,28 @@ impl<'w> SourceView<'w> {
             }
         }
         self.sources.declares(symbol)?;
-        let text = self.sources.indexed(&symbol.file)?;
-        let region = tsrs_core::arena::Region::new_scratch(64 << 10);
+        let mut last = self.script.borrow_mut();
+        if last.as_ref().is_none_or(|(f, ..)| *f != symbol.file) {
+            let text = self.sources.indexed(&symbol.file)?;
+            let region = Region::new_scratch(64 << 10);
+            let scratch = region.enter_scratch();
+            // the parser wants an absolute name; the logical path under a root gives its script kind
+            let name = format!("/{}", symbol.file);
+            let sf = tsrs_parser::parse_source_file(
+                tsrs_ast::SourceFileParseOptions {
+                    file_name: name.clone(),
+                    path: tsrs_core::tspath::Path::new(name.as_str()),
+                    ..Default::default()
+                },
+                &text.text,
+                tsrs_core::ensure_script_kind_from_file_name(&name),
+            );
+            drop(scratch);
+            *last = Some((symbol.file.clone(), sf, region));
+        }
+        let (_, sf, region) = last.as_ref().expect("parsed above");
         let _scratch = region.enter_scratch();
-        // the parser wants an absolute name; the logical path under a root gives its script kind
-        let name = format!("/{}", symbol.file);
-        let sf = tsrs_parser::parse_source_file(
-            tsrs_ast::SourceFileParseOptions {
-                file_name: name.clone(),
-                path: tsrs_core::tspath::Path::new(name.as_str()),
-                ..Default::default()
-            },
-            &text.text,
-            tsrs_core::ensure_script_kind_from_file_name(&name),
-        );
-        let unit = Rc::new(ts_unit(sf, symbol, None)?);
+        let unit = Rc::new(ts_unit(*sf, symbol, None)?);
         self.outlines
             .borrow_mut()
             .insert(symbol.id.clone(), unit.clone());
