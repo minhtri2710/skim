@@ -46,6 +46,8 @@ A candidate is strong only when it is a leading, option or guard claim, every ed
 - Call options are read for python, typescript, javascript and go only; other groups say so. Go calls whose options are unknown are counted per group.
 - CLI libraries other than Commander and yargs (oclif, cac, citty, click, cobra, ...) form no command group. Go methods and function-typed fields are not part of a package API group.
 - Command and export groups do not see writes made through `arguments[0]`, through `this` in a handler, through `require()` in a `.ts` file or through `eval`, so a group can keep a member or a map that such a write changes.
+- With `--scope`, functions that a file, a package or a bin in scope registers, exports or dispatches to but that are declared outside the scope are counted as not compared, never said to be absent.
+- A call made only sometimes under a condition (some of its call sites are guarded, others are not) gives no guard claim and no omission.
 - Not claimed at all: arbitrary missing or reordered calls beyond the leading call, argument values, guards that are not conditions in the member itself (a guard inside a callee or a decorator), and positional-argument differences.
 
 ## Sibling propagation

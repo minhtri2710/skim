@@ -186,6 +186,9 @@ fn string_switches(sf: P<SourceFile>) -> Vec<(i64, Vec<(String, i64, i64)>)> {
     out
 }
 
+/// What files in scope register, export or dispatch to although it is declared outside the scope: (language, PEERS entry).
+pub(super) type Outside = BTreeSet<(String, &'static str)>;
+
 struct Cx<'a, 'b, 'w> {
     store: &'a Store,
     inputs: &'a Inputs<'b, 'w>,
@@ -198,6 +201,115 @@ struct Cx<'a, 'b, 'w> {
     /// The module bindings each TS/JS file assigns again.
     assigned: HashMap<String, HashSet<String>>,
     omissions: Vec<String>,
+    outside: Outside,
+}
+
+/// The functions one package exports, by id.
+struct Exports {
+    /// Declared in the package (Go: in its module).
+    ids: BTreeSet<String>,
+    /// Declared in another.
+    foreign: Vec<String>,
+    contract: fn(&str) -> Option<String>,
+    /// Why a foreign one, and one without a contract, is not grouped.
+    words: [&'static str; 2],
+    /// The languages of the modules in scope that export them; none when only a module outside the scope does.
+    languages: BTreeSet<String>,
+}
+
+impl Exports {
+    /// Whether the package has something to say: an export of its own, or one declared outside the scope.
+    fn any(&self, cx: &Cx) -> bool {
+        !self.ids.is_empty()
+            || self
+                .foreign
+                .iter()
+                .any(|id| !(cx.inputs.scope)(file_of(id)))
+    }
+}
+
+/// Groups the exports of a package by contract. The contracts are compared among all of them, and what is not grouped
+/// is counted for those declared in scope; the others are counted when a module in scope exports them, as the package
+/// then has exports that the report does not compare.
+fn group(
+    cx: &mut Cx,
+    label: &str,
+    exports: Exports,
+    groups: &mut BTreeMap<String, BTreeSet<String>>,
+) -> Result<()> {
+    let scope = cx.inputs.scope;
+    let within = |id: &String| scope(file_of(id));
+    let outside: BTreeSet<&String> = exports
+        .ids
+        .iter()
+        .chain(&exports.foreign)
+        .filter(|id| !within(id))
+        .collect();
+    let outside = if exports.languages.is_empty() {
+        0
+    } else {
+        outside.len()
+    };
+    let foreign = exports.foreign.iter().filter(|id| within(id)).count();
+    let mut by_contract: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut bare = 0;
+    for id in exports.ids {
+        match cx.function(&id)?.and_then(exports.contract) {
+            Some(shape) => {
+                by_contract.entry(shape).or_default().insert(id);
+            }
+            None => bare += usize::from(within(&id)),
+        }
+    }
+    let lone = by_contract
+        .values()
+        .filter(|ids| ids.len() < 2 && ids.iter().all(within))
+        .count();
+    for (n, why) in [
+        (foreign, exports.words[0]),
+        (bare, exports.words[1]),
+        (
+            lone,
+            "share their contract with no other export: no peer group",
+        ),
+        (outside, "declared outside the scope: not compared"),
+    ] {
+        if n > 0 {
+            cx.omissions
+                .push(format!("exports of package {label}: {n} function(s) {why}"));
+        }
+    }
+    if outside > 0 {
+        let of = |l| (l, super::PACKAGE_EXPORTS);
+        cx.outside.extend(exports.languages.into_iter().map(of));
+    }
+    for (shape, ids) in by_contract.into_iter().filter(|(_, ids)| ids.len() >= 2) {
+        groups
+            .entry(format!("exports of package {label}, contract {shape}"))
+            .or_default()
+            .extend(ids);
+    }
+    Ok(())
+}
+
+/// Adds a command group of a file in scope; the commands declared outside the scope are counted, not compared.
+fn bind(
+    cx: &mut Cx,
+    label: String,
+    language: &str,
+    bound: BTreeSet<String>,
+    groups: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    let scope = cx.inputs.scope;
+    let outside = bound.iter().filter(|id| !scope(file_of(id))).count();
+    if outside > 0 {
+        cx.omissions.push(super::not_compared(&label, outside));
+        cx.outside
+            .insert((language.to_string(), super::BIN_COMMANDS));
+    }
+    if !bound.is_empty() {
+        groups.entry(label).or_default().extend(bound);
+    }
 }
 
 /// The label of each package by its directory: its name, with the directory when another package has that name too. A
@@ -353,13 +465,13 @@ fn source_of(cx: &Cx, dir: &str, path: &str) -> Option<String> {
     crate::rules::unused::source_of(dir, path, &cx.known)
 }
 
-/// The package-export and bin-command groups by label, and what was seen but not grouped.
+/// The package-export and bin-command groups by label; what was seen but not grouped, and what is declared outside the scope.
 pub(super) fn groups(
     store: &Store,
     languages: &HashMap<String, String>,
     inputs: &Inputs,
     groups: &mut BTreeMap<String, BTreeSet<String>>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Outside)> {
     let script = |l: &str| l == "typescript" || l == "javascript";
     let known: HashSet<String> = languages
         .iter()
@@ -399,6 +511,7 @@ pub(super) fn groups(
         reassigned: BTreeSet::new(),
         assigned: HashMap::new(),
         omissions: vec![],
+        outside: Outside::new(),
     };
     let named = labels(cx.packages.iter().map(|p| (p.dir.clone(), p.name.clone())));
     for p in 0..cx.packages.len() {
@@ -421,46 +534,24 @@ pub(super) fn groups(
         for f in &entry_files {
             cx.exports(f, &mut seen, &mut exported)?;
         }
-        let mut by_contract: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let (mut foreign, mut bare) = (0, 0);
-        for id in exported
+        let (ids, foreign): (BTreeSet<String>, BTreeSet<String>) = exported
             .into_iter()
-            .filter(|id| (inputs.scope)(file_of(id)))
-        {
-            if cx.owner(file_of(&id)) != Some(p) {
-                foreign += 1;
-                continue;
-            }
-            match cx.function(&id)?.and_then(contract) {
-                Some(shape) => {
-                    by_contract.entry(shape).or_default().insert(id);
-                }
-                None => bare += 1,
-            }
-        }
-        let lone = by_contract.values().filter(|ids| ids.len() < 2).count();
-        for (n, why) in [
-            (foreign, "re-exported from another package: not grouped"),
-            (
-                bare,
+            .partition(|id| cx.owner(file_of(id)) == Some(p));
+        let exports = Exports {
+            ids,
+            foreign: foreign.into_iter().collect(),
+            contract,
+            words: [
+                "re-exported from another package: not grouped",
                 "take no parameters or have no signature: no contract to share",
-            ),
-            (
-                lone,
-                "share their contract with no other export: no peer group",
-            ),
-        ] {
-            if n > 0 {
-                cx.omissions
-                    .push(format!("exports of package {name}: {n} function(s) {why}"));
-            }
-        }
-        for (shape, ids) in by_contract.into_iter().filter(|(_, ids)| ids.len() >= 2) {
-            groups
-                .entry(format!("exports of package {name}, contract {shape}"))
-                .or_default()
-                .extend(ids);
-        }
+            ],
+            languages: entry_files
+                .iter()
+                .filter(|f| (inputs.scope)(f))
+                .map(|f| languages[f].clone())
+                .collect(),
+        };
+        group(&mut cx, &name, exports, groups)?;
         for (bin, path) in &bins {
             let Some(file) = source_of(&cx, &dir, path) else {
                 if (inputs.scope)(&dir) {
@@ -524,13 +615,11 @@ pub(super) fn groups(
                         cases.len()
                     ));
                 }
-                if !bound.is_empty() {
-                    groups.entry(label).or_default().extend(bound);
-                }
+                bind(&mut cx, label, &languages[&file], bound, groups);
             }
         }
     }
-    commands(&mut cx, groups)?;
+    commands(&mut cx, languages, groups)?;
     api::go(&mut cx, languages, groups)?;
     api::python(&mut cx, languages, groups)?;
     if !cx.reassigned.is_empty() {
@@ -545,13 +634,17 @@ pub(super) fn groups(
             super::listed(&shown)
         ));
     }
-    Ok(cx.omissions)
+    Ok((cx.omissions, cx.outside))
 }
 
 /// The command groups of the TS/JS files in scope that may register commands (their text names commander, yargs or
 /// argv): each set of bindings one mechanism makes, its handlers resolved to the one project function of the file's
 /// package they name.
-fn commands(cx: &mut Cx, groups: &mut BTreeMap<String, BTreeSet<String>>) -> Result<()> {
+fn commands(
+    cx: &mut Cx,
+    languages: &HashMap<String, String>,
+    groups: &mut BTreeMap<String, BTreeSet<String>>,
+) -> Result<()> {
     let mut files: Vec<String> = cx
         .known
         .iter()
@@ -679,9 +772,7 @@ fn commands(cx: &mut Cx, groups: &mut BTreeMap<String, BTreeSet<String>>) -> Res
                     "{label}: of {n} commands, {inline} have an inline handler that is no symbol, {unresolved} a handler that is not one project function and {foreign} one from another package: not members"
                 ));
             }
-            if !bound.is_empty() {
-                groups.entry(label).or_default().extend(bound);
-            }
+            bind(cx, label, &languages[&file], bound, groups);
         }
     }
     Ok(())

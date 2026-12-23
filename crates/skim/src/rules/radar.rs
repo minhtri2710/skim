@@ -18,15 +18,20 @@ use crate::rules::metrics::{
     may_hold, measure, measure_extents, shared,
 };
 use crate::slice::go_args::{Arg, Gap, OptionCall, Type, Value};
-use crate::slice::graph::{CallGraph, Direction};
+use crate::slice::graph::{CallGraph, Direction, REGISTRATION_KINDS};
 use crate::slice::source::SourceView;
 use crate::slice::stmt::Reason;
 use crate::slice::target::display_target;
 use crate::store::Store;
 use skim_core::jsre::JsRegex;
-use skim_core::model::{FileFact, SymbolFact};
+use skim_core::model::{EntryPointFact, FileFact, SymbolFact};
 use skim_core::output::packet::Support;
 
+/// What puts functions in a peer group.
+const PEERS: [&str; 4] = [ENTRY_POINTS, "overrides", PACKAGE_EXPORTS, BIN_COMMANDS];
+const ENTRY_POINTS: &str = "entry points";
+const PACKAGE_EXPORTS: &str = "package exports";
+const BIN_COMMANDS: &str = "bin commands";
 /// Calls followed to find the effects a member reaches.
 const EFFECT_DEPTH: usize = 3;
 /// A member this many times the group median, in lines or callees, is a complexity candidate...
@@ -796,15 +801,20 @@ fn go_options(
 
 /// The groups the facts give, by label: entry-point kinds per project and language, the overrides of each base, the
 /// exports of a package by contract and the commands of a package bin (library), with what library saw but did not
-/// group.
+/// group and what files in scope register, export or dispatch to outside it.
 fn raw_groups(
     store: &Store,
     languages: &HashMap<String, String>,
     inputs: &Inputs,
-) -> Result<(BTreeMap<String, BTreeSet<String>>, Vec<String>)> {
+) -> Result<(
+    BTreeMap<String, BTreeSet<String>>,
+    Vec<String>,
+    library::Outside,
+)> {
     let project = inputs.project;
     let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let language = |f: &str| languages.get(f).cloned().unwrap_or_default();
+    let mut away: Vec<(String, EntryPointFact)> = Vec::new();
     for e in store.list_entry_points()? {
         let file = file_of(&e.symbol_id);
         let p = project(file);
@@ -818,7 +828,13 @@ fn raw_groups(
                 format!(", project {p}")
             }
         );
-        groups.entry(label).or_default().insert(e.symbol_id.clone());
+        groups
+            .entry(label.clone())
+            .or_default()
+            .insert(e.symbol_id.clone());
+        if !(inputs.scope)(file) {
+            away.push((label, e));
+        }
     }
     for e in store.list_edges(Some("overrides"))? {
         groups
@@ -826,8 +842,66 @@ fn raw_groups(
             .or_default()
             .insert(e.from_id.clone());
     }
-    let unbound = library::groups(store, languages, inputs, &mut groups)?;
-    Ok((groups, unbound))
+    let (mut unbound, mut outside) = registered(store, languages, inputs, away)?;
+    let (more, declared) = library::groups(store, languages, inputs, &mut groups)?;
+    unbound.extend(more);
+    outside.extend(declared);
+    Ok((groups, unbound, outside))
+}
+
+/// What files in scope register although it is declared outside the scope (away: such entry points with the label of
+/// their group): counted, not compared.
+fn registered(
+    store: &Store,
+    languages: &HashMap<String, String>,
+    inputs: &Inputs,
+    away: Vec<(String, EntryPointFact)>,
+) -> Result<(Vec<String>, library::Outside)> {
+    let mut outside = library::Outside::new();
+    if away.is_empty() {
+        return Ok((Vec::new(), outside));
+    }
+    // an entry point names one file that registers it; the edges name each
+    let mut by: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for kind in REGISTRATION_KINDS {
+        for e in store.list_edges(Some(kind))? {
+            by.entry((e.to_id, e.provenance.detail))
+                .or_default()
+                .push(e.provenance.file);
+        }
+    }
+    let mut counted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (label, e) in away {
+        let edges = by.get(&(e.symbol_id.clone(), e.detail.clone()));
+        for file in edges.into_iter().flatten().chain([&e.provenance.file]) {
+            if (inputs.scope)(file)
+                && let Some(l) = languages.get(file)
+            {
+                outside.insert((l.clone(), ENTRY_POINTS));
+                counted
+                    .entry(label.clone())
+                    .or_default()
+                    .insert(e.symbol_id.clone());
+            }
+        }
+    }
+    let omissions = counted
+        .iter()
+        .map(|(label, ids)| not_compared(label, ids.len()))
+        .collect();
+    Ok((omissions, outside))
+}
+
+fn not_compared(label: &str, n: usize) -> String {
+    format!("{label}: {n} function(s) declared outside the scope: not compared")
+}
+
+/// a, b and c.
+fn series(items: &[&str], and: &str) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} {and} {last}", rest.join(", ")),
+        _ => items.concat(),
+    }
 }
 
 /// What one run reads once about Go callees: the ids of the project's struct types, and the slots of each callee.
@@ -1080,7 +1154,7 @@ fn report(
     let mut report = RadarReport::default();
     let mut generated_files: HashMap<String, bool> = HashMap::new();
     let mut peer_languages: BTreeSet<String> = BTreeSet::new();
-    let (raw, unbound) = raw_groups(store, &languages, inputs)?;
+    let (raw, unbound, outside) = raw_groups(store, &languages, inputs)?;
     report.omissions.extend(unbound);
     let structs = GoCallees::default();
     let symbols = store.symbols()?;
@@ -1259,8 +1333,20 @@ fn report(
         }
     }
     for (lang, count) in unsupported {
+        let (outside, none): (Vec<&str>, Vec<&str>) = PEERS
+            .iter()
+            .partition(|p| outside.contains(&(lang.clone(), **p)));
+        let outside = if outside.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", but {} declared outside the scope",
+                series(&outside, "and")
+            )
+        };
         report.omissions.push(format!(
-            "{lang}: {count} file(s), no entry points, overrides, package exports or bin commands: no peer group, no claim"
+            "{lang}: {count} file(s), no {}{outside}: no peer group, no claim",
+            series(&none, "or")
         ));
     }
     report.candidates.sort_by(|a, b| {

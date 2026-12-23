@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::Cx;
+use super::{Cx, Exports, group};
 use crate::lang::tree::{self, Node};
 use crate::rules::metrics::FUNCTION_KINDS;
 
@@ -229,54 +229,6 @@ fn rebound_at_home(
     Ok(kept[file].contains(name))
 }
 
-/// Groups exports by contract under one package label and counts what is not grouped.
-fn group(
-    cx: &mut Cx,
-    label: &str,
-    ids: BTreeSet<String>,
-    contract: fn(&str) -> Option<String>,
-    foreign: usize,
-    groups: &mut BTreeMap<String, BTreeSet<String>>,
-) -> crate::error::Result<()> {
-    let mut by_contract: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut bare = 0;
-    for id in ids {
-        match cx.function(&id)?.and_then(contract) {
-            Some(shape) => {
-                by_contract.entry(shape).or_default().insert(id);
-            }
-            None => bare += 1,
-        }
-    }
-    let lone = by_contract.values().filter(|ids| ids.len() < 2).count();
-    for (n, why) in [
-        (
-            foreign,
-            "re-exported from another package or module: not grouped",
-        ),
-        (
-            bare,
-            "take no parameters or have no typed signature: no contract to share",
-        ),
-        (
-            lone,
-            "share their contract with no other export: no peer group",
-        ),
-    ] {
-        if n > 0 {
-            cx.omissions
-                .push(format!("exports of package {label}: {n} function(s) {why}"));
-        }
-    }
-    for (shape, ids) in by_contract.into_iter().filter(|(_, ids)| ids.len() >= 2) {
-        groups
-            .entry(format!("exports of package {label}, contract {shape}"))
-            .or_default()
-            .extend(ids);
-    }
-    Ok(())
-}
-
 /// The refs a file's module makes, by where their name starts: (line, column) to targets.
 fn refs_at(cx: &Cx, file: &str) -> crate::error::Result<HashMap<(i64, i64), BTreeSet<String>>> {
     let mut at: HashMap<(i64, i64), BTreeSet<String>> = HashMap::new();
@@ -393,6 +345,12 @@ fn go_vars_written(
     out
 }
 
+/// Why an export of a Go or Python package is not grouped: declared in another one, or without a contract.
+const WORDS: [&str; 2] = [
+    "re-exported from another package or module: not grouped",
+    "take no parameters or have no typed signature: no contract to share",
+];
+
 pub(super) fn go(
     cx: &mut Cx,
     languages: &HashMap<String, String>,
@@ -441,7 +399,7 @@ pub(super) fn go(
         files.retain(|f| (cx.inputs.scope)(f));
         files.sort();
         let (module, label) = (&modules[dir], &labels[dir]);
-        let (mut ids, mut foreign) = (BTreeSet::new(), 0);
+        let (mut ids, mut foreign) = (BTreeSet::new(), Vec::new());
         let mut aliases: Vec<(String, String)> = Vec::new();
         let mut held = 0;
         for file in files {
@@ -563,11 +521,18 @@ pub(super) fn go(
             if same_module {
                 ids.insert(target);
             } else {
-                foreign += 1;
+                foreign.push(target);
             }
         }
-        if !ids.is_empty() {
-            group(cx, label, ids, go_contract, foreign, groups)?;
+        let exports = Exports {
+            ids,
+            foreign,
+            contract: go_contract,
+            words: WORDS,
+            languages: BTreeSet::from(["go".to_string()]),
+        };
+        if exports.any(cx) {
+            group(cx, label, exports, groups)?;
         }
     }
     Ok(())
@@ -717,7 +682,7 @@ pub(super) fn python(
             bound.entry(name).or_default().push(None);
         }
         let mut ids = BTreeSet::new();
-        let (mut foreign, mut conflicting) = (0, 0);
+        let (mut foreign, mut conflicting) = (Vec::new(), 0);
         for (local, targets) in bound {
             let public = match &all {
                 Some(Some(names)) => names.contains(&local),
@@ -731,7 +696,7 @@ pub(super) fn python(
                 [Some(id)] if id.starts_with(dir) => {
                     ids.insert(id.clone());
                 }
-                [Some(_)] => foreign += 1,
+                [Some(id)] => foreign.push(id.clone()),
                 [None] => {}
                 _ => conflicting += 1,
             }
@@ -741,8 +706,15 @@ pub(super) fn python(
                 "exports of package {label}: {conflicting} name(s) bound more than once and {star_dynamic} star import(s) of a module with a non-literal __all__: not read"
             ));
         }
-        if !ids.is_empty() {
-            group(cx, label, ids, python_contract, foreign, groups)?;
+        let exports = Exports {
+            ids,
+            foreign,
+            contract: python_contract,
+            words: WORDS,
+            languages: BTreeSet::from(["python".to_string()]),
+        };
+        if exports.any(cx) {
+            group(cx, label, exports, groups)?;
         }
     }
     Ok(())

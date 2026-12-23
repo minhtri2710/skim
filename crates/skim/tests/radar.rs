@@ -4072,6 +4072,223 @@ fn copies_are_found_whatever_their_text_holds() {
     assert_eq!(copies_by_member(&root), 2 * copies.len());
 }
 
+/// A package in scope that exports, or a bin that dispatches to, functions declared outside the scope has exports and
+/// commands: they are counted as outside, never said to be absent. A package without exports says so.
+#[test]
+fn exports_and_commands_declared_outside_the_scope_are_not_said_to_be_absent() {
+    let root = TmpDir::canonical("radar-scope-outside");
+    let three = |f: &dyn Fn(&str, i32) -> String| {
+        [("one", 1), ("two", 2), ("tri", 3)]
+            .map(|(n, i)| f(n, i))
+            .concat()
+    };
+    let ts = three(&|n, i| {
+        format!("export function {n}(x: number): number {{\n  return x + {i};\n}}\n")
+    });
+    write(
+        &root,
+        "ts/package.json",
+        r#"{"name":"kit","main":"api/index.ts"}"#,
+    );
+    write(
+        &root,
+        "ts/api/index.ts",
+        "export { one, two } from '../impl/f';\nexport * from '../impl/f';\n",
+    );
+    write(&root, "ts/impl/f.ts", &ts);
+    write(
+        &root,
+        "js/package.json",
+        r#"{"name":"tool","bin":{"tool":"cli/main.js"}}"#,
+    );
+    write(
+        &root,
+        "js/cli/main.js",
+        "import { one, two, tri } from '../impl/f.js';\nswitch (process.argv[2]) {\n  case 'one':\n    one(1);\n    break;\n  case 'two':\n    two(1);\n    break;\n  case 'tri':\n    tri(1);\n    break;\n}\n",
+    );
+    write(&root, "js/impl/f.js", &ts.replace(": number", ""));
+    let go = three(&|n, i| {
+        format!(
+            "func {}(x int) int {{ return x + {i} }}\n",
+            n.to_uppercase()
+        )
+    });
+    write(&root, "go/go.mod", "module example.com/kit\n\ngo 1.22\n");
+    write(
+        &root,
+        "go/api/a.go",
+        "package api\n\nimport \"example.com/kit/impl\"\n\nvar ONE = impl.ONE\nvar TWO = impl.TWO\nvar TRI = impl.TRI\n",
+    );
+    write(&root, "go/impl/i.go", &format!("package impl\n\n{go}"));
+    write(
+        &root,
+        "go/bare/b.go",
+        "package bare\n\nfunc hidden(x int) int { return x + 4 }\n",
+    );
+    let py = three(&|n, i| format!("def {n}(x: int) -> int:\n    return x + {i}\n\n\n"));
+    write(&root, "py/__init__.py", "");
+    write(
+        &root,
+        "py/api/__init__.py",
+        "from ..impl.f import one, two\nfrom ..impl.f import *\n",
+    );
+    write(&root, "py/impl/__init__.py", "");
+    write(&root, "py/impl/f.py", &py);
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let said = |scope: &str| run(&ws, &store, scope).omissions;
+    let none = |lang: &str, n: usize| {
+        format!(
+            "{lang}: {n} file(s), no entry points, overrides, package exports or bin commands: no peer group, no claim"
+        )
+    };
+    let exported = |lang: &str| {
+        format!(
+            "{lang}: 1 file(s), no entry points, overrides or bin commands, but package exports declared outside the scope: no peer group, no claim"
+        )
+    };
+    assert_eq!(
+        said("ts/api/"),
+        [
+            "exports of package kit: 3 function(s) declared outside the scope: not compared"
+                .to_string(),
+            exported("typescript")
+        ]
+    );
+    assert_eq!(
+        said("go/api/"),
+        ["exports of package example.com/kit/api: 3 function(s) declared outside the scope: not compared".to_string(), exported("go")]
+    );
+    assert_eq!(
+        said("py/api/"),
+        [
+            "exports of package py.api: 3 function(s) declared outside the scope: not compared"
+                .to_string(),
+            exported("python")
+        ]
+    );
+    assert_eq!(
+        said("js/cli/"),
+        [
+            "commands of bin tool (js/cli/main.js:2): 3 function(s) declared outside the scope: not compared",
+            "javascript: 1 file(s), no entry points, overrides or package exports, but bin commands declared outside the scope: no peer group, no claim",
+        ]
+    );
+    assert_eq!(said("go/bare/"), [none("go", 1)]);
+    // the declaring files alone are in scope: their package does not export them there
+    assert_eq!(said("js/impl/"), [none("javascript", 1)]);
+    // without a scope nothing is outside
+    assert!(!said("").iter().any(|o| o.contains("outside")));
+}
+
+/// A file in scope that registers handlers declared outside the scope has entry points: they are counted as outside,
+/// also when another file registers the same handler for the same route. A file without any says so.
+#[test]
+fn handlers_registered_in_scope_and_declared_outside_it_are_not_said_to_be_absent() {
+    let root = TmpDir::canonical("radar-scope-entries");
+    write(
+        &root,
+        "ts/package.json",
+        r#"{"name":"s","dependencies":{"express":"4"}}"#,
+    );
+    write(
+        &root,
+        "ts/impl/h.ts",
+        "export function one(q: any, r: any) {\n  r.send(1);\n}\nexport function two(q: any, r: any) {\n  r.send(2);\n}\n",
+    );
+    let register = |routes: &str| {
+        format!(
+            "import express from 'express';\nimport {{ one, two }} from '../impl/h';\nconst app = express();\n{routes}"
+        )
+    };
+    write(
+        &root,
+        "ts/api/r.ts",
+        &register("app.get('/1', one);\napp.get('/2', two);\n"),
+    );
+    write(&root, "ts/more/r.ts", &register("app.get('/1', one);\n"));
+    write(&root, "ts/bare/b.ts", "export const x = 1;\n");
+    write(&root, "go/go.mod", "module example.com/s\n\ngo 1.22\n");
+    write(
+        &root,
+        "go/impl/h.go",
+        "package impl\n\nimport \"net/http\"\n\nfunc One(w http.ResponseWriter, r *http.Request) { w.Write(nil) }\nfunc Two(w http.ResponseWriter, r *http.Request) { w.WriteHeader(2) }\n",
+    );
+    write(
+        &root,
+        "go/api/r.go",
+        "package api\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/s/impl\"\n)\n\nfunc routes() {\n\thttp.HandleFunc(\"/1\", impl.One)\n\thttp.HandleFunc(\"/2\", impl.Two)\n}\n",
+    );
+    // a handler of its own beside one from outside, which serves two routes
+    write(
+        &root,
+        "ts/mixed/r.ts",
+        &register(
+            "function own(q: any, r: any) {\n  r.send(3);\n}\napp.get('/3', own);\napp.get('/4', two);\napp.get('/5', two);\n",
+        ),
+    );
+    // a scheduled job has no registration edge: only the entry point names the file
+    write(
+        &root,
+        "ts/jobs/c.ts",
+        "import cron from 'node-cron';\nimport { one } from '../impl/h';\ncron.schedule('* * * * *', one);\n",
+    );
+    write(&root, "py/manage.py", "import django\n");
+    write(&root, "py/impl/__init__.py", "");
+    write(
+        &root,
+        "py/impl/views.py",
+        "def one(request):\n    return 1\n\n\ndef two(request):\n    return 2\n",
+    );
+    write(&root, "py/api/__init__.py", "");
+    write(
+        &root,
+        "py/api/urls.py",
+        "from django.urls import path\nfrom impl.views import one, two\n\nurlpatterns = [path('1', one), path('2', two)]\n",
+    );
+    let store = open_database(":memory:").unwrap();
+    let ws = index(&root, &store);
+    let said = |scope: &str| run(&ws, &store, scope).omissions;
+    let away = |lang: &str, n: usize| {
+        [
+            format!(
+                "http handlers ({lang}): {n} function(s) declared outside the scope: not compared"
+            ),
+            format!(
+                "{lang}: 1 file(s), no overrides, package exports or bin commands, but entry points declared outside the scope: no peer group, no claim"
+            ),
+        ]
+    };
+    assert_eq!(said("ts/api/"), away("typescript", 2));
+    assert_eq!(said("ts/more/"), away("typescript", 1));
+    assert_eq!(said("go/api/"), away("go", 2));
+    assert_eq!(
+        said("ts/jobs/"),
+        away("typescript", 1).map(|o| o.replace("http", "cron"))
+    );
+    assert_eq!(said("py/api/urls.py"), away("python", 2));
+    assert_eq!(
+        said("ts/mixed/"),
+        [
+            "http handlers (typescript): 1 function(s) declared outside the scope: not compared",
+            "http handlers (typescript): 1 distinct member(s), fewer than 5: no claim",
+        ]
+    );
+    assert_eq!(
+        said("ts/bare/"),
+        [
+            "typescript: 1 file(s), no entry points, overrides, package exports or bin commands: no peer group, no claim"
+        ]
+    );
+    // the declaring file alone is in scope: its handlers are compared, nothing is outside
+    for scope in ["ts/impl/", "go/impl/", ""] {
+        assert!(
+            !said(scope).iter().any(|o| o.contains("outside")),
+            "{scope}"
+        );
+    }
+}
+
 /// Where too many functions hold code in their comments to compare each with every other, all are parsed: a copy is
 /// still found.
 #[test]
