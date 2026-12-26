@@ -1,6 +1,6 @@
 //! git subprocess helpers (src/git.ts).
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -144,6 +144,24 @@ impl Hardened {
         time: Duration,
         bytes: usize,
     ) -> Result<Bounded, GitError> {
+        bounded(self.command(args), time, bytes).map_err(|e| GitError::Spawn(e.to_string()))
+    }
+
+    /// The same for a git that reads its questions from stdin: the bytes it wrote, all or as many as the limits let
+    /// through.
+    pub fn bounded_input(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        time: Duration,
+        bytes: usize,
+    ) -> Result<Vec<u8>, GitError> {
+        run_bounded(self.command(args), Some(input), time, bytes)
+            .map(|r| r.stdout)
+            .map_err(|e| GitError::Spawn(e.to_string()))
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
             .args(args)
@@ -152,7 +170,7 @@ impl Hardened {
             .env("GIT_ALLOW_PROTOCOL", "")
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .current_dir(&self.cwd);
-        bounded(command, time, bytes).map_err(|e| GitError::Spawn(e.to_string()))
+        command
     }
 
     fn git_with(
@@ -188,15 +206,57 @@ pub struct Bounded {
 
 const MAX_STDERR: usize = 4096;
 
+/// Runs a process within limits and reads its stdout as text.
+fn bounded(command: Command, time: Duration, bytes: usize) -> std::io::Result<Bounded> {
+    let mut r = run_bounded(command, None, time, bytes)?;
+    if r.stopped.is_some() {
+        let whole = r
+            .stdout
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        r.stdout.truncate(whole);
+    }
+    Ok(Bounded {
+        stdout: String::from_utf8_lossy(&r.stdout).into_owned(),
+        stderr: r.stderr,
+        code: r.code,
+        stopped: r.stopped,
+    })
+}
+
+struct Ran {
+    stdout: Vec<u8>,
+    stderr: String,
+    code: Option<i32>,
+    stopped: Option<&'static str>,
+}
+
 /// Runs a process until it ends, the time is up or it has written more than bytes, and reaps it. Both pipes are read at
 /// once, so neither can fill up and hold it.
-fn bounded(mut command: Command, time: Duration, bytes: usize) -> std::io::Result<Bounded> {
+fn run_bounded(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    time: Duration,
+    bytes: usize,
+) -> std::io::Result<Ran> {
     let deadline = Instant::now() + time;
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let Some(input) = input {
+        // written beside the reads, as a process may answer before it has read all; it fails when the process is gone
+        let mut pipe = child.stdin.take().expect("piped");
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        });
+    }
     let (done, ended) = mpsc::channel();
     let read = |mut pipe: Box<dyn Read + Send>, keep: usize, stop: bool| {
         let kept = Arc::new(Mutex::new(Vec::new()));
@@ -252,13 +312,10 @@ fn bounded(mut command: Command, time: Duration, bytes: usize) -> std::io::Resul
         let _ = child.kill();
     }
     let status = child.wait()?;
-    let mut text = std::mem::take(&mut *stdout.lock().expect("no panic while held"));
-    if stopped.is_some() {
-        text.truncate(text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
-    }
+    let text = std::mem::take(&mut *stdout.lock().expect("no panic while held"));
     let errors = String::from_utf8_lossy(&stderr.lock().expect("no panic while held")).into_owned();
-    Ok(Bounded {
-        stdout: String::from_utf8_lossy(&text).into_owned(),
+    Ok(Ran {
+        stdout: text,
         stderr: skim_core::js::trim(&errors).to_string(),
         code: status.code().filter(|_| stopped.is_none()),
         stopped,
@@ -455,6 +512,19 @@ mod tests {
         assert_eq!(r.stdout.len(), 1_000_000);
         assert!(r.stderr.starts_with("err\nerr") && r.stderr.len() <= MAX_STDERR);
         assert!(bounded(Command::new("/no/such/program"), LONG, 10).is_err());
+    }
+
+    /// More goes in and out than a pipe holds, and a process may end without reading.
+    #[test]
+    fn a_bounded_process_is_given_its_input_while_it_is_read() {
+        let input = "line\n".repeat(200_000).into_bytes();
+        let r = run_bounded(shell("cat"), Some(input.clone()), LONG, 1 << 20).unwrap();
+        assert_eq!((r.stopped, r.code), (None, Some(0)));
+        assert!(r.stdout == input);
+        let r = run_bounded(shell("exit 4"), Some(input.clone()), LONG, 10).unwrap();
+        assert_eq!((r.stopped, r.code), (None, Some(4)));
+        let r = run_bounded(shell("cat"), Some(input), LONG, 10).unwrap();
+        assert_eq!((r.stopped, r.stdout.len()), (Some("output"), 10));
     }
 
     #[test]

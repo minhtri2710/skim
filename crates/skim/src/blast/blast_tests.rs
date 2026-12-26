@@ -798,3 +798,66 @@ fn a_failed_revision_build_cleans_only_its_own_files() {
     );
     sh(&r.root, &["worktree", "prune"]);
 }
+
+/// The names of a file are read once per revision, however many symbols ask for them.
+#[test]
+fn a_table_of_names_is_built_once_per_file_and_revision() {
+    let r = repo("tables");
+    let many: String = (0..1000)
+        .map(|i| format!("export function f{i}(a: number): number {{\n  return a + {i};\n}}\n"))
+        .collect();
+    std::fs::write(r.root.join("src/many.ts"), &many).unwrap();
+    sh(&r.root, &["add", "-A"]);
+    sh(&r.root, &["commit", "-q", "-m", "feat: many"]);
+    r.edit("src/many.ts", "a + 500;", "a + 5000;");
+    super::names::BUILT.with(|b| b.borrow_mut().clear());
+    let report = r.blast("HEAD").unwrap();
+    assert_eq!(report.symbols.len(), 1);
+    let built = super::names::BUILT.with(|b| b.borrow().clone());
+    assert_eq!(built, ["src/many.ts", "src/many.ts"]);
+}
+
+/// Files a barrel names and the change leaves alone are read in the head only.
+#[test]
+fn unchanged_files_behind_a_star_are_not_read_at_base() {
+    stars_read_once("stars", "", "export * from \"./m1\";\n");
+}
+
+/// The same when a name goes that the barrel passed on beside its stars.
+#[test]
+fn unchanged_files_behind_a_star_are_not_read_at_base_for_a_name() {
+    let named = "export { k } from \"../k\";\n";
+    stars_read_once("stars-named", named, named);
+}
+
+fn stars_read_once(label: &str, more: &str, gone: &str) {
+    let r = repo(label);
+    std::fs::write(r.root.join("src/k.ts"), "export const k = 1;\n").unwrap();
+    std::fs::create_dir_all(r.root.join("src/stars")).unwrap();
+    let mut barrel = String::new();
+    for i in 0..12 {
+        std::fs::write(
+            r.root.join(format!("src/stars/m{i}.ts")),
+            format!("export const v{i} = {i};\n"),
+        )
+        .unwrap();
+        barrel.push_str(&format!("export * from \"./m{i}\";\n"));
+    }
+    barrel.push_str(more);
+    std::fs::write(r.root.join("src/stars/index.ts"), &barrel).unwrap();
+    sh(&r.root, &["add", "-A"]);
+    sh(&r.root, &["commit", "-q", "-m", "feat: stars"]);
+    r.edit("src/stars/index.ts", gone, "");
+    super::names::BUILT.with(|b| b.borrow_mut().clear());
+    let report = r.blast("HEAD").unwrap();
+    assert!(!report.lost.unknown.is_empty() || !report.lost.reexports.is_empty());
+    let built = super::names::BUILT.with(|b| b.borrow().clone());
+    for i in (0..12).filter(|i| *i != 1) {
+        let name = format!("src/stars/m{i}.ts");
+        assert_eq!(
+            built.iter().filter(|f| **f == name).count(),
+            1,
+            "{name}: {built:?}"
+        );
+    }
+}

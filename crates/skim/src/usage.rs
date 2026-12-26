@@ -72,6 +72,8 @@ Commands:
                                                  --depth hops (default 2) of a symbol, file or project
   blast [--base <ref>] [--head <ref>] [--format text|json|markdown]
                                                  Blast radius of a change (exit 0 SAFE, 1 WATCH, 2 BREAKING, 3 failure)
+                                                 and what it lost: exported symbols, re-exports, entry points, effects;
+                                                 an exported symbol lost or changed without a known user is WATCH
                                                  base: merge-base with origin/main, else main, else HEAD~1
                                                  head: the working tree unless given
   review [--staged|--all] [--format text|json|markdown]

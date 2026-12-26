@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::blast::git::{Revision, path_map};
+use crate::blast::git::Revision;
 use crate::decide::ask::{
     Judgement, candidate_id, judge_candidates, target_request, unchanged, within_caps,
 };
@@ -1167,7 +1167,7 @@ pub fn radar_change(
     scope: &str,
     system1: Option<&System1>,
 ) -> Result<(Packet, usize)> {
-    use crate::blast::git::{commits, renames, revision_label};
+    use crate::blast::git::{commits, revision_label};
     use crate::decide::ask::{change_id, judge_changes};
     use crate::review::change_radar::{ChangeCandidate, Check, Inputs, change_radar};
     let ws = &session.workspace;
@@ -1175,15 +1175,13 @@ pub fn radar_change(
     let base = resolve_base(session, base_ref)?;
     let head = head_revision(session, head_ref)?;
     let change = analyze_change(&session.change_context(), &base, &head, false)?;
-    let paths = path_map(ws, &change.repo);
-    let moved = renames(&change.repo, &paths, &base, &head)?;
     let (log, total) = commits(&change.repo, &base, &head, CHANGE_COMMITS)?;
+    let moved = &change.renames;
     let tests = ws.config.tests();
     let settings = &ws.config.radar.change;
     let report = change_radar(&Inputs {
         change: &change,
         head: change.head(&session.store),
-        renames: &moved,
         settings,
         is_test: &|f| tests.why(f).is_some(),
         scope: &|f| in_scope(f, &scope),

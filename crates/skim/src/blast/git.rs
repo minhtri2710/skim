@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use crate::git::{GitError, Repo, git, git_with, try_git};
+use crate::cite::lines_of;
+use crate::git::{GitError, Hardened, Repo, git, git_with, try_git};
 use crate::npath;
 use crate::slice::graph::CallGraph;
 use crate::store::{SKIM_DIR, Store, open_database, open_readonly};
@@ -156,6 +157,9 @@ pub struct FileDiff {
     /// symbolic link, whose content is a path.
     pub removed: Vec<(i64, String)>,
     pub added: Vec<(i64, String)>,
+    /// How many lines the diff adds and removes; not limited.
+    pub lines_added: usize,
+    pub lines_removed: usize,
 }
 
 /// Lines of text a file diff keeps on each side.
@@ -263,12 +267,14 @@ pub fn parse_diff(text: &str, to_logical: &dyn Fn(&str) -> Option<String>) -> Ve
                 };
                 match first {
                     b'+' => {
+                        cur.diff.lines_added += 1;
                         if !cur.link {
                             keep(&mut cur.diff.added, new);
                         }
                         cur.at = Some((old, new + 1));
                     }
                     b'-' => {
+                        cur.diff.lines_removed += 1;
                         if !cur.link {
                             keep(&mut cur.diff.removed, old);
                         }
@@ -387,19 +393,20 @@ pub fn diff(
     }
     // the working tree diff omits untracked files: treat them as added, every line of a regular text file added
     for rel in untracked_files(repo, paths)? {
-        let added = paths
+        let text = paths
             .to_repo(&rel)
             .map(|r| npath::join(&[&repo.top, &r]))
             .filter(|abs| std::fs::symlink_metadata(abs).is_ok_and(|m| m.is_file()))
             .and_then(|abs| crate::fsx::read_utf8(Path::new(&abs)).ok())
-            .map(|text| {
-                text.lines()
-                    .take(MAX_DIFF_LINES)
-                    .enumerate()
-                    .map(|(i, l)| (i as i64 + 1, l.to_string()))
-                    .collect()
-            })
+            // git takes a file with a NUL near its start for binary and shows no lines of it
+            .filter(|t| !t.as_bytes().iter().take(8000).any(|b| *b == 0))
             .unwrap_or_default();
+        let added = text
+            .lines()
+            .take(MAX_DIFF_LINES)
+            .enumerate()
+            .map(|(i, l)| (i as i64 + 1, l.to_string()))
+            .collect();
         files.push(FileDiff {
             old_path: None,
             new_path: Some(rel),
@@ -410,9 +417,195 @@ pub fn diff(
             }],
             removed: vec![],
             added,
+            lines_added: text.lines().count(),
+            lines_removed: 0,
         });
     }
     Ok(files)
+}
+
+/// Time and output one read of a revision's file may take.
+const TEXT_TIME: std::time::Duration = std::time::Duration::from_secs(60);
+const TEXT_BYTES: usize = 4 << 20;
+
+/// The lines of a file in a revision, by its logical path; None when they cannot be read. git is set up by the first
+/// read that needs it and serves the next ones.
+pub fn revision_lines(
+    git: &std::cell::OnceCell<Option<Hardened>>,
+    repo: &Repo,
+    paths: &PathMap,
+    rev: &Revision,
+    file: &str,
+) -> Option<Vec<String>> {
+    let path = paths.to_repo(file)?;
+    let object = match rev {
+        Revision::Commit(sha) => format!("{sha}:{path}"),
+        Revision::Staged => format!(":{path}"),
+        Revision::Worktree => {
+            let abs = npath::join(&[&repo.top, &path]);
+            let regular = std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file());
+            let text = crate::fsx::read_utf8(Path::new(&abs)).ok();
+            return text.filter(|_| regular).map(|t| lines_of(file, &t));
+        }
+    };
+    let run = git
+        .get_or_init(|| Hardened::new(&repo.top).ok())
+        .as_ref()?
+        .bounded(&["cat-file", "blob", &object], TEXT_TIME, TEXT_BYTES)
+        .ok()?;
+    (run.code == Some(0)).then(|| lines_of(file, &run.stdout))
+}
+
+/// The texts of a revision's files. The first read of a commit or of the index fetches those of files at once; a text is
+/// given away when it is asked for, so that none stays longer than it is needed.
+pub struct Texts<'a> {
+    repo: &'a Repo,
+    paths: &'a PathMap,
+    rev: &'a Revision,
+    files: Vec<&'a str>,
+    /// Set up once for all revisions.
+    git: &'a std::cell::OnceCell<Option<Hardened>>,
+    known: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
+    fetched: std::cell::Cell<bool>,
+}
+
+/// None when it cannot be read.
+pub type Text = Option<std::rc::Rc<Vec<String>>>;
+
+impl<'a> Texts<'a> {
+    pub fn new(
+        repo: &'a Repo,
+        paths: &'a PathMap,
+        rev: &'a Revision,
+        files: Vec<&'a str>,
+        git: &'a std::cell::OnceCell<Option<Hardened>>,
+    ) -> Texts<'a> {
+        Texts {
+            repo,
+            paths,
+            rev,
+            files,
+            git,
+            known: Default::default(),
+            fetched: Default::default(),
+        }
+    }
+
+    pub fn lines(&self, file: &str) -> Text {
+        if !self.fetched.replace(true) {
+            self.fetch(&self.files);
+        }
+        match self.known.borrow_mut().remove(file) {
+            Some(text) => text.map(|t| lines_of(file, &t).into()),
+            None => revision_lines(self.git, self.repo, self.paths, self.rev, file).map(Into::into),
+        }
+    }
+
+    /// The text of a file, which stays for the one who asks for its lines.
+    pub fn peek(&self, file: &str) -> Option<String> {
+        if !self.fetched.replace(true) {
+            self.fetch(&self.files);
+        }
+        if let Some(text) = self.known.borrow().get(file) {
+            return text.clone();
+        }
+        revision_lines(self.git, self.repo, self.paths, self.rev, file).map(|l| l.join("\n"))
+    }
+
+    /// Reads the texts of files at once; the working tree is read file by file.
+    pub fn fetch(&self, files: &[&str]) {
+        let rev = match self.rev {
+            Revision::Commit(sha) => sha.as_str(),
+            Revision::Staged => "",
+            Revision::Worktree => return,
+        };
+        // a question ends with its line: a path holding a line end is read alone
+        let (files, objects): (Vec<&str>, Vec<String>) = files
+            .iter()
+            .filter_map(|f| Some((*f, format!("{rev}:{}", self.paths.to_repo(f)?))))
+            .filter(|(_, o)| !o.contains('\n'))
+            .unzip();
+        if files.is_empty() {
+            return;
+        }
+        let git = self.git.get_or_init(|| Hardened::new(&self.repo.top).ok());
+        let Some(git) = git else {
+            return;
+        };
+        let texts = blobs(git, &objects, TEXT_BYTES);
+        self.known
+            .borrow_mut()
+            .extend(files.into_iter().map(str::to_string).zip(texts));
+    }
+}
+
+/// The texts of objects in their order; None for one that is missing, no file, larger than most bytes, or not read
+/// within the limits. The sizes are asked first, so what is too large is never sent, and each answer is known by its id.
+fn blobs(git: &Hardened, objects: &[String], most: usize) -> Vec<Option<String>> {
+    let mut out = vec![None; objects.len()];
+    fn lines<'o>(v: impl Iterator<Item = &'o str>) -> Vec<u8> {
+        v.flat_map(|o| [o, "\n"]).collect::<String>().into_bytes()
+    }
+    // "blob 12 <id>", or the question and why it has no answer
+    let room = objects.iter().map(|o| o.len() + 200).sum();
+    let Ok(sizes) = git.bounded_input(
+        &[
+            "cat-file",
+            "--batch-check=%(objecttype) %(objectsize) %(objectname)",
+        ],
+        lines(objects.iter().map(String::as_str)),
+        TEXT_TIME,
+        room,
+    ) else {
+        return out;
+    };
+    let whole = sizes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let sizes = String::from_utf8_lossy(&sizes[..whole]).into_owned();
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, line) in sizes.split_terminator('\n').enumerate().take(out.len()) {
+        if let Some((size, id)) = line.strip_prefix("blob ").and_then(|l| l.split_once(' '))
+            && let Ok(size) = size.parse::<usize>()
+            && size <= most
+        {
+            found.push((i, size, id));
+        }
+    }
+    if found.is_empty() {
+        return out;
+    }
+    let room = found.iter().map(|(_, size, id)| size + id.len() + 40).sum();
+    let Ok(texts) = git.bounded_input(
+        &["cat-file", "--batch"],
+        lines(found.iter().map(|f| f.2)),
+        TEXT_TIME,
+        room,
+    ) else {
+        return out;
+    };
+    for (i, text) in answers(&texts, &found) {
+        out[i] = Some(text);
+    }
+    out
+}
+
+/// The texts "cat-file --batch" gave, by position. found: position, size and id of each object asked for, in order.
+fn answers(texts: &[u8], found: &[(usize, usize, &str)]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut rest = texts;
+    for (i, size, id) in found.iter().copied() {
+        if let Some(text) = rest.strip_prefix(format!("{id} blob {size}\n").as_bytes()) {
+            if text.get(size) != Some(&b'\n') {
+                break;
+            }
+            out.push((i, String::from_utf8_lossy(&text[..size]).into_owned()));
+            rest = &text[size + 1..];
+        } else if let Some(next) = rest.strip_prefix(format!("{id} missing\n").as_bytes()) {
+            rest = next;
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// Files renamed or copied between base and head inside the workspace projects, as (old, new) logical paths, by git's
@@ -903,5 +1096,142 @@ mod tests {
             "the file in use is never evicted"
         );
         assert!(dir.join("skim.db").exists() && dir.join("report.html").exists());
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use crate::tmpdir::TmpDir;
+
+    fn repo(label: &str, files: &[(&str, &[u8])]) -> (TmpDir, Hardened) {
+        let dir = TmpDir::canonical(label);
+        let d = dir.to_string_lossy().into_owned();
+        git(&d, &["init", "-q"]).unwrap();
+        for (f, t) in files {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        }
+        git(&d, &["add", "-A"]).unwrap();
+        let git = Hardened::new(&d).unwrap();
+        (dir, git)
+    }
+
+    /// What has no text gets none, and every other object keeps its own.
+    #[test]
+    fn an_object_without_a_text_does_not_shift_the_others() {
+        let (_dir, git) = repo(
+            "git-texts-shift",
+            &[
+                ("a.ts", b"a\n"),
+                ("dir/b c.ts", b"blob 2\nx missing\nno end"),
+                ("empty.ts", b""),
+                ("large.ts", &[b'l'; 101]),
+                ("limit.ts", &[b'm'; 100]),
+                ("nul.ts", b"n\0\nn\n"),
+                ("same.ts", b"a\n"),
+                ("z.ts", b"z\n"),
+            ],
+        );
+        let ask: Vec<String> = [
+            "a.ts",
+            "none.ts",
+            "dir/b c.ts",
+            "large.ts",
+            "empty.ts",
+            "dir",
+            "limit.ts",
+            "nul.ts",
+            "same.ts",
+            "z.ts",
+        ]
+        .iter()
+        .map(|f| format!(":{f}"))
+        .collect();
+        let limit = "m".repeat(100);
+        assert_eq!(
+            blobs(&git, &ask, 100)
+                .iter()
+                .map(Option::as_deref)
+                .collect::<Vec<_>>(),
+            [
+                Some("a\n"),
+                None,
+                Some("blob 2\nx missing\nno end"),
+                None,
+                Some(""),
+                None,
+                Some(limit.as_str()),
+                Some("n\0\nn\n"),
+                Some("a\n"),
+                Some("z\n"),
+            ]
+        );
+        assert_eq!(blobs(&git, &ask[1..2], 100), [None]);
+        assert_eq!(blobs(&git, &[], 100), Vec::<Option<String>>::new());
+    }
+
+    /// An object that went between the two questions has an answer of its own; what is cut or out of step ends the reading.
+    #[test]
+    fn each_answer_is_known_by_its_id() {
+        let found = [(0, 2, "aa"), (3, 1, "bb"), (4, 2, "cc")];
+        let of = |t: &str| {
+            answers(t.as_bytes(), &found)
+                .into_iter()
+                .map(|(i, t)| format!("{i}{t}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("aa blob 2\nxy\nbb blob 1\nz\ncc blob 2\n\n\n\n"),
+            ["0xy", "3z", "4\n\n"]
+        );
+        assert_eq!(
+            of("aa blob 2\nxy\nbb missing\ncc blob 2\nvw\n"),
+            ["0xy", "4vw"]
+        );
+        assert_eq!(of("aa blob 2\nxy\ncc blob 2\nvw\n"), ["0xy"]);
+        assert_eq!(of("aa blob 2\nxy\nbb blob 1\n"), ["0xy"]);
+        assert_eq!(of("aa blob 2\nx"), Vec::<String>::new());
+        // longer than it says
+        assert_eq!(of("aa blob 2\nxyz\nbb blob 1\nz\n"), Vec::<String>::new());
+    }
+
+    /// The first read of a commit or the index fetches every file asked for; the working tree is read file by file.
+    #[test]
+    fn the_first_read_fetches_all_files() {
+        let (dir, _) = repo("git-texts-all", &[("a.ts", b"a\n"), ("b.ts", b"b\nb\n")]);
+        let at = Repo {
+            top: dir.to_string_lossy().into_owned(),
+        };
+        let paths = PathMap {
+            dirs: vec![String::new()],
+            projects: vec![(String::new(), String::new())],
+        };
+        for (rev, known) in [(Revision::Staged, 2), (Revision::Worktree, 0)] {
+            let git = Default::default();
+            let texts = Texts::new(&at, &paths, &rev, vec!["a.ts", "none.ts", "b.ts"], &git);
+            assert_eq!(texts.lines("a.ts").unwrap()[0], "a");
+            assert_eq!(texts.known.borrow().len(), known, "{rev:?}");
+            assert_eq!(texts.lines("none.ts"), None);
+            assert_eq!(texts.lines("b.ts").unwrap()[..2], ["b", "b"]);
+        }
+    }
+
+    /// An object that is named and cannot be read is unknown; those before and after it are not.
+    #[test]
+    fn an_object_that_is_gone_from_the_store_is_unknown() {
+        let (dir, git) = repo(
+            "git-texts-gone",
+            &[("a.ts", b"a\n"), ("b.ts", b"b\n"), ("c.ts", b"c\n")],
+        );
+        let id = git.git(&["rev-parse", ":b.ts"]).unwrap();
+        let id = id.trim();
+        std::fs::remove_file(dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+        let ask = [":a.ts", ":b.ts", ":c.ts"].map(String::from);
+        assert_eq!(
+            blobs(&git, &ask, 100),
+            [Some("a\n".to_string()), None, Some("c\n".to_string())]
+        );
     }
 }

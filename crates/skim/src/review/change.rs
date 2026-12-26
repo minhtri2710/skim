@@ -3,16 +3,18 @@
 use std::collections::HashMap;
 
 use super::drift::{ArchitectureDrift, CoChangeSource, architecture_drift};
-use crate::blast::blast::{BlastReport, blast_radius};
+use crate::blast::blast::{BlastInputs, BlastReport, blast_radius};
 use crate::blast::git::{
-    FileDiff, PathMap, Revision, diff, index_revision, path_map, revision_label,
+    FileDiff, PathMap, Revision, Texts, diff, index_revision, path_map, renames, revision_label,
 };
+use crate::blast::heads::{Heads, wanted};
+use crate::blast::pairs::{Pairs, changed_symbols};
 use crate::error::Result;
 use crate::git::{Repo, repo_of};
+use crate::lang::{is_typescript_family, language_of};
 use crate::slice::graph::CallGraph;
 use crate::store::Store;
 use crate::workspace::Workspace;
-use skim_core::jsre::JsRegex;
 use skim_core::model::FindingFact;
 
 /// The session state a change analysis reads.
@@ -83,6 +85,10 @@ pub struct Change {
     pub base: String,
     pub head: Revision,
     pub diffs: Vec<FileDiff>,
+    /// Files git takes for renamed, as (old, new) logical paths.
+    pub renames: Vec<(String, String)>,
+    /// Which symbol of the changed files is which.
+    pub pairs: Pairs,
     pub report: BlastReport,
     /// Findings of the head revision (for the working tree: the current rules on the current index).
     pub head_findings: Vec<FindingFact>,
@@ -127,19 +133,66 @@ pub fn analyze_change(
         Some(index_revision(ws, &repo, head, "head", with_findings)?)
     };
     let head_store: &Store = head_owned.as_ref().unwrap_or(session.store);
-    let tests = JsRegex::new(
-        &skim_core::js::to_display(session.workspace.config.get("testFiles")),
-        "",
-    )
-    .map_err(|e| e.to_string())?;
-    let report = blast_radius(
-        &base_store,
-        head_store,
-        &diffs,
-        base,
-        &revision_label(head),
-        &|file| tests.test(file),
-    )?;
+    let moved = renames(&repo, &paths, base, head)?;
+    let before = changed_symbols(&base_store, &diffs, true)?;
+    let after = changed_symbols(head_store, &diffs, false)?;
+    let cut = wanted(&diffs, &before, &after);
+    let tests = session.workspace.config.tests();
+    let old = Revision::Commit(base.to_string());
+    // the languages whose text says what a file passes on or how it is built; of tests it is hardly asked
+    let read = |f: &&String| {
+        let lang = language_of(f);
+        (is_typescript_family(lang) || matches!(lang, Some("python" | "rust" | "go")))
+            && tests.why(f).is_none()
+    };
+    let of = |side: fn(&FileDiff) -> Option<&String>, more: &[&str]| -> Vec<&str> {
+        diffs
+            .iter()
+            .filter_map(side)
+            .filter(|f| read(f) || more.contains(&f.as_str()))
+            .map(String::as_str)
+            .collect()
+    };
+    let git = Default::default();
+    let old_texts = Texts::new(
+        &repo,
+        &paths,
+        &old,
+        of(|d| d.old_path.as_ref(), &cut.0),
+        &git,
+    );
+    let new_texts = Texts::new(
+        &repo,
+        &paths,
+        head,
+        of(|d| d.new_path.as_ref(), &cut.1),
+        &git,
+    );
+    let heads = Heads::read((&cut.0, &cut.1), (&before, &after), |in_base, file| {
+        if in_base { &old_texts } else { &new_texts }.peek(file)
+    });
+    let pairs = Pairs::of_change((&base_store, head_store), &before, &after, &moved, heads)?;
+    let report = blast_radius(&BlastInputs {
+        base: &base_store,
+        head: head_store,
+        diffs: &diffs,
+        pairs: &pairs,
+        renamed: moved.len(),
+        base_label: base,
+        head_label: &revision_label(head),
+        is_test: &|file| tests.why(file).is_some(),
+        read: &|in_base, file| {
+            if in_base {
+                old_texts.lines(file)
+            } else {
+                new_texts.lines(file)
+            }
+        },
+        fetch: &|in_base, files| {
+            let texts = if in_base { &old_texts } else { &new_texts };
+            texts.fetch(files);
+        },
+    })?;
     if !with_findings {
         return Ok(Change {
             repo,
@@ -147,6 +200,8 @@ pub fn analyze_change(
             base: base.into(),
             head: head.clone(),
             diffs,
+            renames: moved,
+            pairs,
             report,
             head_findings: vec![],
             findings: FindingDiff {
@@ -182,6 +237,8 @@ pub fn analyze_change(
         base: base.into(),
         head: head.clone(),
         diffs,
+        renames: moved,
+        pairs,
         report,
         head_findings,
         findings,

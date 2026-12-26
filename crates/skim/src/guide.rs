@@ -82,8 +82,10 @@ Which tool for which question (CLI command / MCP tool):
   Which entry points reach this?      skim slice <t> --backward      / skim_slice mode=backward
   What feeds the call on this line?   skim slice <file>:<line> --intra / skim_slice mode=intra
   What does my change break?          skim blast [--base=<ref>]      / skim_review base=<ref>
-      SAFE (exit 0), WATCH (1: reaches entry points or side effects), BREAKING (2: removed or
-      changed exported contract with users in other files, removed route or topic)
+      SAFE (exit 0), WATCH (1: reaches entry points or side effects, or an exported contract removed
+      or changed without a known user), BREAKING (2: the same with users in other files, removed
+      route or topic); "Lost" lists exported symbols, re-exports, entry points and effects that are
+      gone, apart from what moved and what is not known
   Vulnerable dependencies?            skim audit [--refresh]         / skim_audit (uses the network)
       OSV advisories for locked packages, with fixed versions and reachability; cached in
       .skim/osv, after which skim check lists them as vuln:<id> offline
@@ -204,8 +206,9 @@ Tools:
                  route calls and queue topics into other services, with path confidence); intra: the
                  statement slice of the calls on a line
   skim_review    uncommitted work (mode worktree|staged|branch), or with base/head the blast radius of a range:
-                 SAFE, WATCH (reaches entry points or effects), BREAKING (changed contract with outside users),
-                 with the affected test files nearest first
+                 SAFE, WATCH (reaches entry points or effects, or a contract lost without a known user),
+                 BREAKING (contract with users in other files), what the change lost or moved, and the
+                 affected test files nearest first
   skim_check     rule findings (architecture, idempotency, taint, unused code, secrets, IaC, cached
                  vulnerabilities) sorted by risk, with evidence and owners
   skim_audit     USES THE NETWORK: OSV advisories for locked packages

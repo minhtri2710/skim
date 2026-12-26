@@ -13,7 +13,7 @@ One tool and one index cover work that is usually spread over several tools:
 - Code navigation (symbol search, outline, show, callers/callees, call paths, references, context), like an LSP-backed agent toolkit.
 - A ranked repo map (`map`): files ordered by PageRank over references toward your focus or your uncommitted changes, with their key signatures, within a token budget.
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
-- Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base.
+- Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base, and what the change lost, moved or left unclear.
 - Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
 - Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references. Monorepos are read statically: workspace packages from `package.json` `workspaces` and `pnpm-workspace.yaml` (an import of one counts as using the dependency), `turbo.json`, `angular.json`, the `run:` steps of GitHub Actions workflows, and the route and config conventions of Astro, SvelteKit, Remix and Cypress. Nothing is executed.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
@@ -551,7 +551,7 @@ question, how to read answers) as the server's instructions at initialization:
 | `skim_refs` | every reference to a symbol, grouped by file | `refs` |
 | `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file), contract (a symbol), surface (services under `target`) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `contract`, `surface`, `graph` |
 | `skim_slice` | forward, backward and intra slices; forward and backward cross HTTP route calls and queue topics into other services | `slice` |
-| `skim_review` | uncommitted work (`mode`) with architecture drift as advice, or with `base`/`head` the blast radius of a range, with the affected test files nearest first | `review`, `blast` |
+| `skim_review` | uncommitted work (`mode`) with architecture drift as advice, or with `base`/`head` the blast radius of a range; both with what the change lost and the affected test files nearest first | `review`, `blast` |
 | `skim_check` | rule findings by risk | `check` |
 | `skim_audit` | OSV advisories for locked packages (network) | `audit` |
 
@@ -633,6 +633,10 @@ default lies in `.skim`, which indexing skips, so writing the report never chang
 
 `skim ci` runs `blast` and `check --new-since <base>`. It writes SARIF of the new findings, appends a
 markdown summary to `$GITHUB_STEP_SUMMARY` when set, and exits with the larger of the two codes.
+
+An exported symbol that is removed, no longer exported or has another signature is WATCH (exit 1) in `blast`,
+`review` and `ci` even when no user is found in the repository, since use outside it is not known. A CI job that
+fails on any nonzero code therefore fails on such a change; let it fail on 2 and 3 only if you do not want that.
 
 ```yaml
 name: skim

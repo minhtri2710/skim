@@ -88,6 +88,13 @@ pub fn blast_sections(report: &BlastReport) -> Vec<Section> {
         .chain(report.changed_files.iter().cloned())
         .collect(),
     )];
+    out.push(Section {
+        title: "Lost".into(),
+        lines: report.lost.lines(),
+        priority: 5,
+        essential: true,
+        ..Section::default()
+    });
     for l in &report.links {
         out.push(Section::new(
             format!("{} {} {}", l.classification.name(), l.change, l.subject),
@@ -201,7 +208,7 @@ pub fn blast_next(report: &BlastReport) -> Vec<NextStep> {
         if c.classification == Classification::Safe {
             continue;
         }
-        if c.change == "removed" {
+        if c.signature.1.is_none() {
             for d in &c.external_dependents {
                 next.push(step("context", vec![("target", st(d.clone()))]));
             }

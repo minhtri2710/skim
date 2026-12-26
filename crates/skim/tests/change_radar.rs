@@ -2252,6 +2252,35 @@ fn a_symbol_moved_from_a_file_that_is_not_judged_keeps_its_marker() {
     }
 }
 
+/// A symbol that moved is the same one only with what is nested in it, as everywhere: edited inside, whether it is the
+/// one that was marked is not known.
+#[test]
+fn a_moved_symbol_is_read_with_what_is_nested_in_it() {
+    let f = |mark: &str, n: &str| {
+        format!(
+            "{mark}export function f(a: number): number {{\n  function h(x: number): number {{\n    return x + {n};\n  }}\n  return h(a);\n}}\n"
+        )
+    };
+    let mark = "/** @deprecated use g */\n";
+    for (label, new, said) in [("same", f(mark, "1"), 0), ("edited", f(mark, "2"), 1)] {
+        let got = all(
+            &format!("cr-dep-nested-{label}"),
+            &[
+                STRICT,
+                ("src/a.ts", &format!("{}{REST}", f(mark, "1"))),
+                ("src/z.ts", "export const z = 1;\n"),
+            ],
+            &[("src/a.ts", REST), ("src/new.ts", &new)],
+            "unneeded_compat_shim",
+            &[],
+        );
+        assert_eq!(got.len(), said, "{label}: {got:?}");
+        if said == 1 {
+            assert_eq!(got[0]["subject"], "src/new.ts:f is marked deprecated");
+        }
+    }
+}
+
 /// Without the old text (here longer than one read may be) whether a symbol was marked is not known, and said so.
 #[test]
 fn a_symbol_whose_old_text_cannot_be_read_is_not_said_to_be_newly_marked() {

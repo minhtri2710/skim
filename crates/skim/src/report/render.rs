@@ -354,7 +354,7 @@ fn blast(d: &ReportData) -> String {
         ]);
     }
     format!(
-        "<section id=\"blast\"><h2>Blast radius {}..{}: {}</h2><p>{} changed source file(s): {}</p>{}</section>",
+        "<section id=\"blast\"><h2>Blast radius {}..{}: {}</h2><p>{} changed source file(s): {}</p><h3>Lost</h3><pre>{}</pre>{}</section>",
         esc(&short_rev(&b.base)),
         esc(&short_rev(&b.head)),
         esc(b.classification.name()),
@@ -364,6 +364,7 @@ fn blast(d: &ReportData) -> String {
         } else {
             b.changed_files.join(", ")
         }),
+        esc(&b.lost.lines().join("\n")),
         table(
             &["class", "change", "subject", "reason", "affects"],
             &rows,

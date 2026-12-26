@@ -183,6 +183,8 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
         claim: None,
         ..Section::default()
     }];
+    let mut blast = blast_sections(report).into_iter().skip(1);
+    sections.extend(blast.next());
     if !findings.introduced.is_empty() {
         sections.push(Section {
             title: format!("Introduced findings ({})", findings.introduced.len()),
@@ -249,7 +251,7 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
             ..Section::default()
         });
     }
-    sections.extend(blast_sections(report).into_iter().skip(1));
+    sections.extend(blast);
     let mut next: Vec<NextStep> = findings
         .introduced
         .iter()
@@ -275,6 +277,7 @@ pub fn review(session: &Session, mode: ReviewMode) -> Result<ReviewResult> {
         ("head", st(report.head.clone())),
         ("classification", st(report.classification.name())),
         ("changedFiles", crate::ops::strs(&report.changed_files)),
+        ("lost", report.lost.to_js()),
         (
             "untracked",
             Value::Array(
