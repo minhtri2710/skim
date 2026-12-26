@@ -6,7 +6,7 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use tsrs_ast::{Node, SourceFile, SourceFileParseOptions};
+use tsrs_ast::{self as ast, Kind, Node, NodeFlags, SourceFile, SourceFileParseOptions};
 use tsrs_compiler::{
     Checker, CheckerHandle, CompilerHost, Context, Program, ProgramOptions, new_program,
 };
@@ -200,6 +200,39 @@ impl Host {
     }
 }
 
+/// Keeps tsrs_checker 7.1.0-rc.4 from a panic on "class K { x = module.exports.v; }" in JavaScript. For the name of a
+/// property used in a class field or a static block it asks whether the property is declared before
+/// (is_block_scoped_name_declared_before_use) and unwraps the parent of the declaration; that of the exports of module
+/// is the source file, which has none. The property is found by type, so also behind another name of module. A name
+/// flagged as JSDoc counts as declared before that is asked, which is the answer for such a declaration. The other
+/// readers of the flag say the same of such a name with and without it. To go when the checker asks for that parent
+/// without unwrapping it.
+fn spare_exports_names(sf: P<SourceFile>) {
+    if !ast::is_source_file_js(sf) || !sf.text().contains("exports") {
+        return;
+    }
+    let mut todo = vec![(sf.as_node(), false)];
+    while let Some((n, at_once)) = todo.pop() {
+        if at_once
+            && n.kind() == Kind::PropertyAccessExpression
+            && let Some(name) = n
+                .name()
+                .filter(|n| ast::is_identifier(*n) && n.text() == "exports")
+        {
+            name.set_flags(name.flags() | NodeFlags::JSDoc);
+        }
+        let at_once = at_once
+            || matches!(
+                n.kind(),
+                Kind::PropertyDeclaration | Kind::ClassStaticBlockDeclaration
+            );
+        n.for_each_child_static(&mut |c| {
+            todo.push((c, at_once));
+            false
+        });
+    }
+}
+
 impl ResolutionHost for Host {
     fn fs(&self) -> &dyn FS {
         &*self.fs
@@ -233,6 +266,7 @@ impl CompilerHost for Host {
                 kind,
             ),
         };
+        spare_exports_names(sf);
         self.files.lock().unwrap().insert(opts, sf);
         Some(sf)
     }
