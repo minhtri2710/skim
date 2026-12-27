@@ -314,3 +314,55 @@ fn a_file_verified_once_keeps_its_text_and_only_an_indexed_file_counts_as_indexe
     assert!(matches!(note.basis, Basis::Read { .. }));
     assert!(error("notes.txt").contains("is not in the index"));
 }
+
+/// What f returns; fails when it is still running after a time no read of a small project takes.
+fn ended<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the read ends")
+}
+
+#[test]
+fn a_file_replaced_by_a_fifo_is_refused_without_waiting_for_a_writer() {
+    let got = ended(|| {
+        let dir = TmpDir::canonical("cite-fifo");
+        let s = session(
+            &dir,
+            &[("ledger/rules.ts", RULES), ("package.json", "{}\n")],
+        );
+        let path = dir.join("ledger/rules.ts");
+        std::fs::remove_file(&path).unwrap();
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo only reads the NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let sources = super::Sources::new(&s.workspace, &s.store);
+        [
+            sources.indexed("ledger/rules.ts").err(),
+            sources.text("ledger/rules.ts").err(),
+        ]
+        .map(|e| e.map(|e| e.to_string()).unwrap_or_default())
+    });
+    for e in got {
+        assert!(e.contains("is not a regular file"), "{e}");
+    }
+}
+
+/// The file is sparse and larger than memory: it can only be answered for by not reading it.
+#[test]
+fn a_too_large_file_is_not_read() {
+    let none = ended(|| {
+        let dir = TmpDir::canonical("cite-large");
+        let s = session(&dir, &[("package.json", "{}\n")]);
+        std::fs::File::create(dir.join("dump.txt"))
+            .unwrap()
+            .set_len(1 << 43)
+            .unwrap();
+        let sources = super::Sources::new(&s.workspace, &s.store);
+        sources
+            .text("dump.txt")
+            .map(|t| t.is_none())
+            .map_err(|e| e.to_string())
+    });
+    assert_eq!(none, Ok(true));
+}
