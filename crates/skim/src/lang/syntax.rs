@@ -1038,6 +1038,11 @@ impl SyntaxProject {
                         receiver: call.receiver.as_deref(),
                         receiver_module,
                         receiver_type: r.receiver_type.as_deref(),
+                        external: r
+                            .targets
+                            .first()
+                            .and_then(|t| t.id.strip_prefix("ext:"))
+                            .and_then(|t| Some(t.split_once('#')?.1)),
                         modules: &modules,
                         args: &call.args,
                     },
