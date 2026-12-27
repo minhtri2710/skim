@@ -200,8 +200,7 @@ const RAW: &str = r#"[
     "any": [
       "$C.$M($Q % $X, $$$)",
       "$C.$M($Q.format($$$), $$$)",
-      "$C.$M($Q + $X, $$$)",
-      "$C.$M(f\"$$$Q\", $$$)"
+      "$C.$M($Q + $X, $$$)"
     ],
     "where": {
       "M": {
@@ -209,6 +208,21 @@ const RAW: &str = r#"[
       },
       "Q": {
         "regex": "(?i)^[a-z]*(\"\"\"|'''|\"|')\\s*<SQL_VERB>"
+      }
+    }
+  },
+  {
+    "id": "builtin/sql-string-building",
+    "language": "python",
+    "severity": "warning",
+    "message": "SQL built by string formatting in $M: pass values as query parameters",
+    "pattern": "$C.$M(f\"$$$Q\", $$$)",
+    "where": {
+      "M": {
+        "regex": "^(execute|executemany|executescript|raw)$"
+      },
+      "Q": {
+        "regex": "(?i)^f(\"\"\"|'''|\"|')\\s*<SQL_VERB>([^{]|\\{\\{)*\\{(?!\\{)"
       }
     }
   },
@@ -431,7 +445,7 @@ const RAW: &str = r#"[
         "regex": "^(rawQuery|rawInsert|rawUpdate|rawDelete|execute|query)$"
       },
       "Q": {
-        "regex": "(?i)^(([\"'])\\s*<SQL_VERB>.*?<INTERPOLATED>|([\"'])\\s*<SQL_VERB>.*?\\4\\s*\\+)"
+        "regex": "(?i)^(([\"'])\\s*<SQL_VERB>.*?<INTERPOLATED>|([\"'])\\s*<SQL_VERB>.*?\\5\\s*\\+)"
       }
     }
   },
@@ -522,7 +536,7 @@ const RAW: &str = r#"[
     "id": "builtin/dynamic-eval",
     "language": "typescript",
     "severity": "error",
-    "message": "$E runs code built at run time: remove it or use a data format",
+    "message": "eval or new Function runs code built at run time: remove it or use a data format",
     "any": [
       "eval($X)",
       "new Function($X)"
@@ -636,7 +650,7 @@ const RAW: &str = r#"[
     "pattern": "Cipher.getInstance($A)",
     "where": {
       "A": {
-        "regex": "(?i)^\"(DES|DESede|RC4|RC2|Blowfish)\\b|ECB"
+        "regex": "(?i)^\"(DES|DESede|RC4|RC2|Blowfish)\\b|^[^\"]*(\"[^\"]*\"[^\"]*)*\"[^\"]*ECB"
       }
     }
   },
