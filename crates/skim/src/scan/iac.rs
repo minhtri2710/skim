@@ -1,7 +1,7 @@
 //! Infrastructure-as-code checks (src/scan/iac.ts): Dockerfiles, docker-compose, Kubernetes manifests and Terraform
 //! heuristics. Every check is its own rule id.
 
-use super::{ScanHit, basename, hide_credentials, redact};
+use super::{ScanHit, basename, redact};
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
 use skim_core::yaml::{self, Kind, Node};
@@ -201,26 +201,32 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                     .into_iter()
                     .find(|w| skim_core::re!(r"^https?:\/\/").test(w))
                 {
-                    let shown = hide_credentials(&url);
-                    let mut extra = vec![("url", s(&shown))];
-                    if shown != url {
+                    let shown = url_host(&url);
+                    let mut extra = Vec::new();
+                    if let Some(host) = &shown {
+                        extra.push(("url", s(host)));
+                    }
+                    if !plain_add().test(&ins.args) {
                         extra.push(("redacted", Value::Bool(true)));
                     }
                     out.push(hit(
                         "docker-add-url",
                         file,
                         ins.line,
-                        &format!("ADD {shown}"),
+                        &format!("ADD {}", shown.as_deref().unwrap_or("...")),
                         extra,
                     ));
                 }
             }
             "RUN" => {
-                if skim_core::re!(r"\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
-                    .test(&ins.args)
+                if let Some(m) =
+                    skim_core::re!(r"\b(curl|wget)\b([^|;&]*)\|\s*(sudo\s+)?((?:ba|z|da)?sh)\b")
+                        .exec(&ins.args)
                 {
-                    let shown = hide_credentials(&ins.args);
-                    let extra = if shown == ins.args {
+                    let part = |i: usize| m.get(i).unwrap_or_default();
+                    let url = command_host(&part(2)).unwrap_or_else(|| "...".into());
+                    let sudo = if part(3).is_empty() { "" } else { "sudo " };
+                    let extra = if plain_download().test(&ins.args) {
                         vec![]
                     } else {
                         vec![("redacted", Value::Bool(true))]
@@ -229,7 +235,7 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                         "docker-curl-pipe-sh",
                         file,
                         ins.line,
-                        &flat_cmd(&shown),
+                        &format!("{} {url} | {sudo}{}", part(1), part(4)),
                         extra,
                     ));
                 }
@@ -266,13 +272,78 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
     out
 }
 
-fn flat_cmd(s: &str) -> String {
-    let t = skim_core::re!(r"\s+", "g").replace_all(s, " ");
-    if js::utf16_len(&t) > 100 {
-        format!("{}...", js::slice_utf16(&t, 0, 97))
-    } else {
-        t
+/// Scheme and host of a URL, the only parts shown: userinfo, path, query and fragment can each hold a credential.
+/// None when the host is not certain (a variable, a quote inside, an @ that may belong to a password).
+fn url_host(word: &str) -> Option<String> {
+    let url = unquote(word);
+    let m = skim_core::re!(
+        r#"^(https?:\/\/)(?:[^\/?#\s"'\`\\$(){}]*@)?([a-z0-9.-]+(?::\d+)?)([\/?#][^@\s"'\`\\$(){}]*)?$"#,
+        "i"
+    )
+    .exec(&url)?;
+    let rest = if m.get(3).is_some() { "/..." } else { "" };
+    Some(format!("{}{}{rest}", m.get(1)?, m.get(2)?))
+}
+
+/// The host a download command reads from: its one URL, when that stands outside every quoted argument.
+fn command_host(args: &str) -> Option<String> {
+    let (before, _) = args.split_once("://")?;
+    if args.matches("://").count() != 1 || args.contains('\\') {
+        return None;
     }
+    let start = before.rfind(char::is_whitespace)? + 1;
+    let mut quote = None;
+    for ch in before[..start].chars().filter(|c| matches!(c, '"' | '\'')) {
+        match quote {
+            None => quote = Some(ch),
+            Some(q) if q == ch => quote = None,
+            Some(_) => {}
+        }
+    }
+    let option = before[..start]
+        .split_whitespace()
+        .next_back()
+        .filter(|w| w.starts_with('-') && *w != "-" && !(w.starts_with("--") && w.contains('=')));
+    // a URL after an option may be its value, unless the option is written --name=value
+    if quote.is_some() || option.is_some_and(|o| !flag().test(o)) {
+        return None;
+    }
+    url_host(args[start..].split_whitespace().next()?)
+}
+
+/// Options of curl and wget known to take no value ("-O -" writes to standard output).
+const FLAG: &str = r"(?:-[fsSLq]+|-q?O\s?-|--(?:fail|silent|show-error|location|quiet))";
+
+fn flag() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> =
+        std::sync::LazyLock::new(|| JsRegex::new(&format!("^{FLAG}$"), "").unwrap());
+    &R
+}
+
+/// A URL with nothing that could be a credential: no userinfo, query or fragment, and a path of short lower-case words.
+const PLAIN_URL: &str = r"https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[a-z.-]{0,30})*";
+
+/// ADD of one plain URL, without options.
+fn plain_add() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        JsRegex::new(&format!(r"^{PLAIN_URL}\s+[a-z.\/-]+$"), "").unwrap()
+    });
+    &R
+}
+
+/// A RUN that only pipes one plain URL into a shell.
+fn plain_download() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        let flags = format!(r"(?:\s+{FLAG})*");
+        JsRegex::new(
+            &format!(
+                r"^(?:curl|wget){flags}\s+{PLAIN_URL}{flags}\s*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh(?:\s+-s?)*$"
+            ),
+            "",
+        )
+        .unwrap()
+    });
+    &R
 }
 
 fn unquote(s: &str) -> String {
@@ -779,70 +850,174 @@ mod tests {
     }
 
     #[test]
-    fn docker_commands_and_urls_show_no_credentials() {
-        for (args, kept) in [
-            ("ADD https://user:CANARY@host/x /x", "@host/x"),
-            ("ADD https://CANARY@host/x /x", "@host/x"),
+    fn docker_commands_and_urls_show_the_host_and_nothing_that_may_be_a_credential() {
+        let url = "https://h.example/i.sh";
+        for (args, detail) in [
+            // the value in every place a command can carry it
             (
-                "ADD https://host/x?v=2&access_token=CANARY&os=linux /x",
-                "&os=linux",
+                r#"curl -d '{"password":"CANARY"}' URL | sh"#,
+                "curl https://h.example/... | sh",
             ),
             (
-                "ADD https://host/x?X-Amz-Signature=CANARY /x",
-                "https://host/x?X-Amz-Signature=",
+                r#"curl -u bob:"CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN curl -H \"Authorization: Bearer CANARY\" https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                r#"TOKEN=ab"CANARY" curl URL | sh"#,
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN curl -fsSLH 'PRIVATE-TOKEN: CANARY' https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                r#"curl -b "session=CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN curl -H Authorization:\\ Bearer\\ CANARY https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                "curl --cookie sid=CANARY URL | sh",
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN wget --header=\"X-Api-Key: CANARY\" -qO- https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                "curl --pass CANARY URL | sh",
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN curl -u bob:CANARY https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                r#"curl -H "X-Vault: CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN wget --password CANARY -qO- https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                "curl URL?code=CANARY | sh",
+                "curl https://h.example/... | sh",
             ),
             (
-                "RUN GH_TOKEN=CANARY curl https://host/i.sh | sh",
-                "https://host/i.sh | sh",
+                "curl URL?access_key_id=CANARY | sh",
+                "curl https://h.example/... | sh",
             ),
-            // the cut at 100 characters falls inside the userinfo
             (
-                "RUN curl --retry 5 --retry-delay 10 --connect-timeout 30 --location --silent --show-error https://u:CANARYCANARYCANARY@host/i.sh | sh",
-                "--show-error",
+                "curl https://hooks.slack.com/services/T000/B000/CANARY | sh",
+                "curl https://hooks.slack.com/... | sh",
+            ),
+            (
+                "curl https://h.example/ghp_CANARY/i | sudo bash",
+                "curl https://h.example/... | sudo bash",
+            ),
+            (
+                "wget -q --header=X-A:CANARY -O - URL | sh",
+                "wget https://h.example/... | sh",
+            ),
+            (
+                r#"curl -u "bob:CANARY Y" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl --user=bob:CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl "URL?api_key=CANARY" | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL?apikey=CANARY | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"export GH_TOKEN="CANARY" && curl URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl --header "Authorization: Bearer CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "wget --http-passwd=CANARY URL | sh",
+                "wget https://h.example/... | sh",
+            ),
+            (
+                "curl https://bob:a@CANARY@h.example | sh",
+                "curl https://h.example | sh",
+            ),
+            (
+                "curl -H Authorization:CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL | sh -s -- --token CANARY",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "mysql -pCANARY && curl URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            // no certain host: no part of the URL
+            (r"curl -H Authorization:\ CANARY URL | sh", "curl ... | sh"),
+            ("curl https://$CANARY/i.sh | sh", "curl ... | sh"),
+            ("curl https://${A:-b@CANARY/c}/i.sh | sh", "curl ... | sh"),
+            ("curl https://CANARY/x@h.example/i.sh | sh", "curl ... | sh"),
+            (
+                r#"curl https://bob:"CANARY"@h.example/i.sh | sh"#,
+                "curl ... | sh",
+            ),
+            (
+                r#"curl -d "a https://CANARY b" h.example | sh"#,
+                "curl ... | sh",
+            ),
+            ("curl -x https://CANARY URL | sh", "curl ... | sh"),
+            ("curl CANARY:x@h.example/i.sh | sh", "curl ... | sh"),
+            (
+                "curl -d https://CANARY h.example/i.sh | sh",
+                "curl ... | sh",
             ),
         ] {
-            let hits: Vec<ScanHit> =
-                scan_dockerfile("Dockerfile", &format!("FROM a:1\n{args}\nUSER app\n"));
+            let args = args.replace("URL", url);
+            let hits = scan_dockerfile("Dockerfile", &format!("FROM a:1\nRUN {args}\nUSER app\n"));
             assert_eq!(hits.len(), 1, "{args}");
             let text = shown(&hits[0]);
             assert!(!text.contains("CANARY"), "{args}: {text}");
-            assert!(text.contains(kept), "{args}: {text}");
+            assert!(
+                hits[0].message.ends_with(&format!(": {detail}")),
+                "{args}: {text}"
+            );
             assert!(hits[0].evidence.contains_key("redacted"), "{args}");
         }
+        for (args, detail) in [
+            (
+                "https://bob:CANARY@h.example/x /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://bob:a@CANARY@h.example /x", "ADD https://h.example"),
+            (
+                "https://h.example/x?sig=CANARY /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://h.example/x#CANARY /x", "ADD https://h.example/..."),
+            ("https://h.example/CANARY/x /x", "ADD https://h.example/..."),
+            (
+                "https://h.example/x https://bob:CANARY@h.example/y /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://$CANARY/x /x", "ADD ..."),
+        ] {
+            let hits = scan_dockerfile("Dockerfile", &format!("FROM a:1\nADD {args}\nUSER app\n"));
+            assert_eq!(hits.len(), 1, "{args}");
+            let text = shown(&hits[0]);
+            assert!(!text.contains("CANARY"), "{args}: {text}");
+            assert!(
+                hits[0].message.ends_with(&format!(": {detail}")),
+                "{args}: {text}"
+            );
+            assert!(hits[0].evidence.contains_key("redacted"), "{args}");
+        }
+        // an & in the command before the pipe is not matched by the check at all
+        let amp = scan_dockerfile(
+            "Dockerfile",
+            &format!("FROM a:1\nRUN curl -d \"user=a&password=CANARY\" {url} | sh\nUSER app\n"),
+        );
+        assert!(amp.iter().all(|h| !shown(h).contains("CANARY")));
         let plain = scan_dockerfile(
             "Dockerfile",
-            "FROM a:1\nADD https://host:8080/a@b?v=2 /x\nRUN curl -H 'Accept: text/plain' https://host/i.sh | sh\nUSER app\n",
+            &format!(
+                "FROM a:1\nRUN curl -fsSL {url} | sh\nRUN wget -qO- {url} | sudo bash -s -\nADD {url} /x\nUSER app\n"
+            ),
         );
-        assert!(shown(&plain[0]).contains("ADD https://host:8080/a@b?v=2"));
-        assert!(
-            plain[1]
-                .message
-                .ends_with("curl -H 'Accept: text/plain' https://host/i.sh | sh")
-        );
+        assert_eq!(plain.len(), 3);
         assert!(plain.iter().all(|h| !h.evidence.contains_key("redacted")));
     }
 

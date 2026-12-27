@@ -8,7 +8,6 @@ pub mod run;
 pub mod secrets;
 
 use skim_core::js::{self, Object, Value};
-use skim_core::jsre::JsRegex;
 use skim_core::model::{FindingFact, Location, finding_id};
 
 /// A scanner match before it becomes a finding.
@@ -57,35 +56,9 @@ pub fn redact(value: &str) -> String {
     format!("{}...[{len} chars]", js::slice_utf16(value, 0, shown))
 }
 
-/// A shell command or URL without its credentials: URL userinfo, values of credential-named parameters, variables and
-/// options, credential headers and user:password options.
-pub fn hide_credentials(text: &str) -> String {
-    const VALUE: &str = r#"(?:"[^"]*"|'[^']*'|[^\s"'&#;]+)"#;
-    const NAME: &str = "(?:auth|cookie|credential|key|passw|pwd|secret|token)";
-    static RES: std::sync::LazyLock<[JsRegex; 5]> = std::sync::LazyLock::new(|| {
-        [
-            r#"(:\/\/)[^\/?#\s"'`]*(?=@)"#.to_string(),
-            // a quoted header ends at its quote, an unquoted one at a space that is not escaped
-            format!(r#"(\s(?:-\w*H|--header)[=\s\\$]*(["'])[\w-]*{NAME}[\w-]*\s*:\s*)(?:\\.|(?!\2).)+"#),
-            format!(r#"(\s(?:-\w*H|--header)[=\s]*[\w-]*{NAME}[\w-]*:)(?:\\.|[^\s"'\\])+"#),
-            format!(
-                r#"((?:^|[\s?&#;"'])[\w.-]*(?:(?:auth|credential|passw|pwd|secret|signature|token)[\w.-]*|key|sig)=){VALUE}"#
-            ),
-            format!(
-                r#"(\s(?:(?:-\w*u|--(?:proxy-)?user)[=\s]*(?=\S*:)|--[\w-]*password\s+|--oauth2-bearer\s+)){VALUE}"#
-            ),
-        ]
-        .map(|re| JsRegex::new(&re, "gi").unwrap())
-    });
-    RES.iter().fold(text.to_string(), |text, re| {
-        re.replace_with(&text, |m| {
-            format!("{}[redacted]", m.get(1).unwrap_or_default())
-        })
-    })
-}
-
 /// Whether the source a finding points at holds a secret, so neither a model nor a next step may show it: a secret
-/// finding, any finding in an env file, or one whose evidence says a value was redacted.
+/// finding, any finding in an env file, or one whose evidence says something was
+/// redacted.
 pub fn on_secret(f: &FindingFact) -> bool {
     f.rule_id.starts_with("secrets:")
         || secrets::is_env_file(&f.location.file)

@@ -434,7 +434,7 @@
       "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
       "ruleId": "iac:docker-add-url",
       "severity": "warning",
-      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/...",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 3,
@@ -442,8 +442,8 @@
       },
       "evidence": {
        "check": "docker-add-url",
-       "detail": "ADD https://example.com/install.tar.gz",
-       "url": "https://example.com/install.tar.gz",
+       "detail": "ADD https://example.com/...",
+       "url": "https://example.com/...",
        "provenance": {
         "source": "scan",
         "confidence": 1
@@ -454,7 +454,7 @@
       "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
       "ruleId": "iac:docker-curl-pipe-sh",
       "severity": "warning",
-      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "message": "a downloaded script is piped into a shell: curl https://example.com/... | bash",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 4,
@@ -462,7 +462,7 @@
       },
       "evidence": {
        "check": "docker-curl-pipe-sh",
-       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "detail": "curl https://example.com/... | bash",
        "provenance": {
         "source": "scan",
         "confidence": 1
@@ -1151,7 +1151,7 @@
       "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
       "ruleId": "iac:docker-add-url",
       "severity": "warning",
-      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/...",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 3,
@@ -1159,8 +1159,8 @@
       },
       "evidence": {
        "check": "docker-add-url",
-       "detail": "ADD https://example.com/install.tar.gz",
-       "url": "https://example.com/install.tar.gz",
+       "detail": "ADD https://example.com/...",
+       "url": "https://example.com/...",
        "provenance": {
         "source": "scan",
         "confidence": 1
@@ -1171,7 +1171,7 @@
       "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
       "ruleId": "iac:docker-curl-pipe-sh",
       "severity": "warning",
-      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "message": "a downloaded script is piped into a shell: curl https://example.com/... | bash",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 4,
@@ -1179,7 +1179,7 @@
       },
       "evidence": {
        "check": "docker-curl-pipe-sh",
-       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "detail": "curl https://example.com/... | bash",
        "provenance": {
         "source": "scan",
         "confidence": 1
@@ -1848,7 +1848,7 @@
       "id": "468b524e1be6e9bd25472dc48fe8b3e62cfb9ce2f01e2916994e6db428e9dfc6",
       "ruleId": "iac:docker-add-url",
       "severity": "warning",
-      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/install.tar.gz",
+      "message": "ADD downloads a URL without checksum verification; use curl with a checksum or COPY: ADD https://example.com/...",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 3,
@@ -1856,8 +1856,8 @@
       },
       "evidence": {
        "check": "docker-add-url",
-       "detail": "ADD https://example.com/install.tar.gz",
-       "url": "https://example.com/install.tar.gz",
+       "detail": "ADD https://example.com/...",
+       "url": "https://example.com/...",
        "provenance": {
         "source": "scan",
         "confidence": 1
@@ -1868,7 +1868,7 @@
       "id": "29fe4307f1d5760c4c3ebe18f01512fdda7c0949a8c3996383d559ccb8db73d1",
       "ruleId": "iac:docker-curl-pipe-sh",
       "severity": "warning",
-      "message": "a downloaded script is piped into a shell: curl -fsSL https://example.com/setup.sh | bash",
+      "message": "a downloaded script is piped into a shell: curl https://example.com/... | bash",
       "location": {
        "file": "docker/Dockerfile",
        "startLine": 4,
@@ -1876,7 +1876,7 @@
       },
       "evidence": {
        "check": "docker-curl-pipe-sh",
-       "detail": "curl -fsSL https://example.com/setup.sh | bash",
+       "detail": "curl https://example.com/... | bash",
        "provenance": {
         "source": "scan",
         "confidence": 1
