@@ -59,6 +59,24 @@ pub fn realpath(path: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(path).map_err(|e| message(&e, "lstat", Some(path)))
 }
 
+/// The path with its existing ancestors' symlinks resolved, so a path that does not exist yet still compares.
+pub fn real(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut p = path.to_path_buf();
+    loop {
+        if let Ok(r) = std::fs::canonicalize(&p) {
+            return rest.into_iter().rev().fold(r, |acc, c| acc.join(c));
+        }
+        match (p.file_name().map(|n| n.to_os_string()), p.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                p = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// mkdirSync(path, { recursive: true }): the error names the first directory that could not be created.
 pub fn mkdir_all(path: &Path) -> Result<(), String> {
     if path.is_dir() {

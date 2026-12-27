@@ -17,6 +17,7 @@ use skim_core::model::sha256;
 use skim_core::output::packet::{Packet, Section, obj};
 
 use crate::error::{Error, Result};
+use crate::fsx::real;
 
 pub const RETENTION_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
@@ -100,24 +101,6 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
-}
-
-/// The path with its existing ancestors' symlinks resolved, so a directory that does not exist yet still compares.
-fn real(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut p = path.to_path_buf();
-    loop {
-        if let Ok(r) = std::fs::canonicalize(&p) {
-            return rest.into_iter().rev().fold(r, |acc, c| acc.join(c));
-        }
-        match (p.file_name().map(|n| n.to_os_string()), p.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                p = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
 }
 
 fn inside(dir: &Path, root: &str) -> bool {

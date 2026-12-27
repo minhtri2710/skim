@@ -8,7 +8,7 @@ use std::path::Path;
 
 use targets::{ConfigLocation, Scope, TARGETS, location, marker_dirs};
 
-use crate::npath;
+use crate::{fsx, npath};
 use skim_core::js::{self, Value};
 
 pub const BACKUP_SUFFIX: &str = ".skim-bak";
@@ -85,6 +85,34 @@ fn detect_targets(root: &str) -> Vec<String> {
         vec!["claude-code".into()]
     } else {
         found
+    }
+}
+
+/// The file an edit of file writes: file itself or, when it is a symbolic link, what it points to, so the link stays.
+/// Fails when a link on the way points to nothing or, given a project root, leads out of the project.
+fn destination(file: &str, root: Option<&str>) -> Result<String, EditError> {
+    let path = Path::new(file);
+    if let Some(link) = path.ancestors().find(|p| p.is_symlink() && !p.exists()) {
+        return Err(EditError(format!(
+            "{} is a symbolic link to a path that does not exist",
+            link.display()
+        )));
+    }
+    let real = fsx::real(path);
+    let Some(root) = root else {
+        return Ok(if path.is_symlink() {
+            real.to_string_lossy().into_owned()
+        } else {
+            file.to_string()
+        });
+    };
+    match real.strip_prefix(fsx::real(Path::new(root))) {
+        Err(_) => Err(EditError(format!(
+            "a symbolic link leads outside the project, to {}",
+            real.display()
+        ))),
+        Ok(inside) if path.is_symlink() => Ok(npath::join(&[root, &inside.to_string_lossy()])),
+        Ok(_) => Ok(file.to_string()),
     }
 }
 
@@ -206,7 +234,8 @@ fn edit_doc(text: &str, install: bool) -> String {
 
 /// The changes install (or uninstall) makes, without writing anything. Files shared by several targets
 /// (.mcp.json of claude-code and copilot) are edited once. Instruction files get the usage line only on project
-/// installs and only when they exist.
+/// installs and only when they exist. A symbolic link is edited at its target; on a project install a path that a link
+/// leads out of the project is refused.
 pub fn plan_changes(opts: &InstallOptions, install: bool) -> Result<Vec<Change>, String> {
     let scope = if opts.global {
         Scope::Global
@@ -218,16 +247,35 @@ pub fn plan_changes(opts: &InstallOptions, install: bool) -> Result<Vec<Change>,
     } else {
         opts.targets.to_vec()
     };
-    let mut by_file: Vec<(ConfigLocation, Vec<String>)> = Vec::new();
+    let root = (scope == Scope::Project).then_some(opts.root);
+    let refused = |file: String, targets: Vec<String>, why: &str, text: &str| Change {
+        file,
+        action: Action::Refused,
+        targets,
+        reason: Some(format!(
+            "{why}; {} this by hand:\n{text}",
+            if install { "add" } else { "remove" }
+        )),
+        text: None,
+        entry: None,
+    };
+    let mut by_file: Vec<(ConfigLocation, Option<EditError>, Vec<String>)> = Vec::new();
     for t in &targets {
-        let loc = location(t, scope, opts.root);
-        match by_file.iter_mut().find(|(l, _)| l.file == loc.file) {
-            Some((_, ts)) => ts.push(t.clone()),
-            None => by_file.push((loc, vec![t.clone()])),
+        let mut loc = location(t, scope, opts.root);
+        let barred = match destination(&loc.file, root) {
+            Ok(file) => {
+                loc.file = file;
+                None
+            }
+            Err(e) => Some(e),
+        };
+        match by_file.iter_mut().find(|(l, ..)| l.file == loc.file) {
+            Some((.., ts)) => ts.push(t.clone()),
+            None => by_file.push((loc, barred, vec![t.clone()])),
         }
     }
     let mut changes = Vec::new();
-    for (loc, ts) in by_file {
+    for (loc, barred, ts) in by_file {
         let file = loc.file.clone();
         let before = if Path::new(&file).exists() {
             Some(std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?)
@@ -235,20 +283,15 @@ pub fn plan_changes(opts: &InstallOptions, install: bool) -> Result<Vec<Change>,
             None
         };
         let entry = snippet(&loc, &loc.entry(opts.command));
-        let after = match edit_config(&loc, before.as_deref(), install, opts.command) {
+        let edited = edit_config(&loc, before.as_deref(), install, opts.command);
+        let after = match (edited, barred) {
+            (Ok(a), Some(e)) if a.is_some() && a != before => Err(e),
+            (edited, _) => edited,
+        };
+        let after = match after {
             Ok(a) => a,
             Err(EditError(m)) => {
-                changes.push(Change {
-                    file,
-                    action: Action::Refused,
-                    targets: ts,
-                    reason: Some(format!(
-                        "{m}; {} this by hand:\n{entry}",
-                        if install { "add" } else { "remove" }
-                    )),
-                    text: None,
-                    entry: None,
-                });
+                changes.push(refused(file, ts, &m, &entry));
                 continue;
             }
         };
@@ -303,6 +346,14 @@ pub fn plan_changes(opts: &InstallOptions, install: bool) -> Result<Vec<Change>,
             }
             let before = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
             let after = edit_doc(&before, install);
+            let (file, barred) = match destination(&file, root) {
+                Ok(target) => (target, None),
+                Err(e) => (file, Some(e)),
+            };
+            // CLAUDE.md is often a link to AGENTS.md
+            if changes.iter().any(|c| c.file == file) {
+                continue;
+            }
             changes.push(if after == before {
                 Change {
                     file,
@@ -312,6 +363,8 @@ pub fn plan_changes(opts: &InstallOptions, install: bool) -> Result<Vec<Change>,
                     text: None,
                     entry: None,
                 }
+            } else if let Some(EditError(m)) = barred {
+                refused(file, vec![], &m, DOC_LINE)
             } else {
                 Change {
                     file,
@@ -341,8 +394,7 @@ pub fn apply_changes(changes: &[Change]) -> Result<(), String> {
         if Path::new(&c.file).exists() && !Path::new(&backup).exists() && c.action != Action::Delete
         {
             let orig = std::fs::read(&c.file).map_err(|e| format!("{}: {e}", c.file))?;
-            crate::fsx::write_atomic(Path::new(&backup), &orig)
-                .map_err(|e| format!("{}: {e}", c.file))?;
+            fsx::write_atomic(Path::new(&backup), &orig).map_err(|e| format!("{}: {e}", c.file))?;
         }
         if c.action == Action::Delete {
             std::fs::remove_file(&c.file).map_err(|e| format!("{}: {e}", c.file))?;
@@ -351,7 +403,7 @@ pub fn apply_changes(changes: &[Change]) -> Result<(), String> {
         if let Some(dir) = Path::new(&c.file).parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        crate::fsx::write_atomic(
+        fsx::write_atomic(
             Path::new(&c.file),
             c.text.as_deref().unwrap_or_default().as_bytes(),
         )

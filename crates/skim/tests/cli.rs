@@ -275,6 +275,69 @@ fn install_refuses_a_json_file_with_comments_and_exits_1() {
     );
 }
 
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_project_install_refuses_a_path_that_a_link_leads_out_of_the_project() {
+    use std::os::unix::fs::symlink;
+    let (fx, outside) = (Fixture::new("app"), Fixture::new("app"));
+    std::fs::write(outside.root.join("notes.md"), "private\n").unwrap();
+    symlink(&outside.root, fx.root.join(".cursor")).unwrap();
+    symlink(outside.root.join("notes.md"), fx.root.join("AGENTS.md")).unwrap();
+    symlink(outside.root.join("missing.md"), fx.root.join(".mcp.json")).unwrap();
+    let before = (names(&fx.root), names(&outside.root));
+    let r = skim_env(
+        &fx.root,
+        &["install", "--target", "cursor,claude-code"],
+        &[("HOME", fx.path())],
+    );
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert_eq!(r.stdout.matches("  refused ").count(), 3, "{}", r.stdout);
+    assert!(r.stdout.contains("outside the project"), "{}", r.stdout);
+    assert_eq!((names(&fx.root), names(&outside.root)), before);
+    assert!(fx.root.join("AGENTS.md").is_symlink() && fx.root.join(".mcp.json").is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(outside.root.join("notes.md")).unwrap(),
+        "private\n"
+    );
+}
+
+#[test]
+fn a_linked_file_is_edited_at_its_target_and_stays_a_link() {
+    use std::os::unix::fs::symlink;
+    let fx = Fixture::new("app");
+    let env = [("HOME", fx.path())];
+    // two instruction files that are one: edited once
+    std::fs::write(fx.root.join("AGENTS.md"), "# rules\n").unwrap();
+    symlink("AGENTS.md", fx.root.join("CLAUDE.md")).unwrap();
+    let r = skim_env(&fx.root, &["install", "--target", "claude-code"], &env);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(r.stdout.matches("  update ").count(), 1, "{}", r.stdout);
+    assert!(fx.root.join("CLAUDE.md").is_symlink());
+    let text = std::fs::read_to_string(fx.root.join("AGENTS.md")).unwrap();
+    assert_eq!(text.matches("<!-- skim -->").count(), 1);
+
+    // a dotfile manager's link in the home directory
+    let kept = fx.root.join("dotfiles/claude.json");
+    std::fs::create_dir(fx.root.join("dotfiles")).unwrap();
+    std::fs::write(&kept, "{\n  \"theme\": \"dark\"\n}\n").unwrap();
+    let link = fx.root.join(".claude.json");
+    symlink("dotfiles/claude.json", &link).unwrap();
+    let global = ["install", "--global", "--target", "claude-code"];
+    assert_eq!(skim_env(&fx.root, &global, &env).code, 0);
+    assert!(link.is_symlink());
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(v["theme"], "dark");
+    assert_eq!(v["mcpServers"]["skim"]["args"][0], "mcp");
+}
+
 #[test]
 fn watch_reindexes_a_changed_file_and_stops_when_stdin_ends() {
     use std::io::{BufRead, BufReader};
