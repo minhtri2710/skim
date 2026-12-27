@@ -5213,3 +5213,34 @@ fn an_outside_type_is_read_only_through_an_import_of_the_option_types_package() 
         &log
     ));
 }
+
+/// Four of five peers without the effect are the default support of 0.8, as for every other kind of claim.
+#[test]
+fn an_effect_four_of_five_peers_lack_is_an_extra_effect() {
+    let root = TmpDir::canonical("radar-extra-effect");
+    let mut py =
+        String::from("import sqlite3\nfrom flask import Flask\n\napp = Flask(__name__)\n\n");
+    for h in &HANDLERS[..6] {
+        let body = if HANDLERS[..2].contains(h) {
+            format!("    return str(sqlite3.connect(\"x\").execute(\"SELECT * FROM {h}\"))\n")
+        } else {
+            format!("    return \"{h}\"\n")
+        };
+        py += &format!("@app.route(\"/{h}\")\ndef {h}():\n{body}\n");
+    }
+    write(&root, "app.py", &py);
+    let r = fresh(&root);
+    let mut got: Vec<(String, usize, usize)> = r
+        .candidates
+        .iter()
+        .filter(|c| c.kind == Kind::ExtraEffect)
+        .map(|c| (c.target.clone(), c.support, c.of))
+        .collect();
+    got.sort();
+    let mut want: Vec<(String, usize, usize)> = HANDLERS[..2]
+        .iter()
+        .map(|h| (format!("app.py:{h}"), 4, 5))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "{:#?}", r.candidates);
+}

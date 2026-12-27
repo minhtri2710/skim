@@ -2362,7 +2362,7 @@ fn compare(
                 .iter()
                 .filter(|o| o.effects.contains_key(kind))
                 .count();
-            if reach as f64 > (1.0 - support) * others.len() as f64 {
+            if others.len() - reach < needed(others.len()) {
                 continue;
             }
             let mut x = claim(
