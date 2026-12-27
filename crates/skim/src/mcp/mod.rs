@@ -241,7 +241,8 @@ impl Delta {
 impl SentSections {
     /// The packet answering request, with sections the client holds unchanged replaced by a reference when reuse:
     /// within one generation any section sent before; across generations those of the client's whole answer to the
-    /// same request, with a delta section saying what changed. Remembers what goes out whole.
+    /// same request, with a delta section saying what changed. Remembers what goes out whole. An answer of an older
+    /// generation than the last goes out as it is and is not remembered.
     fn apply(
         &mut self,
         request: &str,
@@ -251,6 +252,11 @@ impl SentSections {
         budget: Option<usize>,
         indexed: &dyn Fn(&str) -> Option<String>,
     ) -> Packet {
+        // a slow reader of an older snapshot: the client may hold newer text, which this answer must neither replace
+        // in the memory nor state a delta against
+        if self.generation > Some(generation) {
+            return packet;
+        }
         if self.generation != Some(generation) {
             self.sent.clear();
             self.generation = Some(generation);

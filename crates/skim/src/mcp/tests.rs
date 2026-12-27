@@ -219,3 +219,27 @@ fn a_delta_classifies_sections_and_the_memory_stays_bounded() {
         "too many sections for a baseline"
     );
 }
+
+/// A reader still on an older generation answers whole: it neither resets what the client was sent of the newer one nor
+/// states a delta back to it.
+#[test]
+fn an_answer_of_an_older_generation_leaves_what_was_sent_alone() {
+    let mut sent = SentSections::default();
+    let none = |_: &str| None;
+    let packet = |s: &str| sent_packet("context of a", &[("Symbol", s), ("Callers", "c")]);
+    sent.apply("a", packet("new"), 2, true, None, &none);
+    let late = sent.apply("a", packet("old"), 1, true, None, &none);
+    let lines =
+        |p: &Packet| -> Vec<Vec<String>> { p.sections.iter().map(|s| s.lines.clone()).collect() };
+    assert_eq!(lines(&late), lines(&packet("old")));
+    let again = sent.apply("a", packet("new"), 2, true, None, &none);
+    assert!(
+        again.sections.len() == 2
+            && again
+                .sections
+                .iter()
+                .all(|s| s.lines[0].starts_with(REFERENCE)),
+        "{:?}",
+        lines(&again)
+    );
+}
