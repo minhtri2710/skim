@@ -73,6 +73,30 @@ fn go_atomic_pointer_load_gives_the_type_it_points_to() {
     assert!(listed(&root, "callers", "src/rule/rule.go:Set.Apply").is_empty());
 }
 
+#[test]
+fn go_function_literals_bind_their_parameters() {
+    let root = project(
+        "go-literal",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "src/a.go",
+                "package app\n\nimport \"io\"\n\ntype A struct{}\n\nfunc (a *A) Run() {}\n\ntype B struct{}\n\nfunc (b *B) Run() {}\n\ntype Log struct{}\n\nfunc (l *Log) Write(p []byte) {}\n\nfunc each(f any) {}\n\nfunc shadowed(x *A) { each(func(x *B) { x.Run() }) }\n\nfunc after(x *A) {\n\teach(func(x *B) {})\n\tx.Run()\n}\n\nfunc nested(x *A) { each(func(y *B) { each(func(z int) { y.Run() }) }) }\n\nfunc unnamed(x *A) { each(func(*B, int) { x.Run() }) }\n\nfunc blank(x *A) { each(func(_ *B) { x.Run() }) }\n\nfunc external() { each(func(w io.Writer) { w.Write(nil) }) }\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/a.go:A.Run"),
+        ["src/a.go:after", "src/a.go:blank", "src/a.go:unnamed"]
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/a.go:B.Run"),
+        ["src/a.go:nested", "src/a.go:shadowed"]
+    );
+    // the only Write of the project is not the writer's
+    assert!(listed(&root, "callers", "src/a.go:Log.Write").is_empty());
+}
+
 const PKG_INIT: &str = "from .impl import work\n";
 const PKG_IMPL: &str = "def work(): pass\n";
 

@@ -1552,6 +1552,9 @@ impl<D: DefView> Analyzer<'_, D> {
                     self.shadow(n.field("left"), n, n.start(), None);
                 }
             }
+            "func_literal" if lang == "go" => {
+                self.params(n, n.field("parameters"), None, n.end());
+            }
             "assignment_statement" => {
                 if lang == "lua" {
                     let list = named_of(n)
