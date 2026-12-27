@@ -97,6 +97,23 @@ fn go_function_literals_bind_their_parameters() {
     assert!(listed(&root, "callers", "src/a.go:Log.Write").is_empty());
 }
 
+#[test]
+fn contract_counts_go_test_files() {
+    let root = project(
+        "go-tests",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", "package app\n\nfunc Run() {}\n"),
+            (
+                "src/a_test.go",
+                "package app\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) { Run() }\n",
+            ),
+        ],
+    );
+    let run = skim(&root, &["contract", "src/a.go:Run"]);
+    assert!(run.stdout.contains("## Tests (1)"), "{}", run.stdout);
+}
+
 const PKG_INIT: &str = "from .impl import work\n";
 const PKG_IMPL: &str = "def work(): pass\n";
 

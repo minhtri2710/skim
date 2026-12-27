@@ -41,8 +41,7 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
     let service_name =
         |file: &str| service_of(&services, file).map_or(String::new(), |s| s.name.clone());
     let home = service_name(&symbol.file);
-    let tests = skim_core::jsre::JsRegex::new(&ctx.workspace.config.test_files(), "")
-        .map_err(crate::error::Error::Other)?;
+    let tests = ctx.workspace.config.tests();
 
     // callers, transitively and across service links: who depends on it, which entry points and tests reach it
     let callers = graph.traverse(&symbol.id, Direction::Callers, DEFAULT_DEPTH, None, true)?;
@@ -63,7 +62,7 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
         if r.depth == 1 {
             direct.push(t.clone());
         }
-        if tests.test(&file) {
+        if tests.why(&file).is_some() {
             test_callers.push(format!("{t} (depth {})", r.depth));
         }
         for e in graph.entry_points_of(&r.id)? {
@@ -172,7 +171,7 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
         .store
         .list_files()?
         .iter()
-        .filter(|f| tests.test(&f.path))
+        .filter(|f| tests.why(&f.path).is_some())
         .count();
     let test_lines = if !test_callers.is_empty() {
         capped(test_callers.clone(), "")
