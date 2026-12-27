@@ -1036,7 +1036,15 @@ fn write_plan(
                 path: wp.path.clone(),
             })?;
         }
-        for file in &p.removed {
+        // all old facts go before any new one is written: deleting a file's symbols takes what other files say of them
+        let replaced: Vec<String> = p
+            .removed
+            .iter()
+            .chain(staged_files.iter().map(|s| &s.file))
+            .cloned()
+            .collect();
+        let (entry_points, edges) = store.facts_of_others_on(&replaced)?;
+        for file in &replaced {
             store.delete_facts_for_file(file)?;
         }
         let live: HashSet<&str> = ws.projects.iter().map(|wp| wp.name.as_str()).collect();
@@ -1046,8 +1054,17 @@ fn write_plan(
             }
         }
         for s in &staged_files {
-            store.delete_facts_for_file(&s.file)?;
             write_staged(store, s)?;
+        }
+        for e in &entry_points {
+            if store.get_symbol(&e.symbol_id)?.is_some() {
+                store.upsert_entry_point(e)?;
+            }
+        }
+        for e in &edges {
+            if store.get_symbol(&e.from_id)?.is_some() {
+                store.upsert_edge(e)?;
+            }
         }
         for pp in &p.projects {
             // files that kept their facts: the Merkle hash the check caches key on follows what they import

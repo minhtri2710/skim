@@ -490,3 +490,124 @@ fn an_unchanged_syntax_tree_re_extracts_nothing() {
     let r = after("incs-none", JAVA, |_| {});
     assert!(r.reextracted.is_empty());
 }
+
+const GO_ROUTES: &str = "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/a\", onA)\n\thttp.HandleFunc(\"/b\", onB)\n}\n";
+const GO_HANDLERS: &str = "package main\n\nimport \"net/http\"\n\nfunc onA(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(200)\n}\n\nfunc onB(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(200)\n}\n";
+
+/// Applies the edit to a project whose routes file registers the handlers of another, in both file orders; the store
+/// then equals a fresh one. The edit gets the paths of the routes and the handlers file.
+fn after_routes(label: &str, edit: impl Fn(&Path, &str, &str)) -> Vec<Vec<String>> {
+    [("a.go", "z.go"), ("z.go", "a.go")]
+        .into_iter()
+        .map(|(routes, handlers)| {
+            let files = [GO[0], (routes, GO_ROUTES), (handlers, GO_HANDLERS)];
+            let label = format!("{label}-{}", &routes[..1]);
+            after(&label, &files, |root| edit(root, routes, handlers)).reextracted
+        })
+        .collect()
+}
+
+#[test]
+fn a_handler_body_edit_keeps_the_entry_points_another_file_registers() {
+    let extracted = after_routes("handler-body", |root, _, handlers| {
+        replace(
+            root,
+            handlers,
+            "onA(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(200)",
+            "onA(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(204)",
+        );
+    });
+    assert_eq!(extracted, [["z.go"], ["a.go"]]);
+}
+
+#[test]
+fn a_handler_rename_or_delete_matches_a_fresh_index() {
+    after_routes("handler-rename", |root, _, handlers| {
+        replace(root, handlers, "onA", "onC");
+    });
+    after_routes("handler-delete", |root, _, handlers| {
+        std::fs::remove_file(root.join(handlers)).unwrap();
+    });
+}
+
+#[test]
+fn a_handler_moved_to_a_third_file_matches_a_fresh_index() {
+    after_routes("handler-move", |root, _, handlers| {
+        let (head, on_b) = GO_HANDLERS.split_once("func onB").unwrap();
+        write(root, handlers, head);
+        let moved = format!("package main\n\nimport \"net/http\"\n\nfunc onB{on_b}");
+        write(root, "m.go", &moved);
+    });
+}
+
+#[test]
+fn a_handler_two_files_register_keeps_the_same_registration_after_any_edit() {
+    let again = GO_ROUTES.replace("main()", "again()");
+    let files = [
+        GO[0],
+        ("a.go", GO_ROUTES),
+        ("b.go", &again),
+        ("z.go", GO_HANDLERS),
+    ];
+    for (file, from, to) in [
+        ("z.go", "200", "204"),
+        ("a.go", "func main() {", "func main() {\n\tprintln()"),
+        ("b.go", "func again() {", "func again() {\n\tprintln()"),
+    ] {
+        after("handler-twice", &files, |root| {
+            replace(root, file, from, to)
+        });
+    }
+}
+
+#[test]
+fn an_edit_of_the_routes_and_the_handlers_matches_a_fresh_index() {
+    after_routes("handler-both", |root, routes, handlers| {
+        replace(root, routes, "\"/a\"", "\"/c\"");
+        replace(root, handlers, "200", "204");
+    });
+}
+
+#[test]
+fn a_go_body_edit_keeps_the_overrides_an_interface_of_another_file_records() {
+    let mut files = GO.to_vec();
+    files[2].1 = "package svc\n\nimport \"example.test/m/repo\"\n\ntype Finder interface {\n\tFind(id string) string\n}\n\nfunc Load(id string) string {\n\tr := &repo.Repo{}\n\treturn r.Find(id)\n}\n";
+    let r = after("go-overrides-body", &files, |root| {
+        replace(root, "repo/repo.go", "return id", "return id + id");
+    });
+    assert_eq!(names(&r), ["repo/repo.go"]);
+}
+
+#[test]
+fn a_routes_file_put_back_matches_a_fresh_index() {
+    for (routes, handlers) in [("a.go", "z.go"), ("z.go", "a.go")] {
+        after("routes-back", &[GO[0], (handlers, GO_HANDLERS)], |root| {
+            write(root, routes, GO_ROUTES);
+        });
+    }
+}
+
+#[test]
+fn extracting_every_file_again_keeps_or_heals_the_entry_points() {
+    for (routes, handlers) in [("a.go", "z.go"), ("z.go", "a.go")] {
+        let root = TmpDir::new("extract-again");
+        for (path, text) in [GO[0], (routes, GO_ROUTES), (handlers, GO_HANDLERS)] {
+            write(&root, path, text);
+        }
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        for lost in ["", "DELETE FROM entry_points"] {
+            // as after a raised extractor version: no stored facts key is current
+            store.run("UPDATE file_stats SET facts_key = ''").unwrap();
+            if !lost.is_empty() {
+                store.run(lost).unwrap();
+            }
+            assert_eq!(index(&root, &store).reextracted.len(), 2);
+            assert_eq!(
+                store.list_entry_points().unwrap().len(),
+                2,
+                "{routes} {lost}"
+            );
+        }
+    }
+}

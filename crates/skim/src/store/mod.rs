@@ -1073,13 +1073,15 @@ impl Store {
         Ok(())
     }
 
+    /// Of two files that register the same entry point the later path is kept, whatever order they are written in.
     pub fn upsert_entry_point(&self, e: &EntryPointFact) -> Result<()> {
         let p = &e.provenance;
         self.db
             .prepare_cached(&format!(
                 "INSERT INTO entry_points (symbol_id, kind, retryable, detail, {PROV_COLS})
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT (symbol_id, kind, detail) DO UPDATE SET retryable = excluded.retryable, {PROV_SET}"
+         ON CONFLICT (symbol_id, kind, detail) DO UPDATE SET retryable = excluded.retryable, {PROV_SET}
+           WHERE excluded.prov_file >= entry_points.prov_file"
             ))?
             .execute(params![e.symbol_id, e.kind, i64::from(e.retryable), e.detail, p.source, p.file, p.start_line, p.end_line, p.confidence, p.detail])?;
         Ok(())
@@ -1108,6 +1110,30 @@ impl Store {
             )?
             .execute(params![v.finding_id, v.input_hash, v.model, v.verdict, v.probability])?;
         Ok(())
+    }
+
+    /// The entry points and edges that files outside the list recorded on symbols of the listed files, which go when
+    /// those symbols are deleted. Refs and effects are only recorded on symbols of their own file.
+    pub fn facts_of_others_on(
+        &self,
+        files: &[String],
+    ) -> Result<(Vec<EntryPointFact>, Vec<EdgeFact>)> {
+        let files = json_array(files);
+        let sql = |table: &str, symbol: &str| {
+            format!(
+                "SELECT t.* FROM symbols s JOIN {table} t ON t.{symbol} = s.id
+         WHERE s.file IN (SELECT value FROM json_each(?1)) AND t.prov_file NOT IN (SELECT value FROM json_each(?1))"
+            )
+        };
+        let mut st = self.db.prepare(&sql("entry_points", "symbol_id"))?;
+        let entry_points = st
+            .query_map([&files], to_entry)?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut st = self.db.prepare(&sql("edges", "from_id"))?;
+        let edges = st
+            .query_map([&files], to_edge)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((entry_points, edges))
     }
 
     /// Removes the file row and the facts the file owns through provenance.
