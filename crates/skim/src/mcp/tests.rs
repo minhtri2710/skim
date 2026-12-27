@@ -243,3 +243,25 @@ fn an_answer_of_an_older_generation_leaves_what_was_sent_alone() {
         lines(&again)
     );
 }
+
+#[test]
+fn the_tools_that_store_findings_are_not_announced_read_only() {
+    for t in tools() {
+        let hint = t.annotations.as_ref().and_then(|a| a.read_only_hint);
+        assert_eq!(hint, Some(reads_only(&t.name)), "{}", t.name);
+    }
+}
+
+#[test]
+fn the_instructions_name_every_mode_of_the_tools() {
+    for t in tools() {
+        let entry = MCP_INSTRUCTIONS
+            .split("\n  skim_")
+            .find(|e| format!("skim_{e}").starts_with(&format!("{} ", t.name)))
+            .unwrap_or_else(|| panic!("{} is not listed", t.name));
+        let modes = &t.input_schema["properties"]["mode"]["enum"];
+        for mode in modes.as_array().into_iter().flatten() {
+            assert!(entry.contains(mode.as_str().unwrap()), "{} {mode}", t.name);
+        }
+    }
+}

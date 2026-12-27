@@ -1,5 +1,5 @@
-//! The stdio MCP server (src/mcp/server.ts): ten read tools over one session, served through rmcp. The tool list is the
-//! Bun server's own (tools.json, captured from its tools/list), so names, schemas, descriptions and annotations match.
+//! The stdio MCP server (src/mcp/server.ts): ten read tools over one session, served through rmcp. The tool list is
+//! tools.json: names, descriptions, input schemas and annotations.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};

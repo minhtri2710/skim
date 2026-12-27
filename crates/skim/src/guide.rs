@@ -197,11 +197,14 @@ when exactly one symbol matches, else the error lists the targets.
 Tools:
   skim_explore   start here: repo, directory, file, symbol or search brief
   skim_discover  where a name or text occurs: symbols, then paths, then code/comment/string lines
-  skim_context   source, flow map, callers, callees and side effects of a target
+  skim_context   source, flow map, callers, callees and side effects of a target; brief=true: what to know before
+                 changing it (guards, tests, peers, impact, unknowns)
   skim_show      numbered lines of files, ranges, symbols, markdown sections or yaml/json keys
   skim_refs      every reference to a symbol (calls, reads, writes, types, imports), grouped by file
   skim_trace     mode=callers|callees (transitive, across services), path (target -> to), deps (a file's imports and
-                 dependents), graph (symbol, module or project level, mermaid or json)
+                 dependents), contract (a symbol's signature, effects, entry points, reaching tests and impact),
+                 surface (per service the routes, topics and tables), graph (symbol, module or project level,
+                 mermaid or json)
   skim_slice     forward: call paths to side effects; backward: callers up to entry points (both across HTTP
                  route calls and queue topics into other services, with path confidence); intra: the
                  statement slice of the calls on a line
