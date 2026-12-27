@@ -84,6 +84,30 @@ fn expression_end(k: Kind) -> bool {
     )
 }
 
+/// A value lent out as 'static to an API that asks for it, and freed when this is dropped, also by a panic. A raw
+/// pointer owns it: a Box must not be moved or freed while references derived from it are live or were shared.
+struct Lent<T: ?Sized>(*mut T);
+
+impl<T: ?Sized + 'static> Lent<T> {
+    fn new(value: Box<T>) -> Lent<T> {
+        Lent(Box::into_raw(value))
+    }
+
+    /// # Safety
+    /// The reference and everything derived from it must be gone before this is dropped.
+    unsafe fn get(&self) -> &'static T {
+        // SAFETY: the pointer comes from Box::into_raw and is freed only by drop
+        unsafe { &*self.0 }
+    }
+}
+
+impl<T: ?Sized> Drop for Lent<T> {
+    fn drop(&mut self) {
+        // SAFETY: the pointer comes from Box::into_raw, and get's callers have dropped their references
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
 /// TS/JS: the compiler's scanner, rescanning template continuations and regular expressions by context.
 fn script_regions(file: &str, text: &str) -> Regions {
     let variant = if skim_core::re!(r"\.(tsx|jsx)$").test(file) {
@@ -91,8 +115,7 @@ fn script_regions(file: &str, text: &str) -> Regions {
     } else {
         LanguageVariant::Standard
     };
-    // the scanner keeps a 'static slice of the text: leaked here and reclaimed once the scanner is dropped
-    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+    let lent = Lent::new(Box::<str>::from(text));
     // UTF-16 offset of each byte offset, only needed for non-ASCII text
     let utf16: Option<Vec<usize>> = if text.is_ascii() {
         None
@@ -115,7 +138,8 @@ fn script_regions(file: &str, text: &str) -> Regions {
         scanner.set_script_target(ScriptTarget::LATEST);
         scanner.set_language_variant(variant);
         scanner.set_skip_trivia(false);
-        scanner.set_text(leaked);
+        // SAFETY: the scanner alone keeps the text, and is dropped before lent, declared above, on every path
+        scanner.set_text(unsafe { lent.get() });
         // brace depth at each open template substitution
         let mut templates: Vec<i64> = Vec::new();
         let mut depth: i64 = 0;
@@ -169,8 +193,6 @@ fn script_regions(file: &str, text: &str) -> Regions {
             prev = kind;
         }
     }
-    // SAFETY: the only other reference was the scanner, dropped above; leaked came from Box::leak
-    unsafe { drop(Box::from_raw(leaked as *const str as *mut str)) };
     Regions::from_spans(spans)
 }
 
@@ -240,5 +262,46 @@ pub fn regions_of(file: &str, text: &str) -> Regions {
         script_regions(file, text)
     } else {
         syntax_regions(file, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lent_value_is_freed_once_also_when_its_borrower_panics() {
+        struct Counted(std::rc::Rc<()>);
+        let count = std::rc::Rc::new(());
+        let lent = Lent::new(Box::new(Counted(count.clone())));
+        // SAFETY: the reference ends in this statement
+        assert_eq!(std::rc::Rc::strong_count(unsafe { &lent.get().0 }), 2);
+        drop(lent);
+        assert_eq!(std::rc::Rc::strong_count(&count), 1);
+        let held = count.clone();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let lent = Lent::new(Box::new(Counted(held)));
+            // SAFETY: the reference ends in this statement
+            let n = std::rc::Rc::strong_count(unsafe { &lent.get().0 });
+            panic!("{n} hold it");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(std::rc::Rc::strong_count(&count), 1);
+    }
+
+    #[test]
+    fn script_regions_tell_code_comments_and_strings_apart_in_utf16_offsets() {
+        let text = "const a = `é${b /* c */}🙂`; // d";
+        let r = regions_of("a.ts", text);
+        let kind = |s: &str| {
+            let at = text.find(s).unwrap();
+            r.kind_at(text[..at].encode_utf16().count())
+        };
+        assert_eq!(kind("const"), RegionKind::Code);
+        assert_eq!(kind("é"), RegionKind::String);
+        assert_eq!(kind("b /*"), RegionKind::Code);
+        assert_eq!(kind("c */"), RegionKind::Comment);
+        assert_eq!(kind("🙂"), RegionKind::String);
+        assert_eq!(kind("// d"), RegionKind::Comment);
     }
 }
