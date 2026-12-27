@@ -173,7 +173,32 @@ impl<'w> Owners<'w> {
 
     /// The CODEOWNERS owners of a file only (no blame fallback).
     pub fn declared(&self, file: &str) -> Result<Option<Owner>, String> {
-        Ok(self.of(file)?.filter(|o| o.source == "codeowners"))
+        let abs = self.ws.abs_path(file)?;
+        Ok(self
+            .rule_of(&self.repo_path(&abs))
+            .and_then(|r| self.owner_by(r)))
+    }
+
+    fn repo_path(&self, abs: &str) -> String {
+        let top = self
+            .repo
+            .as_ref()
+            .map_or(self.ws.root.as_str(), |r| r.top.as_str());
+        crate::npath::relative(top, abs).replace('\\', "/")
+    }
+
+    /// The last CODEOWNERS rule that matches a file.
+    fn rule_of(&self, repo_path: &str) -> Option<&CodeownersRule> {
+        self.rules.iter().rev().find(|r| r.test.test(repo_path))
+    }
+
+    /// The owners a CODEOWNERS rule names; None for a rule without owners.
+    fn owner_by(&self, rule: &CodeownersRule) -> Option<Owner> {
+        (!rule.owners.is_empty()).then(|| Owner {
+            owners: rule.owners.clone(),
+            source: "codeowners",
+            detail: format!("{}:{}", self.file.unwrap_or(""), rule.line),
+        })
     }
 
     pub fn of(&self, file: &str) -> Result<Option<Owner>, String> {
@@ -211,27 +236,9 @@ impl<'w> Owners<'w> {
 
     fn compute(&self, file: &str) -> Result<Option<Owner>, String> {
         let abs = self.ws.abs_path(file)?;
-        let top = self
-            .repo
-            .as_ref()
-            .map_or(self.ws.root.as_str(), |r| r.top.as_str());
-        let repo_path = crate::npath::relative(top, &abs).replace('\\', "/");
-        let mut matched: Option<&CodeownersRule> = None;
-        for r in &self.rules {
-            if r.test.test(&repo_path) {
-                matched = Some(r);
-            }
-        }
-        if let Some(m) = matched {
-            return Ok(if m.owners.is_empty() {
-                None
-            } else {
-                Some(Owner {
-                    owners: m.owners.clone(),
-                    source: "codeowners",
-                    detail: format!("{}:{}", self.file.unwrap_or(""), m.line),
-                })
-            });
+        let repo_path = self.repo_path(&abs);
+        if let Some(rule) = self.rule_of(&repo_path) {
+            return Ok(self.owner_by(rule));
         }
         match &self.repo {
             Some(repo) => self.blame(repo, &abs, &repo_path),
@@ -349,7 +356,7 @@ mod tests {
         std::fs::write(root.join("package.json"), "{\"name\":\"p\"}\n").unwrap();
         std::fs::write(
             root.join(".github/CODEOWNERS"),
-            "# c\n* @team\n/src/vendor/ \n/src/a.ts @alice @bob\n",
+            "# c\n*.ts @team\n/src/vendor/ \n/src/a.ts @alice @bob\n",
         )
         .unwrap();
         std::fs::write(root.join("src/a.ts"), "export const a = 1;\n").unwrap();
@@ -383,6 +390,9 @@ mod tests {
             owners.declared("src/a.ts").unwrap().unwrap().source,
             "codeowners"
         );
+        // a file no rule matches is not declared, and is not blamed to find that out
+        assert_eq!(owners.declared("package.json").unwrap(), None);
+        assert!(!root.join(".skim/owners").exists());
 
         std::fs::remove_file(root.join(".github/CODEOWNERS")).unwrap();
         let owners = Owners::new(&ws).unwrap();
