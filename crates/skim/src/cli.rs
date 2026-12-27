@@ -72,9 +72,6 @@ const VALUE_FLAGS: &[&str] = &[
     "max-tokens",
     "goal",
     "verify",
-    "check",
-    "timeout",
-    "max-runs",
     "embed",
 ];
 

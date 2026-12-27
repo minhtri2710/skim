@@ -16,11 +16,10 @@ Each id has one spec in docs/specs/<id>.md; the map is the index of what exists.
 | i-replay | failure identity, shrinking, bounded replay artifacts; static finding fingerprints with drift detection | a-testing |
 | j-modularity | Cargo crates at proven pure-core/host seams, one binary, acyclic | b-outliers … i-replay |
 | k-telemetry | opt-in local telemetry.db, allowlisted metadata, 30-day retention | — |
-| l-prune | verified prune: read-only plan, isolated --check, separate apply/undo | — |
 | l-embeddings | consented local/remote embeddings, vectors.db, RRF fusion with lexical/graph | c-decisions, d-goal-rank |
 
 Build order: a-testing → b-outliers → c-decisions → d-goal-rank → e-change-radar → f-targets-help → g-agent-bench →
-h-contract-surface → i-replay → j-modularity → k-telemetry → l-prune, l-embeddings
+h-contract-surface → i-replay → j-modularity → k-telemetry → l-embeddings
 
 Shared contracts scheduled once before their consumers: the consent and trusted-endpoint owner (c-decisions) before
 d-goal-rank, e-change-radar and l-embeddings; the action trace (a-testing) before i-replay; the benchmark task format

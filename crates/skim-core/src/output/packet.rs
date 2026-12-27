@@ -549,11 +549,6 @@ fn cli_words(tool: &str, a: &Object) -> Vec<String> {
             push(arg(a, "focus").map(|s| format!("--focus={s}")));
             push(arg(a, "budget").map(|s| format!("--budget={s}")));
         }
-        "prune" => {
-            push(Some("prune".into()));
-            push(Some(must(a, "action")));
-            push(Some(must(a, "path")));
-        }
         "reproduce" => {
             push(Some("reproduce".into()));
             push(Some("--verify".into()));
@@ -609,7 +604,7 @@ fn mcp_form(tool: &str, a: &Object) -> Option<(&'static str, Object)> {
     let get = |k: &str| a.get(k).cloned();
     Some(match tool {
         "explore" => ("explore", a.clone()),
-        "index" | "guide" | "compare" | "reproduce" | "prune" => return None,
+        "index" | "guide" | "compare" | "reproduce" => return None,
         "symbol_search" => ("discover", with(vec![("query", get("query"))])),
         "outline" => ("explore", with(vec![("scope", get("file"))])),
         "overview" => ("explore", with(vec![("scope", get("scope"))])),
