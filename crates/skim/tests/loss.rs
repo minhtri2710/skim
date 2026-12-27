@@ -729,8 +729,9 @@ fn both_commands_show_the_loss_and_the_size_in_text() {
             ("src/a.test.ts", "export const other = 1;\n"),
         ],
     );
-    for command in ["blast", "review"] {
-        let r = skim(&root, &[command, "--base", "HEAD"]);
+    for args in [&["blast", "--base", "HEAD"][..], &["review"]] {
+        let command = args[0];
+        let r = skim(&root, args);
         assert!(r.stdout.contains("Lost"), "{command}: {}", r.stdout);
         assert!(r.stdout.contains("src/a.ts:2"), "{command}: {}", r.stdout);
         assert!(
@@ -749,7 +750,7 @@ fn both_commands_show_the_loss_and_the_size_in_text() {
             "{command}: {}",
             r.stdout
         );
-        let j = skim(&root, &[command, "--base", "HEAD", "--json"]);
+        let j = skim(&root, &[args, &["--json"]].concat());
         let v: Value = serde_json::from_str(&j.stdout).unwrap();
         let lost = &v["data"]["lost"];
         assert_eq!(
