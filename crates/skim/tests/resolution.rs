@@ -97,6 +97,120 @@ fn go_function_literals_bind_their_parameters() {
     assert!(listed(&root, "callers", "src/a.go:Log.Write").is_empty());
 }
 
+const OPEN_GO: &str = "package app\n\nimport (\n\t\"slices\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\n\t\"example.com/other/lib\"\n)\n\ntype Set struct{ hook func() }\n\nfunc (s *Set) Apply() {}\n\nfunc (s *Set) String() string { return \"\" }\n\nvar pool atomic.Pointer[Set]\n\nvar ready = func() {}\n\nfunc direct(s *Set) { s.Apply() }\n\nfunc stored() {\n\told := pool.Swap(nil)\n\told.Apply()\n}\n\nfunc third() { lib.Get().Apply() }\n\nfunc generic(all []*Set) { slices.MaxFunc(all, nil).Apply() }\n\nfunc param(ready func(), direct func()) { direct() }\n\nfunc field(s *Set) { s.hook() }\n\nfunc global() { ready() }\n\nfunc element(all []func()) { all[0]() }\n\nfunc made() func() { return nil }\n\nfunc result() { made()() }\n\nfunc known(b *strings.Builder, mu *sync.Mutex) string {\n\tmu.Lock()\n\tdone := func() { mu.Unlock() }\n\tdefer done()\n\tfunc() {}()\n\tb.Reset()\n\t_ = []byte(b.String())\n\treturn string(rune(len(b.String())))\n}\n\nfunc absent(v any) { v.(interface{ Nowhere() }).Nowhere() }\n";
+
+/// The Unknown lines of contract that are about calls.
+fn open_calls(root: &Path, target: &str) -> Vec<String> {
+    let run = skim(root, &["contract", target]);
+    assert_eq!(run.code, 0, "{target}: {}", run.stderr);
+    let (_, unknown) = run.stdout.split_once("## Unknown").unwrap();
+    unknown
+        .lines()
+        .filter(|l| l.starts_with("call ") || l.starts_with("none"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn go_calls_that_may_reach_the_project_are_said_to_be_unknown() {
+    let root = project(
+        "go-open",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", OPEN_GO),
+            ("src/a_test.go", "package app\n"),
+        ],
+    );
+    let value =
+        |name: &str, line: i64| format!("call {name} at line {line} goes through a function value");
+    let cases = [
+        ("stored", "call Apply at line 26 not resolved".to_string()),
+        ("third", "call Apply at line 29 not resolved".to_string()),
+        ("generic", "call Apply at line 31 not resolved".to_string()),
+        ("param", value("direct", 33)),
+        ("field", value("hook", 35)),
+        ("global", value("ready", 37)),
+        ("element", value("all[0]", 39)),
+        ("result", value("made()", 43)),
+    ];
+    for (f, want) in cases {
+        assert_eq!(open_calls(&root, &format!("src/a.go:{f}")), [want], "{f}");
+    }
+    // external and builtin calls, closures, and a name nothing of the project has raise no alarm
+    for f in ["direct", "known", "absent"] {
+        assert_eq!(
+            open_calls(&root, &format!("src/a.go:{f}")),
+            ["none: every call and effect target above resolved"],
+            "{f}"
+        );
+    }
+    let may = "3 unresolved calls named Apply may reach it: src/a.go:26, src/a.go:29, src/a.go:31";
+    for args in [
+        &["refs", "src/a.go:Set.Apply"][..],
+        &["refs", "src/a.go:Set.Apply", "--budget", "110"],
+        &["query", "callers", "src/a.go:Set.Apply"],
+    ] {
+        let run = skim(&root, args);
+        assert!(run.stdout.contains(may), "{args:?}: {}", run.stdout);
+    }
+    let run = skim(&root, &["refs", "src/a.go:Set.Apply"]);
+    assert!(run.stdout.contains(": 1 of 1 call"), "{}", run.stdout);
+    // a parameter of that name is not a call of the function
+    let run = skim(&root, &["query", "callers", "src/a.go:direct"]);
+    assert!(!run.stdout.contains("may reach it"), "{}", run.stdout);
+}
+
+#[test]
+fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
+    let root = project(
+        "py-open",
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            (
+                "src/a.py",
+                "import json\n\nclass Set:\n    def apply(self): pass\n\ndef typed(s: Set): s.apply()\n\ndef param(cb): cb()\n\ndef element(all): all[0]()\n\ndef known(path):\n    local = lambda: None\n    local()\n    names = []\n    names.append(str(path))\n    return json.dumps(sorted(names)).strip()\n",
+            ),
+            ("src/b.py", "def unknown(s): s.apply()\n"),
+            ("tests/test_a.py", ""),
+        ],
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:param"),
+        ["call cb at line 8 goes through a function value"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:element"),
+        ["call all[0] at line 10 goes through a function value"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/b.py:unknown"),
+        ["call apply at line 1 not resolved"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:known"),
+        ["none: every call and effect target above resolved"]
+    );
+}
+
+#[test]
+fn a_language_that_does_not_record_every_unresolved_call_claims_nothing() {
+    let root = project(
+        "ts-open",
+        &[
+            ("package.json", "{}"),
+            (
+                "src/a.ts",
+                "export function run(cb: () => void): void { cb(); }\n",
+            ),
+            ("src/a.test.ts", "export {};\n"),
+        ],
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.ts:run"),
+        ["none recorded: a call the index could not resolve may be missing"]
+    );
+}
+
 #[test]
 fn contract_counts_go_test_files() {
     let root = project(

@@ -1,6 +1,8 @@
 //! Surgical brief: what to know before changing a symbol, under one token budget.
 
 use crate::error::Result;
+use crate::lang::{language_of, records_unresolved};
+use crate::nav::contract::UNRECORDED;
 use crate::slice::source::{Compiler, SourceView};
 use crate::slice::target::{display_target, resolve_target};
 use skim_core::js::Value;
@@ -185,7 +187,14 @@ pub fn brief(session: &Session, compiler: &Compiler, target_text: &str) -> Resul
     sections.push(Section {
         title: format!("Unknown ({})", unknown.len()),
         lines: if unknown.is_empty() {
-            vec!["none: every call, effect and test reach above resolved".into()]
+            vec![
+                if records_unresolved(language_of(&symbol.file)) {
+                    "none: every call, effect and test reach above resolved"
+                } else {
+                    UNRECORDED
+                }
+                .into(),
+            ]
         } else {
             unknown.clone()
         },

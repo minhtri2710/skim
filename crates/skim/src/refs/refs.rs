@@ -5,6 +5,7 @@ use crate::lang::occurrences::is_ref_language;
 use crate::lang::{is_typescript_family, language_of};
 use crate::lsp::{LSP_CONFIDENCE, lsp_references};
 use crate::nav::context::{NavContext, symbol_evidence};
+use crate::slice::claims::maybe;
 use crate::slice::target::{display_target, resolve_target};
 use skim_core::js::{self, Value};
 use skim_core::model::{REF_KINDS, RefFact, SymbolFact};
@@ -323,7 +324,15 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             )],
         ));
     }
-    let data = obj(vec![
+    let maybe = if matches!(kind, "all" | "call") {
+        maybe(ctx.store, &symbol)?
+    } else {
+        None
+    };
+    if let Some(line) = &maybe {
+        sections.push(Section::new("Not resolved", vec![line.clone()]).require([0]));
+    }
+    let mut data = vec![
         ("target", Value::str(tgt.clone())),
         ("kind", Value::str(kind)),
         (
@@ -337,7 +346,10 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
             "refs",
             Value::Array(shown.iter().map(|h| h.to_js()).collect()),
         ),
-    ]);
+    ];
+    if let Some(line) = maybe {
+        data.push(("notResolved", Value::str(line)));
+    }
     Ok(Packet {
         title: format!(
             "references to {tgt}{}: {}{}",
@@ -363,6 +375,6 @@ pub fn refs(ctx: &NavContext, target_text: &str, kind: &str) -> Result<Packet> {
                 vec![("target", Value::str(tgt)), ("depth", Value::Number(2.0))],
             ),
         ],
-        data,
+        data: obj(data),
     })
 }

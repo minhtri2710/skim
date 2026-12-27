@@ -10,7 +10,8 @@ use super::slice::DEFAULT_DEPTH;
 use super::target::display_target;
 use crate::error::Result;
 use crate::nav::surface::{dynamic_target, route_text};
-use skim_core::model::{Provenance, SymbolFact};
+use crate::store::Store;
+use skim_core::model::{EdgeFact, Provenance, SymbolFact};
 use skim_core::output::packet::{Claim, Support};
 
 /// Gaps a reason lists by name; the rest are counted.
@@ -133,9 +134,37 @@ fn ties(graph: &CallGraph, reached: &[&Reached]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The calls that may reach a symbol by their name but are not resolved: how many and the first places.
+pub fn maybe(store: &Store, symbol: &SymbolFact) -> Result<Option<String>> {
+    let mut calls = store.calls_maybe_to(symbol)?;
+    calls.sort_by(|a, b| {
+        let at = |e: &EdgeFact| (e.provenance.file.clone(), e.provenance.start_line);
+        at(a).cmp(&at(b))
+    });
+    if calls.is_empty() {
+        return Ok(None);
+    }
+    let mut at: Vec<String> = calls
+        .iter()
+        .take(NAMED)
+        .map(|e| format!("{}:{}", e.provenance.file, e.provenance.start_line))
+        .collect();
+    if calls.len() > NAMED {
+        at.push(format!("{} more", calls.len() - NAMED));
+    }
+    Ok(Some(format!(
+        "{} unresolved call{} named {} may reach it: {}",
+        calls.len(),
+        if calls.len() == 1 { "" } else { "s" },
+        symbol.name,
+        at.join(", ")
+    )))
+}
+
 /// The direct callers of symbol (the depth-1 steps of reached): contradicted when the index records a call the graph
 /// lacks, inconclusive (partial beside callers shown) when code reads the function as a value, since calls through
-/// the value are not edges, or when a service call reaching it also matched other routes.
+/// the value are not edges, when an unresolved call has its name, or when a service call reaching it also matched other
+/// routes.
 pub fn callers(graph: &CallGraph, symbol: &SymbolFact, reached: &[Reached]) -> Result<Claim> {
     let direct: Vec<&Reached> = reached.iter().filter(|r| r.depth == 1).collect();
     let wrong = misplaced_steps(graph, &direct)?;
@@ -144,7 +173,8 @@ pub fn callers(graph: &CallGraph, symbol: &SymbolFact, reached: &[Reached]) -> R
     }
     let ids: HashSet<&str> = direct.iter().map(|r| r.id.as_str()).collect();
     let mut missed = Vec::new();
-    let mut gaps = ties(graph, &direct)?;
+    let mut gaps: Vec<String> = maybe(graph.store(), symbol)?.into_iter().collect();
+    gaps.extend(ties(graph, &direct)?);
     let callable = matches!(symbol.kind.as_str(), "function" | "method" | "class");
     for r in graph.store().refs_to(&symbol.id)? {
         if ids.contains(r.from_id.as_str()) || r.from_id == symbol.id {

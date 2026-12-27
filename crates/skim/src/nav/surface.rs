@@ -393,7 +393,7 @@ pub fn surface(ctx: &NavContext, scope_text: &str) -> Result<Packet> {
             title: format!("{name}: unknown ({})", s.unknown.len()),
             lines: capped(
                 s.unknown.clone(),
-                "none: every call, topic and route above resolved",
+                "none: every topic, route and service call above resolved",
             ),
             priority: 2,
             essential: false,

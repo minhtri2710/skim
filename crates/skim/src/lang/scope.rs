@@ -118,6 +118,40 @@ pub trait DefView {
     fn scope_mut(&mut self) -> &mut DefScope;
 }
 
+/// What is known of the value a local holds when it has neither a type nor an initializer to infer one from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Held {
+    #[default]
+    Unknown,
+    /// Only function literals written where it is declared or assigned, or nothing yet.
+    Closure,
+    /// A value of a builtin type.
+    Builtin,
+}
+
+/// What a Go or Python expression written as a literal holds.
+pub fn held_by(lang: &str, n: Option<Node>) -> Held {
+    match (lang, n.map(|n| n.kind()).unwrap_or_default()) {
+        ("go", "func_literal") | ("python", "lambda") => Held::Closure,
+        ("python", "parenthesized_expression") => held_by(lang, named(n).first().copied()),
+        (
+            "python",
+            "string"
+            | "concatenated_string"
+            | "integer"
+            | "float"
+            | "list"
+            | "dictionary"
+            | "set"
+            | "tuple"
+            | "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension",
+        ) => Held::Builtin,
+        _ => Held::Unknown,
+    }
+}
+
 /// A binding visible from start (inclusive) to end (exclusive); without type and init it only shadows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Local {
@@ -130,6 +164,7 @@ pub struct Local {
     pub init: Option<Expr>,
     /// Declared at module or package level: other files can import it.
     pub global: bool,
+    pub held: Held,
 }
 
 /// A Rust "impl Trait for Type" block.
@@ -1186,7 +1221,15 @@ impl<D: DefView> Analyzer<'_, D> {
             ty,
             init,
             global,
+            held: Held::Unknown,
         });
+    }
+
+    /// Records what the binding just declared holds.
+    fn holds(&mut self, held: Held) {
+        if let Some(l) = self.locals.last_mut() {
+            l.held = held;
+        }
     }
 
     fn field(
@@ -1457,6 +1500,7 @@ impl<D: DefView> Analyzer<'_, D> {
             } else {
                 let init = self.expr(right);
                 self.declare(Some(left), stmt, ty, init);
+                self.holds(held_by(self.lang, right));
             }
             return;
         }
@@ -1555,7 +1599,27 @@ impl<D: DefView> Analyzer<'_, D> {
             "func_literal" if lang == "go" => {
                 self.params(n, n.field("parameters"), None, n.end());
             }
+            "type_switch_statement" => self.shadow(n.field("alias"), n, n.start(), Some(n.end())),
+            "receive_statement" => {
+                let end = n.parent().map_or(n.end(), |p| p.end());
+                self.shadow(n.field("left"), n, n.end(), Some(end));
+            }
             "assignment_statement" => {
+                if lang == "go" {
+                    let values = named(n.field("right"));
+                    for (k, l) in named(n.field("left")).iter().enumerate() {
+                        let (name, pos) = (l.text(), l.start());
+                        if held_by(lang, values.get(k).copied()) != Held::Closure
+                            && let Some(local) = self
+                                .locals
+                                .iter_mut()
+                                .filter(|l| l.name == name && l.start <= pos && pos < l.end)
+                                .max_by_key(|l| l.start)
+                        {
+                            local.held = Held::Unknown;
+                        }
+                    }
+                }
                 if lang == "lua" {
                     let list = named_of(n)
                         .into_iter()
@@ -1721,8 +1785,10 @@ impl<D: DefView> Analyzer<'_, D> {
                     } else {
                         None
                     };
+                    let held = held_by(lang, init);
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
+                    self.holds(held);
                 }
             }
             "var_spec" => {
@@ -1743,6 +1809,10 @@ impl<D: DefView> Analyzer<'_, D> {
                         None
                     };
                     self.declare(Some(*nm), n, t.clone(), init);
+                    self.holds(match values.get(k) {
+                        None if values.is_empty() => Held::Closure,
+                        v => held_by(lang, v.copied()),
+                    });
                 }
             }
             "range_clause" => {

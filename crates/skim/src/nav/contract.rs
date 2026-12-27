@@ -8,6 +8,8 @@ use super::context::{NavContext, symbol_evidence};
 use super::outline::effect_text;
 use super::surface::{capped, capped_data, dynamic_target};
 use crate::error::Result;
+use crate::lang::syntax::FUNCTION_VALUE;
+use crate::lang::{language_of, records_unresolved};
 use crate::link::services::service_of;
 use crate::slice::claims;
 use crate::slice::graph::Direction;
@@ -27,6 +29,9 @@ fn strs(v: &[String]) -> Value {
 /// Said wherever reaching tests are listed, in the section's title and beside the list in the data, so a budget that
 /// keeps the list keeps it.
 const REACH_NOTE: &str = "reaching it is no proof they would fail if it broke";
+
+/// Said instead of "every call resolved" for a language whose unresolved calls are not all recorded.
+pub const UNRECORDED: &str = "none recorded: a call the index could not resolve may be missing";
 
 fn file_of(id: &str) -> &str {
     &id[..id.find('#').unwrap_or(id.len())]
@@ -115,8 +120,13 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
             }
         } else if let Some(text) = e.to_id.strip_prefix("unresolved:") {
             unknown.push(format!(
-                "call {text} at line {} not resolved",
-                e.provenance.start_line
+                "call {text} at line {} {}",
+                e.provenance.start_line,
+                if e.provenance.detail == FUNCTION_VALUE {
+                    "goes through a function value"
+                } else {
+                    "not resolved"
+                }
             ));
         }
     }
@@ -338,7 +348,11 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
             title: format!("Unknown ({})", unknown.len()),
             lines: capped(
                 unknown.clone(),
-                "none: every call and effect target above resolved",
+                if records_unresolved(language_of(&symbol.file)) {
+                    "none: every call and effect target above resolved"
+                } else {
+                    UNRECORDED
+                },
             ),
             priority: 2,
             essential: false,
