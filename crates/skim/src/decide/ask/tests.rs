@@ -827,3 +827,53 @@ fn invalid_replies_redirects_and_other_models_store_nothing_and_no_reply_text_re
         Judgement::Failed("System-1 request to http://127.0.0.1:1/v1/systemone failed: no answer (connection, TLS or timeout)".into())
     );
 }
+
+#[test]
+fn a_finding_whose_line_holds_a_secret_is_never_sent_whatever_its_rule() {
+    let r = repo("system1-on-secret");
+    std::fs::write(
+        r.root.join("Dockerfile"),
+        "FROM a:1\nENV DB_PASSWORD=wxyz\nADD https://bob:wxyz@host/x /x\nADD https://host/y /y\nUSER app\n",
+    )
+    .unwrap();
+    std::fs::write(
+        r.root.join("src/auth.py"),
+        "import jwt\na = jwt.encode({'sub': 1}, 'wxyz', algorithm='HS256')\n",
+    )
+    .unwrap();
+    index_workspace(&r.ws, &r.store, &Native).unwrap();
+    let source = SourceView::new(&r.ws, &r.store);
+    let mut findings = crate::scan::run::scan_findings(&r.ws, &r.store)
+        .unwrap()
+        .findings;
+    findings.extend(
+        crate::rules::pattern::pattern_findings(&r.ws, &r.store, &source, &r.ws.config)
+            .unwrap()
+            .findings,
+    );
+    findings.retain(|f| f.location.file != "src/a.ts");
+    let mock = server(0.9, None);
+    let judged = judge_findings(&findings, &jev(&mock.url, "m"), &r.store, &r.ws, &source).unwrap();
+    let mut got: Vec<(&str, i64, bool)> = findings
+        .iter()
+        .map(|f| {
+            (
+                f.rule_id.as_str(),
+                f.location.start_line,
+                judged[&f.id].status() == "skipped",
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("iac:docker-add-url", 3, true),
+            ("iac:docker-add-url", 4, false),
+            ("iac:docker-env-secret", 2, true),
+            ("pattern:builtin/jwt-hardcoded-secret", 2, true),
+        ]
+    );
+    let sent = format!("{:?}", mock.requests.lock().unwrap());
+    assert!(!sent.contains("wxyz"), "{sent}");
+}

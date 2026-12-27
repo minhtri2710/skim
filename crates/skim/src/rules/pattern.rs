@@ -1373,7 +1373,7 @@ fn finding(c: &CompiledRule, file: &str, is_ts: bool, t: &Tree, m: &PatternMatch
         (false, true) => "scope",
         (false, false) => "syntax",
     };
-    FindingFact {
+    let mut fact = FindingFact {
         id: finding_id(&rule_id, &location, &[format!("col:{}", n.col)]),
         rule_id,
         severity: str_of(&c.rule, "severity"),
@@ -1404,5 +1404,11 @@ fn finding(c: &CompiledRule, file: &str, is_ts: bool, t: &Tree, m: &PatternMatch
                 ]),
             ),
         ]),
+    };
+    if c.redact.iter().any(|name| m.binds.contains_key(name))
+        && let Value::Object(e) = &mut fact.evidence
+    {
+        e.insert("redacted".into(), Value::Bool(true));
     }
+    fact
 }

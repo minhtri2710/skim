@@ -84,6 +84,16 @@ pub fn hide_credentials(text: &str) -> String {
     })
 }
 
+/// Whether the source a finding points at holds a secret, so neither a model nor a next step may show it: a secret
+/// finding, any finding in an env file, or one whose evidence says a value was redacted.
+pub fn on_secret(f: &FindingFact) -> bool {
+    f.rule_id.starts_with("secrets:")
+        || secrets::is_env_file(&f.location.file)
+        || f.evidence
+            .as_object()
+            .is_some_and(|e| e.contains_key("redacted"))
+}
+
 /// Shannon entropy in bits per character (code point).
 pub fn entropy(s: &str) -> f64 {
     let mut counts: indexmap::IndexMap<char, usize> = indexmap::IndexMap::new();

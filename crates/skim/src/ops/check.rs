@@ -16,6 +16,7 @@ use crate::rules::triage::{TRIAGE_FILE, TRIAGE_STATUSES, TriageEntry, load_triag
 use crate::rules::unused::{dynamic_member_targets, toggle};
 use crate::scan::audit::run_audit;
 use crate::scan::iac::TERRAFORM_CAVEAT;
+use crate::scan::on_secret;
 use crate::slice::graph::CallGraph;
 use crate::slice::source::SourceView;
 use crate::slice::target::{display_target, line_target};
@@ -480,7 +481,7 @@ pub fn check(session: &Session, opts: &CheckOptions) -> Result<CheckResult> {
             .and_then(Value::as_str)
         {
             next.push(step("outline", vec![("file", st(m))]));
-        } else if f.rule_id.starts_with("secrets:") {
+        } else if on_secret(f) {
             // reading a secret's line would print the value the finding redacts
         } else {
             next.push(step(
@@ -558,11 +559,8 @@ pub fn check(session: &Session, opts: &CheckOptions) -> Result<CheckResult> {
     {
         caveats.push(TERRAFORM_CAVEAT.into());
     }
-    if shown
-        .iter()
-        .any(|f| f.finding.rule_id.starts_with("secrets:"))
-    {
-        caveats.push("secret values are redacted to their first 4 characters and length".into());
+    if shown.iter().any(|f| on_secret(&f.finding)) {
+        caveats.push("secret values are redacted: at most their first 4 characters and their length are shown".into());
     }
     let dynamic = if toggle(&ws.config, "unusedClassMember").is_some()
         || toggle(&ws.config, "unusedEnumMember").is_some()
