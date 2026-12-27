@@ -1,9 +1,10 @@
 //! SCIP export: the indexed facts as a scip.Index (https://github.com/sourcegraph/scip), written from the store with the
 //! hand-encoded wire format of scip.rs.
 //!
-//! Symbols are global: `skim . <project> . <file path as namespaces>/<enclosing types>#<name><suffix>`. A definition
-//! occurrence spans the declaration (skim stores the range of the whole declaration, not of its name), and a reference
-//! occurrence the use. Roles: definition, import for import references, write for writes, read for the rest.
+//! Symbols are global: `skim . <project> . <file path as namespaces>/<enclosing types>#<name><suffix>`, the
+//! project "." when it has no name. A definition occurrence spans the declaration (skim stores the range of the whole
+//! declaration, not of its name), and a reference occurrence the use. Roles: definition, import for import references,
+//! write for writes, read for the rest.
 
 pub mod scip;
 
@@ -71,7 +72,13 @@ fn escaped(name: &str) -> String {
 
 /// The symbol string of a fact id ("dir/file.ts#Outer.inner") of a project's file.
 fn symbol_string(project: &str, s: &SymbolFact) -> String {
-    let mut out = format!("skim . {} . ", project.replace(' ', "  "));
+    // "." stands for an empty name: two spaces in a row would be an escaped space of one name
+    let package = if project.is_empty() {
+        ".".to_string()
+    } else {
+        project.replace(' ', "  ")
+    };
+    let mut out = format!("skim . {package} . ");
     for segment in s.file.split('/') {
         out.push_str(&escaped(segment));
         out.push('/');

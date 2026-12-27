@@ -147,7 +147,8 @@ fn the_index_decodes_to_metadata_documents_definitions_and_references() {
         .iter()
         .find(|o| o.1.ends_with("greet()."))
         .expect("greet is defined");
-    assert!(def.1.starts_with("skim . "), "{}", def.1);
+    // <manager> <package-name> <version>, each "." when empty: the root project has no name
+    assert_eq!(def.1, "skim . . . src/`lib.ts`/greet().");
     assert_eq!(def.0[0], 0, "0-based line");
     assert!(defs.iter().any(|o| o.1.ends_with("Box#")));
     assert!(defs.iter().any(|o| o.1.ends_with("Box#open().")));
