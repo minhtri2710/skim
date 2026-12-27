@@ -162,14 +162,11 @@ impl Hardened {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = command(&self.cwd, args);
         command
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
-            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .current_dir(&self.cwd);
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         command
     }
 
@@ -322,6 +319,20 @@ fn run_bounded(
     })
 }
 
+/// git in cwd as every call here starts it. The unit tests see no global or system configuration of the machine.
+fn command(cwd: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(cwd);
+    #[cfg(test)]
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// One git process: its stdout, or its exit code and trimmed stderr.
 #[allow(clippy::type_complexity)]
 fn run(
@@ -338,11 +349,8 @@ fn run(
         })
     };
     let has_stdin = !stdin.is_empty();
-    let mut child = Command::new("git")
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+    let mut child = command(cwd, args)
         .envs(env.iter().copied())
-        .current_dir(cwd)
         .stdin(if has_stdin {
             Stdio::piped()
         } else {
