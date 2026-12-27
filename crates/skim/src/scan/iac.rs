@@ -584,6 +584,43 @@ fn attr(b: &Block, name: &str) -> Option<(i64, String)> {
     None
 }
 
+/// The lines of each {...} object of a block without its nested objects and comments, e.g. one IAM statement.
+fn objects(b: &Block) -> Vec<Vec<(i64, String)>> {
+    let mut done = Vec::new();
+    let mut open: Vec<Vec<(i64, String)>> = Vec::new();
+    for (n, text) in &b.lines {
+        for o in &mut open {
+            o.push((*n, String::new()));
+        }
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let comment = ch == '#' || (ch == '/' && chars.peek() == Some(&'/'));
+            if !quoted && comment {
+                break;
+            }
+            if !quoted && ch == '{' {
+                open.push(vec![(*n, String::new())]);
+                continue;
+            }
+            if !quoted && ch == '}' {
+                done.extend(open.pop());
+                continue;
+            }
+            if ch == '"' && !escaped {
+                quoted = !quoted;
+            }
+            escaped = ch == '\\' && !escaped;
+            if let Some((_, line)) = open.last_mut().and_then(|o| o.last_mut()) {
+                line.push(ch);
+            }
+        }
+    }
+    done.extend(open);
+    done
+}
+
 fn covers_admin_port(b: &Block) -> Option<i64> {
     let num = |name: &str| attr(b, name).map_or(f64::NAN, |(_, v)| js::to_number(&v));
     let (from, to) = (num("from_port"), num("to_port"));
@@ -664,17 +701,25 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
                     out.push(hit("tf-unencrypted-storage", file, *n, &format!("{label} {} = false", m.get(1).unwrap_or_default()), vec![]));
                 }
             }
-            let action = b.lines.iter().find(|(_, t)| {
-                skim_core::re!(r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#, "i").test(t)
+            let allowed = objects(&b).into_iter().find_map(|o| {
+                let line = |re: &JsRegex| o.iter().find(|(_, t)| re.test(t)).map(|(n, _)| *n);
+                if line(skim_core::re!(r#"["']?effect["']?\s*[=:]\s*"deny""#, "i")).is_some() {
+                    return None;
+                }
+                line(skim_core::re!(
+                    r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#,
+                    "i"
+                ))?;
+                line(skim_core::re!(
+                    r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#,
+                    "i"
+                ))
             });
-            let resource = b.lines.iter().any(|(_, t)| {
-                skim_core::re!(r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#, "i").test(t)
-            });
-            if let (Some((n, _)), true) = (action, resource) {
+            if let Some(n) = allowed {
                 out.push(hit(
                     "tf-iam-wildcard",
                     file,
-                    *n,
+                    n,
                     &format!("{label} grants \"*\" on \"*\""),
                     vec![],
                 ));
@@ -815,5 +860,43 @@ mod tests {
         assert_eq!(pod(yes, "runAsNonRoot: null"), 0);
         assert_eq!(pod(no, yes), 0);
         assert_eq!(pod(no, ""), 1);
+    }
+
+    #[test]
+    fn an_iam_wildcard_is_reported_only_where_the_statement_allows_it() {
+        let lines = |src: &str| -> Vec<i64> {
+            only(scan_terraform("a.tf", src), "iac:tf-iam-wildcard")
+                .iter()
+                .map(|h| h.line)
+                .collect()
+        };
+        let statement = |effect: &str| {
+            format!(
+                "  statement {{\n    {effect}\n    actions   = [\"*\"]\n    resources = [\"*\"]\n    condition {{\n      test = \"Bool\"\n    }}\n  }}\n"
+            )
+        };
+        let doc = |body: &str| format!("data \"aws_iam_policy_document\" \"d\" {{\n{body}}}\n");
+        let (deny, allow) = (
+            statement("effect = \"Deny\""),
+            statement("effect = \"Allow\""),
+        );
+        assert_eq!(lines(&doc(&deny)), [] as [i64; 0]);
+        assert_eq!(lines(&doc(&allow)), [4]);
+        assert_eq!(lines(&doc(&statement(""))), [4]);
+        assert_eq!(lines(&doc(&format!("{deny}{allow}"))), [12]);
+        let json = |a: &str, b: &str| {
+            format!(
+                "resource \"aws_iam_policy\" \"p\" {{\n  policy = jsonencode({{\n    Statement = [\n      {{ Effect = \"{a}\", Action = \"*\", Resource = \"*\" }},\n      {{ Effect = \"{b}\", Action = \"*\", Resource = \"*\" }}\n    ]\n  }})\n}}\n"
+            )
+        };
+        assert_eq!(lines(&json("Deny", "Deny")), [] as [i64; 0]);
+        assert_eq!(lines(&json("Deny", "Allow")), [5]);
+        // a deny on everything next to a narrow allow grants no wildcard
+        assert_eq!(
+            lines(&doc(&format!(
+                "{deny}  statement {{\n    actions = [\"s3:Get*\"]\n    resources = [\"*\"]\n  }}\n"
+            ))),
+            [] as [i64; 0]
+        );
     }
 }
