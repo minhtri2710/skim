@@ -620,3 +620,21 @@ fn radar_goal_rerank_is_opt_in_bounded_and_keeps_the_static_rank() {
     let f: Value = serde_json::from_str(&failed.stdout).unwrap();
     assert_eq!(order(&f), fixed);
 }
+
+#[test]
+fn check_suggests_no_step_that_prints_the_line_of_a_secret() {
+    let root = repo("s1-next");
+    write(
+        &root,
+        "Dockerfile",
+        "FROM a:1\nENV DB_PASSWORD=wxyz\nADD https://bob:wxyz@host/x /x\nADD https://host/y /y\nUSER app\n",
+    );
+    let out = run(&root, &["check", "--json"], &[]);
+    assert!(!out.stdout.contains("wxyz"), "{}", out.stdout);
+    let next = serde_json::from_str::<Value>(&out.stdout).unwrap()["next"].to_string();
+    assert!(next.contains("Dockerfile:4"), "{next}");
+    assert!(
+        !next.contains("Dockerfile:2") && !next.contains("Dockerfile:3"),
+        "{next}"
+    );
+}

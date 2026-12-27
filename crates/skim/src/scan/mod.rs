@@ -49,13 +49,22 @@ pub fn hit_to_finding(h: &ScanHit) -> FindingFact {
     }
 }
 
-/// "AKIA...[20 chars]": the first 4 characters and the length, never more of the value.
+/// "AKIA...[20 chars]": the length and the first 4 characters, which a value under 16 characters does not show.
 pub fn redact(value: &str) -> String {
-    format!(
-        "{}...[{} chars]",
-        js::slice_utf16(value, 0, 4),
-        js::utf16_len(value)
-    )
+    let len = js::utf16_len(value);
+    let shown = if len < 16 { 0 } else { 4 };
+    format!("{}...[{len} chars]", js::slice_utf16(value, 0, shown))
+}
+
+/// Whether the source a finding points at holds a secret, so neither a model nor a next step may show it: a secret
+/// finding, any finding in an env file, or one whose evidence says something was
+/// redacted.
+pub fn on_secret(f: &FindingFact) -> bool {
+    f.rule_id.starts_with("secrets:")
+        || secrets::is_env_file(&f.location.file)
+        || f.evidence
+            .as_object()
+            .is_some_and(|e| e.contains_key("redacted"))
 }
 
 /// Shannon entropy in bits per character (code point).

@@ -1171,7 +1171,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     },
     {
@@ -1199,7 +1200,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     },
     {
@@ -1227,7 +1229,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     },
     {
@@ -1255,7 +1258,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     },
     {
@@ -1285,7 +1289,8 @@
        "source": "ast",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     },
     {
@@ -1313,7 +1318,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     }
    ],
@@ -2409,7 +2415,8 @@
        "source": "syntax",
        "confidence": 1,
        "detail": "structural match on the parse tree: no data flow; type constraints come from the TS checker or the scope resolver"
-      }
+      },
+      "redacted": true
      }
     }
    ],

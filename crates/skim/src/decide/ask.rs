@@ -17,8 +17,8 @@ use crate::error::Error;
 use crate::review::change_radar::{Ask, ChangeCandidate};
 use crate::rules::radar::Candidate;
 use crate::rules::rule::rule_family;
-use crate::scan::ScanHit;
 use crate::scan::secrets::{SecretOptions, is_env_file, scan_secrets};
+use crate::scan::{ScanHit, on_secret};
 use crate::slice::source::SourceView;
 use crate::slice::target::resolve_target;
 use crate::store::Store;
@@ -85,7 +85,7 @@ pub fn holds_secret(text: &str) -> bool {
     !secrets_in(text).is_empty()
 }
 
-/// The text with every value the secret scanner recognizes replaced by its redaction (first 4 characters and length).
+/// The text with every value the secret scanner recognizes replaced by its redaction.
 pub fn redact_secrets(text: &str) -> String {
     let hits = secrets_in(text);
     if hits.is_empty() {
@@ -502,7 +502,7 @@ pub fn finding_item(
     source: &SourceView,
     s: &System1,
 ) -> Result<Item, String> {
-    if f.rule_id.starts_with("secrets:") || is_env_file(&f.location.file) {
+    if on_secret(f) {
         return Err("secret findings are never sent: their source holds the value".into());
     }
     quotable(ws, &f.location.file)?;

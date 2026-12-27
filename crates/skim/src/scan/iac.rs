@@ -32,10 +32,7 @@ fn rule(id: &str) -> (&'static str, &'static str) {
         ),
         "k8s-privileged" => ("error", "container runs privileged"),
         "k8s-privilege-escalation" => ("warning", "allowPrivilegeEscalation is not set to false"),
-        "k8s-run-as-non-root" => (
-            "warning",
-            "runAsNonRoot is not set on the pod or the container",
-        ),
+        "k8s-run-as-non-root" => ("warning", "runAsNonRoot is not true for the container"),
         "k8s-host-path" => ("error", "a hostPath volume exposes the node filesystem"),
         "k8s-resource-limits" => ("warning", "container has no CPU and memory limits"),
         "k8s-latest-image" => ("warning", "image is untagged or :latest"),
@@ -204,25 +201,42 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                     .into_iter()
                     .find(|w| skim_core::re!(r"^https?:\/\/").test(w))
                 {
+                    let shown = url_host(&url);
+                    let mut extra = Vec::new();
+                    if let Some(host) = &shown {
+                        extra.push(("url", s(host)));
+                    }
+                    if !plain_add().test(&ins.args) {
+                        extra.push(("redacted", Value::Bool(true)));
+                    }
                     out.push(hit(
                         "docker-add-url",
                         file,
                         ins.line,
-                        &format!("ADD {url}"),
-                        vec![("url", s(&url))],
+                        &format!("ADD {}", shown.as_deref().unwrap_or("...")),
+                        extra,
                     ));
                 }
             }
             "RUN" => {
-                if skim_core::re!(r"\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
-                    .test(&ins.args)
+                if let Some(m) =
+                    skim_core::re!(r"\b(curl|wget)\b([^|;&]*)\|\s*(sudo\s+)?((?:ba|z|da)?sh)\b")
+                        .exec(&ins.args)
                 {
+                    let part = |i: usize| m.get(i).unwrap_or_default();
+                    let url = command_host(&part(2)).unwrap_or_else(|| "...".into());
+                    let sudo = if part(3).is_empty() { "" } else { "sudo " };
+                    let extra = if plain_download().test(&ins.args) {
+                        vec![]
+                    } else {
+                        vec![("redacted", Value::Bool(true))]
+                    };
                     out.push(hit(
                         "docker-curl-pipe-sh",
                         file,
                         ins.line,
-                        &flat_cmd(&ins.args),
-                        vec![],
+                        &format!("{} {url} | {sudo}{}", part(1), part(4)),
+                        extra,
                     ));
                 }
             }
@@ -258,13 +272,78 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
     out
 }
 
-fn flat_cmd(s: &str) -> String {
-    let t = skim_core::re!(r"\s+", "g").replace_all(s, " ");
-    if js::utf16_len(&t) > 100 {
-        format!("{}...", js::slice_utf16(&t, 0, 97))
-    } else {
-        t
+/// Scheme and host of a URL, the only parts shown: userinfo, path, query and fragment can each hold a credential.
+/// None when the host is not certain (a variable, a quote inside, an @ that may belong to a password).
+fn url_host(word: &str) -> Option<String> {
+    let url = unquote(word);
+    let m = skim_core::re!(
+        r#"^(https?:\/\/)(?:[^\/?#\s"'\`\\$(){}]*@)?([a-z0-9.-]+(?::\d+)?)([\/?#][^@\s"'\`\\$(){}]*)?$"#,
+        "i"
+    )
+    .exec(&url)?;
+    let rest = if m.get(3).is_some() { "/..." } else { "" };
+    Some(format!("{}{}{rest}", m.get(1)?, m.get(2)?))
+}
+
+/// The host a download command reads from: its one URL, when that stands outside every quoted argument.
+fn command_host(args: &str) -> Option<String> {
+    let (before, _) = args.split_once("://")?;
+    if args.matches("://").count() != 1 || args.contains('\\') {
+        return None;
     }
+    let start = before.rfind(char::is_whitespace)? + 1;
+    let mut quote = None;
+    for ch in before[..start].chars().filter(|c| matches!(c, '"' | '\'')) {
+        match quote {
+            None => quote = Some(ch),
+            Some(q) if q == ch => quote = None,
+            Some(_) => {}
+        }
+    }
+    let option = before[..start]
+        .split_whitespace()
+        .next_back()
+        .filter(|w| w.starts_with('-') && *w != "-" && !(w.starts_with("--") && w.contains('=')));
+    // a URL after an option may be its value, unless the option is written --name=value
+    if quote.is_some() || option.is_some_and(|o| !flag().test(o)) {
+        return None;
+    }
+    url_host(args[start..].split_whitespace().next()?)
+}
+
+/// Options of curl and wget known to take no value ("-O -" writes to standard output).
+const FLAG: &str = r"(?:-[fsSLq]+|-q?O\s?-|--(?:fail|silent|show-error|location|quiet))";
+
+fn flag() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> =
+        std::sync::LazyLock::new(|| JsRegex::new(&format!("^{FLAG}$"), "").unwrap());
+    &R
+}
+
+/// A URL with nothing that could be a credential: no userinfo, query or fragment, and a path of short lower-case words.
+const PLAIN_URL: &str = r"https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[a-z.-]{0,30})*";
+
+/// ADD of one plain URL, without options.
+fn plain_add() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        JsRegex::new(&format!(r"^{PLAIN_URL}\s+[a-z.\/-]+$"), "").unwrap()
+    });
+    &R
+}
+
+/// A RUN that only pipes one plain URL into a shell.
+fn plain_download() -> &'static JsRegex {
+    static R: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| {
+        let flags = format!(r"(?:\s+{FLAG})*");
+        JsRegex::new(
+            &format!(
+                r"^(?:curl|wget){flags}\s+{PLAIN_URL}{flags}\s*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh(?:\s+-s?)*$"
+            ),
+            "",
+        )
+        .unwrap()
+    });
+    &R
 }
 
 fn unquote(s: &str) -> String {
@@ -478,7 +557,12 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
                     wc(),
                 ));
             }
-            if !pod_non_root && !is_true(get(sc, "runAsNonRoot")) {
+            // the container's own value wins over the pod's
+            let non_root = match scalar(get(sc, "runAsNonRoot")) {
+                None | Some(Value::Null) => pod_non_root,
+                Some(v) => *v == Value::Bool(true),
+            };
+            if !non_root {
                 out.push(hit("k8s-run-as-non-root", file, c_line, &at, wc()));
             }
             let limits = get(get(c, "resources"), "limits");
@@ -571,6 +655,43 @@ fn attr(b: &Block, name: &str) -> Option<(i64, String)> {
     None
 }
 
+/// The lines of each {...} object of a block without its nested objects and comments, e.g. one IAM statement.
+fn objects(b: &Block) -> Vec<Vec<(i64, String)>> {
+    let mut done = Vec::new();
+    let mut open: Vec<Vec<(i64, String)>> = Vec::new();
+    for (n, text) in &b.lines {
+        for o in &mut open {
+            o.push((*n, String::new()));
+        }
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let comment = ch == '#' || (ch == '/' && chars.peek() == Some(&'/'));
+            if !quoted && comment {
+                break;
+            }
+            if !quoted && ch == '{' {
+                open.push(vec![(*n, String::new())]);
+                continue;
+            }
+            if !quoted && ch == '}' {
+                done.extend(open.pop());
+                continue;
+            }
+            if ch == '"' && !escaped {
+                quoted = !quoted;
+            }
+            escaped = ch == '\\' && !escaped;
+            if let Some((_, line)) = open.last_mut().and_then(|o| o.last_mut()) {
+                line.push(ch);
+            }
+        }
+    }
+    done.extend(open);
+    done
+}
+
 fn covers_admin_port(b: &Block) -> Option<i64> {
     let num = |name: &str| attr(b, name).map_or(f64::NAN, |(_, v)| js::to_number(&v));
     let (from, to) = (num("from_port"), num("to_port"));
@@ -651,17 +772,25 @@ pub fn scan_terraform(file: &str, text: &str) -> Vec<ScanHit> {
                     out.push(hit("tf-unencrypted-storage", file, *n, &format!("{label} {} = false", m.get(1).unwrap_or_default()), vec![]));
                 }
             }
-            let action = b.lines.iter().find(|(_, t)| {
-                skim_core::re!(r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#, "i").test(t)
+            let allowed = objects(&b).into_iter().find_map(|o| {
+                let line = |re: &JsRegex| o.iter().find(|(_, t)| re.test(t)).map(|(n, _)| *n);
+                if line(skim_core::re!(r#"["']?effect["']?\s*[=:]\s*"deny""#, "i")).is_some() {
+                    return None;
+                }
+                line(skim_core::re!(
+                    r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#,
+                    "i"
+                ))?;
+                line(skim_core::re!(
+                    r#"["']?actions?["']?\s*[=:]\s*\[?\s*"\*(:\*)?"\s*\]?"#,
+                    "i"
+                ))
             });
-            let resource = b.lines.iter().any(|(_, t)| {
-                skim_core::re!(r#"["']?resources?["']?\s*[=:]\s*\[?\s*"\*"\s*\]?"#, "i").test(t)
-            });
-            if let (Some((n, _)), true) = (action, resource) {
+            if let Some(n) = allowed {
                 out.push(hit(
                     "tf-iam-wildcard",
                     file,
-                    *n,
+                    n,
                     &format!("{label} grants \"*\" on \"*\""),
                     vec![],
                 ));
@@ -692,6 +821,257 @@ mod tests {
                 .unwrap()
                 .line,
             10
+        );
+    }
+
+    fn only(hits: Vec<ScanHit>, rule: &str) -> Vec<ScanHit> {
+        hits.into_iter().filter(|h| h.rule_id == rule).collect()
+    }
+
+    fn shown(h: &ScanHit) -> String {
+        format!(
+            "{}\n{}",
+            h.message,
+            Value::Object(h.evidence.clone()).to_json()
+        )
+    }
+
+    #[test]
+    fn a_short_env_secret_shows_nothing_of_itself() {
+        let hits = scan_dockerfile(
+            "Dockerfile",
+            "FROM a:1\nENV DB_PASSWORD=wxyz\nENV API_TOKEN=abcdefghijklmnop\n",
+        );
+        let env = only(hits, "iac:docker-env-secret");
+        assert_eq!(env.len(), 2);
+        assert!(!shown(&env[0]).contains("wxyz"), "{}", shown(&env[0]));
+        assert!(shown(&env[0]).contains("DB_PASSWORD=...[4 chars]"));
+        assert!(shown(&env[1]).contains("API_TOKEN=abcd...[16 chars]"));
+    }
+
+    #[test]
+    fn docker_commands_and_urls_show_the_host_and_nothing_that_may_be_a_credential() {
+        let url = "https://h.example/i.sh";
+        for (args, detail) in [
+            // the value in every place a command can carry it
+            (
+                r#"curl -d '{"password":"CANARY"}' URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl -u bob:"CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"TOKEN=ab"CANARY" curl URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl -b "session=CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl --cookie sid=CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl --pass CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl -H "X-Vault: CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL?code=CANARY | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL?access_key_id=CANARY | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl https://hooks.slack.com/services/T000/B000/CANARY | sh",
+                "curl https://hooks.slack.com/... | sh",
+            ),
+            (
+                "curl https://h.example/ghp_CANARY/i | sudo bash",
+                "curl https://h.example/... | sudo bash",
+            ),
+            (
+                "wget -q --header=X-A:CANARY -O - URL | sh",
+                "wget https://h.example/... | sh",
+            ),
+            (
+                r#"curl -u "bob:CANARY Y" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl --user=bob:CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl "URL?api_key=CANARY" | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL?apikey=CANARY | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"export GH_TOKEN="CANARY" && curl URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                r#"curl --header "Authorization: Bearer CANARY" URL | sh"#,
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "wget --http-passwd=CANARY URL | sh",
+                "wget https://h.example/... | sh",
+            ),
+            (
+                "curl https://bob:a@CANARY@h.example | sh",
+                "curl https://h.example | sh",
+            ),
+            (
+                "curl -H Authorization:CANARY URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "curl URL | sh -s -- --token CANARY",
+                "curl https://h.example/... | sh",
+            ),
+            (
+                "mysql -pCANARY && curl URL | sh",
+                "curl https://h.example/... | sh",
+            ),
+            // no certain host: no part of the URL
+            (r"curl -H Authorization:\ CANARY URL | sh", "curl ... | sh"),
+            ("curl https://$CANARY/i.sh | sh", "curl ... | sh"),
+            ("curl https://${A:-b@CANARY/c}/i.sh | sh", "curl ... | sh"),
+            ("curl https://CANARY/x@h.example/i.sh | sh", "curl ... | sh"),
+            (
+                r#"curl https://bob:"CANARY"@h.example/i.sh | sh"#,
+                "curl ... | sh",
+            ),
+            (
+                r#"curl -d "a https://CANARY b" h.example | sh"#,
+                "curl ... | sh",
+            ),
+            ("curl -x https://CANARY URL | sh", "curl ... | sh"),
+            ("curl CANARY:x@h.example/i.sh | sh", "curl ... | sh"),
+            (
+                "curl -d https://CANARY h.example/i.sh | sh",
+                "curl ... | sh",
+            ),
+        ] {
+            let args = args.replace("URL", url);
+            let hits = scan_dockerfile("Dockerfile", &format!("FROM a:1\nRUN {args}\nUSER app\n"));
+            assert_eq!(hits.len(), 1, "{args}");
+            let text = shown(&hits[0]);
+            assert!(!text.contains("CANARY"), "{args}: {text}");
+            assert!(
+                hits[0].message.ends_with(&format!(": {detail}")),
+                "{args}: {text}"
+            );
+            assert!(hits[0].evidence.contains_key("redacted"), "{args}");
+        }
+        for (args, detail) in [
+            (
+                "https://bob:CANARY@h.example/x /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://bob:a@CANARY@h.example /x", "ADD https://h.example"),
+            (
+                "https://h.example/x?sig=CANARY /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://h.example/x#CANARY /x", "ADD https://h.example/..."),
+            ("https://h.example/CANARY/x /x", "ADD https://h.example/..."),
+            (
+                "https://h.example/x https://bob:CANARY@h.example/y /x",
+                "ADD https://h.example/...",
+            ),
+            ("https://$CANARY/x /x", "ADD ..."),
+        ] {
+            let hits = scan_dockerfile("Dockerfile", &format!("FROM a:1\nADD {args}\nUSER app\n"));
+            assert_eq!(hits.len(), 1, "{args}");
+            let text = shown(&hits[0]);
+            assert!(!text.contains("CANARY"), "{args}: {text}");
+            assert!(
+                hits[0].message.ends_with(&format!(": {detail}")),
+                "{args}: {text}"
+            );
+            assert!(hits[0].evidence.contains_key("redacted"), "{args}");
+        }
+        // an & in the command before the pipe is not matched by the check at all
+        let amp = scan_dockerfile(
+            "Dockerfile",
+            &format!("FROM a:1\nRUN curl -d \"user=a&password=CANARY\" {url} | sh\nUSER app\n"),
+        );
+        assert!(amp.iter().all(|h| !shown(h).contains("CANARY")));
+        let plain = scan_dockerfile(
+            "Dockerfile",
+            &format!(
+                "FROM a:1\nRUN curl -fsSL {url} | sh\nRUN wget -qO- {url} | sudo bash -s -\nADD {url} /x\nUSER app\n"
+            ),
+        );
+        assert_eq!(plain.len(), 3);
+        assert!(plain.iter().all(|h| !h.evidence.contains_key("redacted")));
+    }
+
+    #[test]
+    fn a_container_overrides_the_run_as_non_root_of_its_pod() {
+        let pod = |pod: &str, container: &str| {
+            let src = format!(
+                "apiVersion: v1\nkind: Pod\nspec:\n  securityContext: {{{pod}}}\n  containers:\n    - name: app\n      securityContext: {{{container}}}\n"
+            );
+            only(scan_kubernetes("pod.yaml", &src), "iac:k8s-run-as-non-root").len()
+        };
+        let (yes, no) = ("runAsNonRoot: true", "runAsNonRoot: false");
+        assert_eq!(pod(yes, no), 1);
+        assert_eq!(pod(yes, ""), 0);
+        assert_eq!(pod(yes, "runAsNonRoot: null"), 0);
+        assert_eq!(pod(no, yes), 0);
+        assert_eq!(pod(no, ""), 1);
+    }
+
+    #[test]
+    fn an_iam_wildcard_is_reported_only_where_the_statement_allows_it() {
+        let lines = |src: &str| -> Vec<i64> {
+            only(scan_terraform("a.tf", src), "iac:tf-iam-wildcard")
+                .iter()
+                .map(|h| h.line)
+                .collect()
+        };
+        let statement = |effect: &str| {
+            format!(
+                "  statement {{\n    {effect}\n    actions   = [\"*\"]\n    resources = [\"*\"]\n    condition {{\n      test = \"Bool\"\n    }}\n  }}\n"
+            )
+        };
+        let doc = |body: &str| format!("data \"aws_iam_policy_document\" \"d\" {{\n{body}}}\n");
+        let (deny, allow) = (
+            statement("effect = \"Deny\""),
+            statement("effect = \"Allow\""),
+        );
+        assert_eq!(lines(&doc(&deny)), [] as [i64; 0]);
+        assert_eq!(lines(&doc(&allow)), [4]);
+        assert_eq!(lines(&doc(&statement(""))), [4]);
+        assert_eq!(lines(&doc(&format!("{deny}{allow}"))), [12]);
+        let json = |a: &str, b: &str| {
+            format!(
+                "resource \"aws_iam_policy\" \"p\" {{\n  policy = jsonencode({{\n    Statement = [\n      {{ Effect = \"{a}\", Action = \"*\", Resource = \"*\" }},\n      {{ Effect = \"{b}\", Action = \"*\", Resource = \"*\" }}\n    ]\n  }})\n}}\n"
+            )
+        };
+        assert_eq!(lines(&json("Deny", "Deny")), [] as [i64; 0]);
+        assert_eq!(lines(&json("Deny", "Allow")), [5]);
+        // a deny on everything next to a narrow allow grants no wildcard
+        assert_eq!(
+            lines(&doc(&format!(
+                "{deny}  statement {{\n    actions = [\"s3:Get*\"]\n    resources = [\"*\"]\n  }}\n"
+            ))),
+            [] as [i64; 0]
         );
     }
 }
