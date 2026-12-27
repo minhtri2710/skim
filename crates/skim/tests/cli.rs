@@ -85,6 +85,34 @@ fn usage_errors_exit_2_on_stderr_and_failures_of_gate_commands_exit_3() {
 }
 
 #[test]
+fn a_flag_the_command_does_not_take_is_a_usage_error() {
+    let fx = Fixture::new("app");
+    for (args, code, flag) in [
+        (&["check", "--no-such-flag"][..], 3, "no-such-flag"),
+        (&["check", "--no-such-flag=1"], 3, "no-such-flag"),
+        (&["index", "--quiet"], 2, "quiet"),
+        // known to another command only
+        (&["review", "--base", "HEAD~1"], 3, "base"),
+        (&["ci", "--new-since", "HEAD~1"], 3, "new-since"),
+        (&["outline", "src/db.ts", "--regex"], 2, "regex"),
+        (
+            &["query", "symbol", "saveOrder", "--max-tokens", "5"],
+            2,
+            "max-tokens",
+        ),
+    ] {
+        let r = skim(&fx.root, args);
+        assert_eq!((r.code, r.stdout.as_str()), (code, ""), "{args:?}");
+        let want = format!(
+            "skim: {} has no option --{flag}\nUsage: skim {} [options]\n",
+            args[0], args[0]
+        );
+        assert!(r.stderr.starts_with(&want), "{args:?}: {}", r.stderr);
+    }
+    assert!(!fx.root.join(".skim").exists(), "refused before indexing");
+}
+
+#[test]
 fn json_output_is_the_envelope_and_budget_compacts_it() {
     let fx = Fixture::new("app");
     let r = skim(&fx.root, &["overview", "--json"]);

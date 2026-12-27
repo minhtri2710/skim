@@ -75,6 +75,9 @@ const VALUE_FLAGS: &[&str] = &[
     "embed",
 ];
 
+/// The bounds of a consent, taken wherever --system1 or --embed is.
+const CAP_FLAGS: [&str; 3] = ["dry-run", "max-requests", "max-tokens"];
+
 fn usage<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Usage(message.into()))
 }
@@ -898,10 +901,7 @@ fn system1(args: &Args) -> Result<Option<System1>> {
 
 /// --dry-run, --max-requests and --max-tokens bound a consent; without one they are a mistake.
 fn no_caps_without(consent: &str, args: &Args) -> Result<()> {
-    match ["dry-run", "max-requests", "max-tokens"]
-        .into_iter()
-        .find(|f| args.has(f))
-    {
+    match CAP_FLAGS.into_iter().find(|f| args.has(f)) {
         Some(f) => usage(format!("--{f} needs {consent}")),
         None => Ok(()),
     }
@@ -978,6 +978,41 @@ fn is_metadata(args: &Args) -> bool {
     args.has("version") || args.command.as_deref() == Some("help")
 }
 
+/// The options a command takes, as its help lists them: in the synopsis and at the start of a description line, since
+/// elsewhere a description also names options of other commands.
+fn options_of(command: &str) -> Vec<String> {
+    /// More than any synopsis line is indented, and less than the description column.
+    const DESCRIPTION: usize = 40;
+    let help = command_help(command).expect("a listed command has help");
+    let mut out = Vec::new();
+    for line in help.lines() {
+        let text = line.trim_start();
+        let listed = if line.len() - text.len() < DESCRIPTION {
+            text.split("   ").next()
+        } else {
+            text.split(' ').next().filter(|w| w.starts_with("--"))
+        };
+        out.extend(listed.unwrap_or("").split("--").skip(1).filter_map(|s| {
+            s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .next()
+                .map(String::from)
+        }));
+    }
+    if out.iter().any(|o| o == "system1" || o == "embed") {
+        out.extend(CAP_FLAGS.map(String::from));
+    }
+    out
+}
+
+/// Refuses an option the command does not take: ignored, it would change what the answer means unnoticed.
+fn known_options(args: &Args, command: &str) -> Result<()> {
+    let options = options_of(command);
+    match args.flags.keys().filter(|f| !options.contains(f)).min() {
+        Some(f) => usage(format!("{command} has no option --{f}")),
+        None => Ok(()),
+    }
+}
+
 fn run_version(args: &Args) -> Result<i32> {
     let bare = args.command.is_none()
         && args.positionals.is_empty()
@@ -1029,6 +1064,7 @@ fn run(args: &Args) -> Result<i32> {
     if !command_names().contains(&command) {
         return usage(format!("unknown command: {command}"));
     }
+    known_options(args, command)?;
     match command {
         "index" => run_index(args),
         "guide" => {
@@ -1160,3 +1196,55 @@ fn report_failure(command: Option<&str>, err: &Error) -> i32 {
 
 #[allow(dead_code)]
 const _: &str = BACKUP_SUFFIX;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The options each command reads, beside the global ones every command takes.
+    #[test]
+    fn a_command_takes_the_options_its_help_lists_and_no_other() {
+        const CAPS: &str = "dry-run max-requests max-tokens";
+        let takes = |command: &str| match command {
+            "explore" => "depth scope".to_string(),
+            "query" => "depth limit".into(),
+            "slice" => "backward depth effects forward intra".into(),
+            "context" => "brief".into(),
+            "refs" => "kind".into(),
+            "discover" => format!("embed in regex scope {CAPS}"),
+            "embed" => CAPS.into(),
+            "overview" | "surface" => "scope".into(),
+            "map" => "focus".into(),
+            "reproduce" => "out verify".into(),
+            "graph" => "depth focus format level".into(),
+            "blast" => "base format head".into(),
+            "review" => "all format staged".into(),
+            "check" => format!("all format min-risk new-since owner rule system1 {CAPS}"),
+            "ask" => format!("questions system1 {CAPS}"),
+            "triage" => "by note".into(),
+            "radar" => format!("base goal head limit scope system1 {CAPS}"),
+            "audit" => "refresh".into(),
+            "ci" => "base format sarif".into(),
+            "report" => "base out".into(),
+            "export" => "format out".into(),
+            "watch" => "interval".into(),
+            "mcp" => "interval watch".into(),
+            "install" | "uninstall" => "dry-run global target".into(),
+            "index" | "outline" | "show" | "terms" | "deps" | "compare" | "contract" | "guide"
+            | "telemetry" => String::new(),
+            other => panic!("{other} has no options listed here"),
+        };
+        for command in command_names() {
+            let mut want: Vec<String> = takes(command)
+                .split_whitespace()
+                .chain(["root", "json", "budget"])
+                .map(String::from)
+                .collect();
+            want.sort();
+            let mut got = options_of(command);
+            got.sort();
+            got.dedup();
+            assert_eq!(got, want, "{command}");
+        }
+    }
+}
