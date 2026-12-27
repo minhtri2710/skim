@@ -12,7 +12,7 @@ use super::git::{FileDiff, LineRange};
 use super::heads::Same;
 use super::loss::{
     ChangedReexport, Lost, LostEffect, LostEntry, LostReexport, LostSymbol, MovedSymbol, Unclear,
-    go_build,
+    go_build, list, or_null,
 };
 use super::names::{Act, Child, Imports, Listed, Module, Names, Reach, Reexport, Step};
 use super::pairs::{Pairs, Twin, changed_symbols, file_of, indexed, moves};
@@ -26,7 +26,7 @@ use crate::slice::target::{display_target, line_target};
 use crate::store::Store;
 use skim_core::js::{self, Value};
 use skim_core::model::{
-    EdgeFact, EffectFact, EntryPointFact, MODULE_NAME, RouteFact, SymbolFact, route_key,
+    EdgeFact, EffectFact, EntryPointFact, MODULE_NAME, Provenance, RouteFact, SymbolFact, route_key,
 };
 use skim_core::output::packet::obj;
 
@@ -175,155 +175,102 @@ fn strs(v: &[String]) -> Value {
     Value::Array(v.iter().cloned().map(Value::String).collect())
 }
 
-fn opt(s: &Option<String>) -> Value {
-    s.clone().map_or(Value::Null, Value::String)
-}
-
 impl BlastReport {
     pub fn to_js(&self) -> Value {
         let effects =
             |v: &[EffectSummary]| Value::Array(v.iter().map(EffectSummary::to_js).collect());
+        let entry_point = |e: &ReachingEntry| {
+            vec![
+                ("target", Value::str(e.target.clone())),
+                ("detail", Value::str(e.detail.clone())),
+                ("retryable", Value::Bool(e.retryable)),
+                ("path", strs(&e.path)),
+                ("confidence", Value::Number(e.confidence)),
+            ]
+        };
+        let test = |t: &ReachingTest| {
+            vec![
+                ("file", Value::str(t.file.clone())),
+                ("target", Value::str(t.target.clone())),
+                ("depth", Value::Number(t.depth as f64)),
+                ("confidence", Value::Number(t.confidence)),
+                ("path", strs(&t.path)),
+            ]
+        };
+        let symbol = |s: &SymbolChange| {
+            vec![
+                ("classification", Value::str(s.classification.name())),
+                ("change", Value::str(s.change)),
+                ("target", Value::str(s.target.clone())),
+                ("kind", Value::str(s.kind.clone())),
+                ("exported", Value::Bool(s.exported)),
+                ("lines", Value::str(s.lines.clone())),
+                ("reasons", strs(&s.reasons)),
+                (
+                    "signature",
+                    obj(vec![
+                        ("before", or_null(&s.signature.0)),
+                        ("after", or_null(&s.signature.1)),
+                    ]),
+                ),
+                ("externalDependents", strs(&s.external_dependents)),
+                ("entryPoints", list(&s.entry_points, entry_point)),
+                ("tests", list(&s.tests, test)),
+                (
+                    "effects",
+                    obj(vec![
+                        ("added", effects(&s.effects_added)),
+                        ("removed", effects(&s.effects_removed)),
+                        ("transitive", effects(&s.effects_transitive)),
+                    ]),
+                ),
+            ]
+        };
+        let changed_entry = |e: &EntryPointChange| {
+            vec![
+                ("classification", Value::str(e.classification.name())),
+                ("change", Value::str(e.change)),
+                ("kind", Value::str(e.kind.clone())),
+                ("detail", Value::str(e.detail.clone())),
+                ("target", Value::str(e.target.clone())),
+            ]
+        };
+        let consumer = |c: &Consumer| {
+            vec![
+                ("service", Value::str(c.service.clone())),
+                ("target", Value::str(c.target.clone())),
+                ("at", Value::str(c.at.clone())),
+            ]
+        };
+        let link = |l: &LinkChange| {
+            vec![
+                ("classification", Value::str(l.classification.name())),
+                ("change", Value::str(l.change)),
+                ("subject", Value::str(l.subject.clone())),
+                ("reason", Value::str(l.reason.clone())),
+                ("consumers", list(&l.consumers, consumer)),
+            ]
+        };
+        let affected_test = |t: &AffectedTest| {
+            vec![
+                ("file", Value::str(t.file.clone())),
+                ("change", Value::str(t.change)),
+                ("via", or_null(&t.via)),
+                ("depth", Value::Number(t.depth as f64)),
+                ("confidence", Value::Number(t.confidence)),
+                ("path", strs(&t.path)),
+            ]
+        };
         obj(vec![
             ("base", Value::str(self.base.clone())),
             ("head", Value::str(self.head.clone())),
             ("classification", Value::str(self.classification.name())),
             ("changedFiles", strs(&self.changed_files)),
             ("lost", self.lost.to_js()),
-            (
-                "symbols",
-                Value::Array(
-                    self.symbols
-                        .iter()
-                        .map(|s| {
-                            obj(vec![
-                                ("classification", Value::str(s.classification.name())),
-                                ("change", Value::str(s.change)),
-                                ("target", Value::str(s.target.clone())),
-                                ("kind", Value::str(s.kind.clone())),
-                                ("exported", Value::Bool(s.exported)),
-                                ("lines", Value::str(s.lines.clone())),
-                                ("reasons", strs(&s.reasons)),
-                                (
-                                    "signature",
-                                    obj(vec![
-                                        ("before", opt(&s.signature.0)),
-                                        ("after", opt(&s.signature.1)),
-                                    ]),
-                                ),
-                                ("externalDependents", strs(&s.external_dependents)),
-                                (
-                                    "entryPoints",
-                                    Value::Array(
-                                        s.entry_points
-                                            .iter()
-                                            .map(|e| {
-                                                obj(vec![
-                                                    ("target", Value::str(e.target.clone())),
-                                                    ("detail", Value::str(e.detail.clone())),
-                                                    ("retryable", Value::Bool(e.retryable)),
-                                                    ("path", strs(&e.path)),
-                                                    ("confidence", Value::Number(e.confidence)),
-                                                ])
-                                            })
-                                            .collect(),
-                                    ),
-                                ),
-                                (
-                                    "tests",
-                                    Value::Array(
-                                        s.tests
-                                            .iter()
-                                            .map(|t| {
-                                                obj(vec![
-                                                    ("file", Value::str(t.file.clone())),
-                                                    ("target", Value::str(t.target.clone())),
-                                                    ("depth", Value::Number(t.depth as f64)),
-                                                    ("confidence", Value::Number(t.confidence)),
-                                                    ("path", strs(&t.path)),
-                                                ])
-                                            })
-                                            .collect(),
-                                    ),
-                                ),
-                                (
-                                    "effects",
-                                    obj(vec![
-                                        ("added", effects(&s.effects_added)),
-                                        ("removed", effects(&s.effects_removed)),
-                                        ("transitive", effects(&s.effects_transitive)),
-                                    ]),
-                                ),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "entryPoints",
-                Value::Array(
-                    self.entry_points
-                        .iter()
-                        .map(|e| {
-                            obj(vec![
-                                ("classification", Value::str(e.classification.name())),
-                                ("change", Value::str(e.change)),
-                                ("kind", Value::str(e.kind.clone())),
-                                ("detail", Value::str(e.detail.clone())),
-                                ("target", Value::str(e.target.clone())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "links",
-                Value::Array(
-                    self.links
-                        .iter()
-                        .map(|l| {
-                            obj(vec![
-                                ("classification", Value::str(l.classification.name())),
-                                ("change", Value::str(l.change)),
-                                ("subject", Value::str(l.subject.clone())),
-                                ("reason", Value::str(l.reason.clone())),
-                                (
-                                    "consumers",
-                                    Value::Array(
-                                        l.consumers
-                                            .iter()
-                                            .map(|c| {
-                                                obj(vec![
-                                                    ("service", Value::str(c.service.clone())),
-                                                    ("target", Value::str(c.target.clone())),
-                                                    ("at", Value::str(c.at.clone())),
-                                                ])
-                                            })
-                                            .collect(),
-                                    ),
-                                ),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "tests",
-                Value::Array(
-                    self.tests
-                        .iter()
-                        .map(|t| {
-                            obj(vec![
-                                ("file", Value::str(t.file.clone())),
-                                ("change", Value::str(t.change)),
-                                ("via", opt(&t.via)),
-                                ("depth", Value::Number(t.depth as f64)),
-                                ("confidence", Value::Number(t.confidence)),
-                                ("path", strs(&t.path)),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
+            ("symbols", list(&self.symbols, symbol)),
+            ("entryPoints", list(&self.entry_points, changed_entry)),
+            ("links", list(&self.links, link)),
+            ("tests", list(&self.tests, affected_test)),
         ])
     }
 }
@@ -429,6 +376,11 @@ fn crate_only(s: &SymbolFact) -> bool {
 /// The first line of a symbol.
 fn at(s: &SymbolFact) -> String {
     line_target(&s.file, s.range.start_line, s.range.start_line)
+}
+
+/// The line a fact stands on.
+fn fact_line(p: &Provenance) -> String {
+    line_target(&p.file, p.start_line, p.start_line)
 }
 
 fn effect_text(e: &EffectFact) -> String {
@@ -1025,11 +977,7 @@ impl<'a> BlastAnalyzer<'a> {
             Ok(Consumer {
                 service: svc(&e.from_id)?,
                 target: display_target(&e.from_id),
-                at: line_target(
-                    &e.provenance.file,
-                    e.provenance.start_line,
-                    e.provenance.start_line,
-                ),
+                at: fact_line(&e.provenance),
             })
         };
         let group = |routes: Vec<RouteFact>| {
@@ -1142,11 +1090,7 @@ impl<'a> BlastAnalyzer<'a> {
                         }
                         unknown.push(Unclear {
                             target: display_target(&r.handler_id),
-                            at: line_target(
-                                &r.provenance.file,
-                                r.provenance.start_line,
-                                r.provenance.start_line,
-                            ),
+                            at: fact_line(&r.provenance),
                             why: format!("whether the handler of {subject} changed cannot be told"),
                         });
                         continue;
@@ -1163,11 +1107,7 @@ impl<'a> BlastAnalyzer<'a> {
                         Same::Unknown => {
                             unknown.push(Unclear {
                                 target: display_target(&r.handler_id),
-                                at: line_target(
-                                    &r.provenance.file,
-                                    r.provenance.start_line,
-                                    r.provenance.start_line,
-                                ),
+                                at: fact_line(&r.provenance),
                                 why: format!(
                                     "whether the handler of {subject} changed cannot be told"
                                 ),
@@ -1225,11 +1165,7 @@ impl<'a> BlastAnalyzer<'a> {
                 {
                     unknown.push(Unclear {
                         target: display_target(&e.to_id),
-                        at: line_target(
-                            &e.provenance.file,
-                            e.provenance.start_line,
-                            e.provenance.start_line,
-                        ),
+                        at: fact_line(&e.provenance),
                         why: format!(
                             "whether {} still publishes {} to it cannot be told",
                             display_target(&e.from_id),
@@ -3356,13 +3292,7 @@ impl<'a> BlastAnalyzer<'a> {
         for e in head.iter().filter(production) {
             by.entry(entry_key(e)).or_default().1.push(e);
         }
-        let place = |e: &EntryPointFact| {
-            line_target(
-                &e.provenance.file,
-                e.provenance.start_line,
-                e.provenance.start_line,
-            )
-        };
+        let place = |e: &EntryPointFact| fact_line(&e.provenance);
         for (before, after) in by.into_values() {
             // in one file an entry point is what it was, whatever its line and its handler
             let left =

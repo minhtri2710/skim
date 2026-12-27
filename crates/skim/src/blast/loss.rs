@@ -113,11 +113,11 @@ fn s(v: &str) -> Value {
     Value::str(v.to_string())
 }
 
-fn or_null(v: &Option<String>) -> Value {
+pub fn or_null(v: &Option<String>) -> Value {
     v.clone().map_or(Value::Null, Value::String)
 }
 
-fn list<T>(v: &[T], f: impl Fn(&T) -> Vec<(&'static str, Value)>) -> Value {
+pub fn list<T>(v: &[T], f: impl Fn(&T) -> Vec<(&'static str, Value)>) -> Value {
     Value::Array(v.iter().map(|x| obj(f(x))).collect())
 }
 
