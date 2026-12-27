@@ -410,7 +410,7 @@ mod tests {
         assert!(roots_of(link).is_err());
         let mut host = System::new(true);
         host.follow(link, &|_| {});
-        assert_eq!(host.roots(), [real.clone()]);
+        assert_eq!(host.roots(), std::slice::from_ref(&real));
         assert!(ignored(&real.join(".skim/skim.db"), host.roots()));
     }
 

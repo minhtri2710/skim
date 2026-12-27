@@ -97,7 +97,7 @@ mod tests {
             items.rotate_left(1);
         }
         assert_eq!(
-            compare_keys(&keys![0.0, 1.0], &keys![-0.0, 1.0]),
+            compare_keys(&[K::N(0.0), K::N(1.0)], &[K::N(-0.0), K::N(1.0)]),
             Ordering::Equal
         );
     }
