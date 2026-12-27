@@ -47,6 +47,32 @@ fn go_import_is_named_by_the_package_clause() {
     assert!(!run("go-no", "other").contains("util/v2/u.go:Run"));
 }
 
+#[test]
+fn go_atomic_pointer_load_gives_the_type_it_points_to() {
+    let main = "package app\n\nimport (\n\t\"sync/atomic\"\n\n\t\"example.com/app/src/rule\"\n)\n\ntype Hooks struct{}\n\nfunc (h *Hooks) Apply() {}\n\ntype State struct {\n\trules atomic.Pointer[rule.Set]\n\thooks atomic.Pointer[Hooks]\n}\n\ntype Sink struct{ s *State }\n\nfunc (k *Sink) Rules() {\n\tset := k.s.rules.Load()\n\tset.Apply()\n}\n\nfunc (k *Sink) Hooks() { k.s.hooks.Load().Apply() }\n\nfunc (k *Sink) Swapped() { k.s.rules.Swap(nil).Apply() }\n";
+    let rule = "package rule\n\ntype Set struct{}\n\nfunc (s *Set) Apply() {}\n";
+    let root = project(
+        "go-atomic",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/app.go", main),
+            ("src/rule/rule.go", rule),
+        ],
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/rule/rule.go:Set.Apply"),
+        ["src/app.go:Sink.Rules"]
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/app.go:Hooks.Apply"),
+        ["src/app.go:Sink.Hooks"]
+    );
+    // a type of that name in another package is not the standard library's
+    let own = main.replace("sync/atomic", "example.com/vendored/atomic");
+    std::fs::write(root.join("src/app.go"), own).unwrap();
+    assert!(listed(&root, "callers", "src/rule/rule.go:Set.Apply").is_empty());
+}
+
 const PKG_INIT: &str = "from .impl import work\n";
 const PKG_IMPL: &str = "def work(): pass\n";
 

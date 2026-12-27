@@ -208,11 +208,21 @@ enum Val {
         ty: Option<String>,
         value: bool,
         conf: f64,
+        gives: Gives,
     },
     Module {
         files: Vec<String>,
         ext: Option<String>,
     },
+}
+
+/// What calls on an external value yield.
+#[derive(Clone, Debug)]
+enum Gives {
+    /// Values of the external module.
+    Own,
+    /// This from Load: a sync/atomic Pointer to it.
+    Pointee(Box<Val>),
 }
 
 #[derive(Clone, Debug)]
@@ -446,11 +456,13 @@ fn lowered(v: Val, c: f64) -> Val {
             ty,
             value,
             conf,
+            gives,
         } => Val::Ext {
             module,
             ty,
             value,
             conf: conf.min(c),
+            gives,
         },
         m => m,
     }
@@ -3398,11 +3410,18 @@ impl SyntaxProject {
                     if hit.is_empty()
                         && let Some(e) = ext
                     {
+                        let gives = match t.args.as_slice() {
+                            [Some(to)] if e == "sync/atomic" && t.name == "Pointer" => self
+                                .resolve_type(p, to, pos, depth + 1)
+                                .map_or(Gives::Own, |v| Gives::Pointee(Box::new(v))),
+                            _ => Gives::Own,
+                        };
                         return Some(Val::Ext {
                             module: e,
                             ty: Some(t.name.clone()),
                             value: true,
                             conf: 1.0,
+                            gives,
                         });
                     }
                     return None;
@@ -3428,6 +3447,7 @@ impl SyntaxProject {
                         ty: Some(t.name.clone()),
                         value: true,
                         conf: 1.0,
+                        gives: Gives::Own,
                     });
                 }
                 None => {
@@ -3445,6 +3465,7 @@ impl SyntaxProject {
                                 ty,
                                 value: true,
                                 conf,
+                                gives: Gives::Own,
                             },
                             m => m,
                         });
@@ -3468,6 +3489,7 @@ impl SyntaxProject {
                 ty: Some(t.name.clone()),
                 value: true,
                 conf: 1.0,
+                gives: Gives::Own,
             });
         }
         None
@@ -3506,6 +3528,7 @@ impl SyntaxProject {
                 ty: Some(name.into()),
                 value: false,
                 conf: 1.0,
+                gives: Gives::Own,
             })
         } else {
             None
@@ -4043,6 +4066,7 @@ impl SyntaxProject {
                             ty: Some(bname.clone()),
                             value: false,
                             conf: 1.0,
+                            gives: Gives::Own,
                         });
                     }
                     None => {}
@@ -4063,6 +4087,7 @@ impl SyntaxProject {
                         ty: Some(name.clone()),
                         value: false,
                         conf: 1.0,
+                        gives: Gives::Own,
                     });
                 }
                 let globals = self
@@ -4093,6 +4118,7 @@ impl SyntaxProject {
                         ty: Some(name.clone()),
                         value: false,
                         conf: 1.0,
+                        gives: Gives::Own,
                     })
                 }
                 Val::Class { cref, conf, .. } => self
@@ -4103,18 +4129,21 @@ impl SyntaxProject {
                     ty,
                     value,
                     conf,
+                    ..
                 } => match ty {
                     Some(ty) if !value => Some(Val::Ext {
                         module,
                         ty: Some(format!("{ty}.{name}")),
                         value,
                         conf,
+                        gives: Gives::Own,
                     }),
                     _ => Some(Val::Ext {
                         module,
                         ty: None,
                         value: true,
                         conf,
+                        gives: Gives::Own,
                     }),
                 },
             },
@@ -4134,12 +4163,18 @@ impl SyntaxProject {
             } => {
                 let rv = recv.as_ref().and_then(|r| self.type_of(p, r, depth + 1));
                 match &rv {
+                    Some(Val::Ext {
+                        gives: Gives::Pointee(to),
+                        conf,
+                        ..
+                    }) if name == "Load" => return Some(lowered((**to).clone(), *conf)),
                     Some(Val::Ext { module, conf, .. }) => {
                         return Some(Val::Ext {
                             module: module.clone(),
                             ty: None,
                             value: true,
                             conf: *conf,
+                            gives: Gives::Own,
                         });
                     }
                     Some(Val::Module {
@@ -4151,6 +4186,7 @@ impl SyntaxProject {
                             ty: None,
                             value: true,
                             conf: 1.0,
+                            gives: Gives::Own,
                         });
                     }
                     _ => {}
@@ -4190,6 +4226,7 @@ impl SyntaxProject {
                         ty: None,
                         value: true,
                         conf: 1.0,
+                        gives: Gives::Own,
                     });
                 }
                 let results: Vec<Option<Val>> = r
@@ -4613,6 +4650,7 @@ impl SyntaxProject {
                 ty,
                 value,
                 conf,
+                ..
             } => match ty {
                 None => Resolution {
                     module: Some(module.clone()),

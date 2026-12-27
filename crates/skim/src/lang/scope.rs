@@ -10,11 +10,12 @@ use super::tree::Node;
 use skim_core::js;
 use skim_core::re;
 
-/// A type as written: its last name and the qualifier before it.
+/// A type as written: its last name, the qualifier before it and its type arguments (None where one is not modeled).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeRef {
     pub name: String,
     pub qualifier: Option<String>,
+    pub args: Vec<Option<TypeRef>>,
 }
 
 /// Receiver and initializer expressions reduced to what typing needs; pos is the start index, for scope lookup.
@@ -268,6 +269,7 @@ fn split_qualified(text: &str, sep: &skim_core::jsre::JsRegex) -> Option<TypeRef
         } else {
             Some(rest.join("."))
         },
+        args: Vec::new(),
     })
 }
 
@@ -303,6 +305,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                 } else {
                     Some(rest.iter().map(|c| c.text()).collect::<Vec<_>>().join("."))
                 },
+                args: Vec::new(),
             })
         }
         "stable_type_identifier" => split_qualified(&n.text(), re!(r"\.")),
@@ -310,6 +313,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
         "integral_type" | "floating_point_type" | "boolean_type" => Some(TypeRef {
             name: n.text(),
             qualifier: None,
+            args: Vec::new(),
         }),
         "reference_type" | "nullable_type" | "dynamic_type" | "abstract_type" => type_ref(
             n.field("type")
@@ -324,6 +328,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                 Some(TypeRef {
                     name: t,
                     qualifier: None,
+                    args: Vec::new(),
                 })
             }
         }
@@ -336,10 +341,12 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
         "attribute" => Some(TypeRef {
             name: n.field("attribute").map(|a| a.text()).unwrap_or_default(),
             qualifier: n.field("object").map(|o| o.text()),
+            args: Vec::new(),
         }),
         "qualified_type" => Some(TypeRef {
             name: n.field("name").map(|a| a.text()).unwrap_or_default(),
             qualifier: n.field("package").map(|o| o.text()),
+            args: Vec::new(),
         }),
         "scoped_type_identifier" | "scoped_identifier" | "qualified_name" | "scope_resolution" => {
             split_qualified(&re!("<[^>]*>").replace_all(&n.text(), ""), re!(r"::|\\|\."))
@@ -356,6 +363,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
             Some(TypeRef {
                 name: inner.name,
                 qualifier: n.field("scope").map(|s| s.text()),
+                args: Vec::new(),
             })
         }
         "generic_type" | "generic_name" | "template_type" => {
@@ -376,13 +384,15 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                     })
                 });
             let args = named(list);
-            let r = type_ref(base);
-            if let Some(r) = &r
-                && (is_wrapper(&r.name) || r.name == "Union")
-            {
-                return one(args.into_iter().filter_map(|a| type_ref(Some(a))).collect());
+            let r = type_ref(base)?;
+            let args = args.into_iter().map(|a| type_ref(Some(a)));
+            if is_wrapper(&r.name) || r.name == "Union" {
+                return one(args.flatten().collect());
             }
-            r
+            Some(TypeRef {
+                args: args.collect(),
+                ..r
+            })
         }
         "binary_operator" | "union_type" => {
             let parts: Vec<Option<Node>> = if n.kind() == "binary_operator" {
@@ -651,6 +661,7 @@ fn java_operand(n: Node, self_names: &[&str]) -> Option<Expr> {
         ty: TypeRef {
             name: ty.into(),
             qualifier: None,
+            args: Vec::new(),
         },
         pos: n.start(),
     })
@@ -1576,6 +1587,7 @@ impl<D: DefView> Analyzer<'_, D> {
                                 Some(TypeRef {
                                     name: nm.text(),
                                     qualifier: None,
+                                    args: Vec::new(),
                                 })
                             } else {
                                 None
