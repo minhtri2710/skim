@@ -13,6 +13,8 @@ use skim_core::model::sha256;
 const OSV_URL: &str = "https://api.osv.dev";
 /// OSV accepts at most 1000 queries per batch.
 const BATCH: usize = 1000;
+/// Most pages asked for in one batch: a server that never ends its paging is an error.
+const MAX_PAGES: usize = 100;
 const TIMEOUT: Duration = Duration::from_millis(30_000);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +137,10 @@ impl OsvCache {
     pub fn vuln(&self, id: &str) -> Option<CachedVuln> {
         let v = self.read(&self.dir.join("vulns").join(format!("{}.json", safe_id(id))))?;
         let vuln = get(&v, "vuln")?.clone();
-        get_str(&vuln, "id")?;
+        // ids that differ only in replaced characters share a file name
+        if get_str(&vuln, "id")? != id {
+            return None;
+        }
         Some(CachedVuln {
             vuln,
             fetched_at: get_str(&v, "fetchedAt")?.to_string(),
@@ -263,7 +268,15 @@ pub fn query_packages(
                 token: None,
             })
             .collect();
-        while !pending.is_empty() {
+        let mut pages = 0;
+        while let Some(first) = pending.first() {
+            if pages == MAX_PAGES {
+                return Err(format!(
+                    "OSV server {base} sent more than {MAX_PAGES} pages for {}@{}",
+                    first.q.name, first.q.version
+                ));
+            }
+            pages += 1;
             stats.batch_requests += 1;
             let queries: Vec<Value> = pending
                 .iter()
@@ -298,6 +311,12 @@ pub fn query_packages(
             for (mut p, (ids, token)) in pending.into_iter().zip(rows) {
                 p.ids.extend(ids);
                 if let Some(t) = token {
+                    if p.token.as_ref() == Some(&t) {
+                        return Err(format!(
+                            "OSV server {base} repeated a page token for {}@{}",
+                            p.q.name, p.q.version
+                        ));
+                    }
                     p.token = Some(t);
                     again.push(p);
                 } else {
@@ -405,6 +424,11 @@ pub fn fetch_vulns(
         )?;
         if !valid_vuln(&record) {
             return Err(format!("unexpected OSV record for {id} from {base}"));
+        }
+        if let Some(other) = get_str(&record, "id").filter(|other| other != id) {
+            return Err(format!(
+                "OSV server {base} answered {id} with the record {other}"
+            ));
         }
         let v = CachedVuln {
             vuln: record,
@@ -778,5 +802,61 @@ mod tests {
         )
         .unwrap_err();
         assert!(rejected.contains("SKIM_OSV_URL"), "{rejected}");
+    }
+
+    #[test]
+    fn paging_that_does_not_end_is_an_error_and_nothing_is_cached() {
+        for (repeat, want) in [
+            (true, "repeated a page token"),
+            (false, "more than 100 pages"),
+        ] {
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            // ends after 300 pages, so a client without a bound returns instead of hanging the test
+            let mock = serve(move |_, _, _| {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let row = match n {
+                    300.. => "{}".to_string(),
+                    _ if repeat => r#"{"vulns":[{"id":"A"}],"next_page_token":"t"}"#.to_string(),
+                    _ => format!(r#"{{"next_page_token":"t{n}"}}"#),
+                };
+                (200, format!(r#"{{"results":[{row}]}}"#))
+            });
+            let dir = TmpDir::new("osv-pages");
+            let cache = OsvCache::new(dir.str());
+            let p = q("pkg", "1.0.0");
+            let err = query_packages(
+                &mock.url,
+                &cache,
+                std::slice::from_ref(&p),
+                false,
+                &mut OsvStats::default(),
+            )
+            .unwrap_err();
+            assert!(err.contains(want) && err.contains("pkg@1.0.0"), "{err}");
+            assert_eq!(cache.query(&p), None);
+        }
+    }
+
+    #[test]
+    fn a_record_with_another_id_is_refused_from_the_server_and_the_cache() {
+        let mock = serve(|_, _, _| (200, r#"{"id":"GHSA-other"}"#.into()));
+        let dir = TmpDir::new("osv-id");
+        let cache = OsvCache::new(dir.str());
+        let ids = ["GHSA-asked".to_string()];
+        let err =
+            fetch_vulns(&mock.url, &cache, &ids, false, &mut OsvStats::default()).unwrap_err();
+        assert!(
+            err.contains("GHSA-asked") && err.contains("GHSA-other"),
+            "{err}"
+        );
+        // "A/1" and "A_1" share a cache file name
+        cache
+            .put_vuln(&CachedVuln {
+                vuln: js::parse_json(r#"{"id":"A/1"}"#).unwrap(),
+                fetched_at: "t".into(),
+            })
+            .unwrap();
+        assert!(cache.vuln("A/1").is_some());
+        assert_eq!(cache.vuln("A_1"), None);
     }
 }
