@@ -318,20 +318,21 @@ fn run_bounded(
     })
 }
 
+/// How to get objects that cannot be read; None when the repository is not a partial clone.
+pub fn fetch_hint(cwd: &str) -> Option<&'static str> {
+    let promisor = r"^(remote\..*\.promisor|extensions\.partialclone)$";
+    matches!(run(cwd, &["config", "--get-regexp", promisor], &[], &[]), Ok(Ok(_))).then_some(
+        "this is a partial clone, and skim fetches nothing: if an object is missing, fetch the objects first with \"git fetch --refetch --no-filter\"",
+    )
+}
+
 /// What git printed when it failed; in a partial clone its last line (it may print one per missing object) and how to
 /// get the objects.
 fn explained(cwd: &str, stderr: String) -> String {
-    let promisor = r"^(remote\..*\.promisor|extensions\.partialclone)$";
-    if !matches!(
-        run(cwd, &["config", "--get-regexp", promisor], &[], &[]),
-        Ok(Ok(_))
-    ) {
-        return stderr;
+    match fetch_hint(cwd) {
+        Some(hint) => format!("{}\n{hint}", stderr.lines().last().unwrap_or_default()),
+        None => stderr,
     }
-    format!(
-        "{}\nthis is a partial clone, and skim fetches nothing: if an object is missing, fetch the objects first with \"git fetch --refetch --no-filter\"",
-        stderr.lines().last().unwrap_or_default()
-    )
 }
 
 /// git in cwd as every call here starts it. It fetches nothing, as a fetch runs the transport programs the

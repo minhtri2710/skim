@@ -11,6 +11,7 @@ use crate::nav::context::ast;
 use crate::review::change::{analyze_change, base_findings, diff_findings};
 use crate::rules::assess::{AssessContext, AssessedFinding, assess};
 use crate::rules::check::{CheckPhases, run_check_phases, run_checks};
+use crate::rules::owners::Owner;
 use crate::rules::rule::{matches_rule, severity_order};
 use crate::rules::triage::{TRIAGE_FILE, TRIAGE_STATUSES, TriageEntry, load_triage, save_triage};
 use crate::rules::unused::{dynamic_member_targets, toggle};
@@ -427,6 +428,7 @@ pub fn check(session: &Session, opts: &CheckOptions) -> Result<CheckResult> {
             lines.push(j.line());
         }
         let owner = match &a.owner {
+            Some(o) if o.is_unknown() => format!("unknown ({})", o.detail),
             Some(o) => format!(
                 "{} ({})",
                 o.owners.join(" "),
@@ -550,6 +552,22 @@ pub fn check(session: &Session, opts: &CheckOptions) -> Result<CheckResult> {
         caveats.push(format!(
             "{hidden_filtered} finding(s) outside the owner or risk filter"
         ));
+    }
+    let unknown = assessed
+        .iter()
+        .filter(|f| f.owner.as_ref().is_some_and(Owner::is_unknown))
+        .count();
+    if unknown > 0 {
+        let mut text = format!(
+            "the owner of {unknown} finding(s) is unknown, as git blame could not read the history of their files"
+        );
+        if owner.is_some() {
+            text += "; the owner filter leaves them out";
+        }
+        if let Some(hint) = crate::git::fetch_hint(&ws.root) {
+            text += &format!("; {hint}");
+        }
+        caveats.push(text);
     }
     caveats.push("risk = severity weight x reachability from entry points (1, else 0.5) x confidence of the evidence; a ranking, not a probability".into());
     if shown

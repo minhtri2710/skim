@@ -131,10 +131,14 @@ pub fn to_sarif(findings: &[SarifFinding], version: &str) -> Result<Value, Strin
             if let Some(a) = a {
                 props.push(("risk", Value::Number(a.risk as f64)));
                 if let Some(o) = &a.owner {
-                    props.push((
-                        "owners",
-                        Value::Array(o.owners.iter().cloned().map(Value::String).collect()),
-                    ));
+                    props.push(if o.is_unknown() {
+                        ("ownerUnknown", Value::str(o.detail.clone()))
+                    } else {
+                        (
+                            "owners",
+                            Value::Array(o.owners.iter().cloned().map(Value::String).collect()),
+                        )
+                    });
                 }
             }
             r.push(("properties", obj(props)));

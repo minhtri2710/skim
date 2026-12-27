@@ -443,6 +443,62 @@ fn a_linked_file_is_edited_at_its_target_and_stays_a_link() {
 }
 
 #[test]
+fn check_on_a_partial_clone_says_that_an_owner_is_unknown_until_the_objects_are_fetched() {
+    let fx = Fixture::new("app");
+    fx.git(&["init", "-q", "source"]);
+    fx.git(&["-C", "source", "config", "uploadpack.allowFilter", "true"]);
+    let one = "export const a = 1;\n";
+    support::write_file(&fx.root, "source/package.json", "{\"name\":\"p\"}\n");
+    for text in [one.to_string(), format!("{one}export const b = 2;\n")] {
+        support::write_file(&fx.root, "source/a.ts", &text);
+        fx.git(&["-C", "source", "add", "-A"]);
+        fx.git(&["-C", "source", "commit", "-qm", "chore: text"]);
+    }
+    let url = format!("file://{}/source", fx.path());
+    fx.git(&["clone", "-q", "--filter=blob:none", &url, "clone"]);
+    let clone = fx.root.join("clone");
+    support::write_file(&clone, "new.ts", one);
+
+    let r = skim(&clone, &["check"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let line = |file: &str, text: &str| {
+        let section = text
+            .split("\n## ")
+            .find(|s| s.contains(&format!(" {file}:")));
+        let section = section.unwrap_or_else(|| panic!("no finding in {file}: {text}"));
+        let at = section.find("owner: ").unwrap();
+        section[at..].lines().next().unwrap().to_string()
+    };
+    let unknown = "owner: unknown (git blame could not read its history: ";
+    assert!(line("a.ts", &r.stdout).starts_with(unknown), "{}", r.stdout);
+    assert_eq!(line("new.ts", &r.stdout), "owner: none", "untracked");
+    assert_eq!(r.stdout.matches("git fetch --refetch").count(), 1);
+
+    let json: Value = serde_json::from_str(&skim(&clone, &["check", "--json"]).stdout).unwrap();
+    let text = json.to_string();
+    assert!(text.contains("\"source\":\"unknown\""), "{text}");
+    assert_eq!(text.matches("git fetch --refetch").count(), 1, "{text}");
+    let sarif = skim(&clone, &["check", "--format", "sarif"]).stdout;
+    assert!(sarif.contains("\"ownerUnknown\""), "{sarif}");
+    let mine = skim(&clone, &["check", "--owner", "t"]).stdout;
+    assert!(
+        mine.contains("the owner of 1 finding(s) is unknown") && mine.contains("leaves them out"),
+        "{mine}"
+    );
+    assert_eq!(skim(&clone, &["report"]).code, 0);
+    let page = std::fs::read_to_string(clone.join(".skim/report.html")).unwrap();
+    assert!(page.contains("unknown (git blame could not read it)"));
+
+    fx.git(&["-C", "clone", "fetch", "-q", "--refetch", "--no-filter"]);
+    let r = skim(&clone, &["check"]);
+    assert_eq!(
+        line("a.ts", &r.stdout),
+        "owner: t (git blame, 2 of 2 committed lines)"
+    );
+    assert!(!r.stdout.contains("unknown"), "{}", r.stdout);
+}
+
+#[test]
 fn watch_reindexes_a_changed_file_and_stops_when_stdin_ends() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
