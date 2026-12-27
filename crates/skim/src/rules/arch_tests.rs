@@ -357,6 +357,61 @@ fn back_references_are_literal_text_wherever_they_stand_and_an_escaped_dollar_is
 }
 
 #[test]
+fn a_back_reference_to_an_empty_group_is_the_empty_text_and_an_invalid_result_names_its_rule() {
+    let to = [
+        "^$1+src/db[.]ts$",
+        "^$1*src/db[.]ts$",
+        "^$1?src/db[.]ts$",
+        "^$1{2}src/db[.]ts$",
+        "^[s$1]rc/db[.]ts$",
+        "^($1|x)src/db[.]ts$",
+    ];
+    let rules: String = to
+        .iter()
+        .enumerate()
+        .map(|(i, to)| {
+            format!("  - name: empty-{i}\n    from: {{ path: '^src/(none/)?direct' }}\n    to: {{ path: '{to}' }}\n")
+        })
+        .collect();
+    let root = arch_fixture("empty-group", &format!("forbidden:\n{rules}"));
+    for (i, to) in to.iter().enumerate() {
+        assert_eq!(
+            lines(&root, &format!("forbidden:empty-{i}")).len(),
+            1,
+            "{to}"
+        );
+    }
+
+    let bad = "from: { path: '^src/(direct)' }, to: { path: '^src/[$1-9]' }";
+    for (key, rule, named) in [
+        (
+            "forbidden",
+            format!("{{ name: range, {bad} }}"),
+            "forbidden rule \"range\"",
+        ),
+        (
+            "reachable",
+            format!("{{ name: range, {bad}, allowed: false }}"),
+            "reachable rule \"range\"",
+        ),
+        ("allowed", format!("{{ {bad} }}"), "allowed.0"),
+    ] {
+        let root = arch_fixture(&format!("bad-{key}"), &format!("{key}:\n  - {rule}\n"));
+        let (ws, store) = crate::nav::nav_tests::indexed(root.str());
+        let run = match key {
+            "forbidden" => forbidden_findings(&store, &ws.config),
+            "reachable" => reachable_findings(&store, &ws.config),
+            _ => allowed_findings(&store, &ws.config),
+        };
+        let error = run.unwrap_err();
+        assert!(
+            error.contains(named) && error.contains("[direct-9]"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn no_circular_names_the_shortest_cycle_through_each_member_and_the_shared_imports() {
     let root = arch_fixture("ring", "");
     let rules = std::fs::read_to_string(root.join(".skim-rules.yaml"))
