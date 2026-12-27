@@ -309,6 +309,110 @@ fn a_project_install_refuses_a_path_that_a_link_leads_out_of_the_project() {
     );
 }
 
+/// skim with HOME at root; killed, failing the test, when it still runs after a time no install takes.
+fn skim_in_time(root: &std::path::Path, args: &[&str]) -> support::Run {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(support::BIN)
+        .args(args)
+        .arg("--root")
+        .arg(root)
+        .env("HOME", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("skim {args:?} hangs");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    support::Run {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr: String::from_utf8(out.stderr).unwrap(),
+    }
+}
+
+fn mkfifo(path: &std::path::Path) {
+    let done = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(done.unwrap().success());
+}
+
+/// The dry run and the real run refuse file for the reason, and both handle .mcp.json, the other target, the same way.
+fn refused_beside_another_target(fx: &Fixture, file: &str, reason: &str) {
+    for args in [
+        &["install", "--target", "cursor,claude-code", "--dry-run"][..],
+        &["install", "--target", "cursor,claude-code"],
+    ] {
+        let r = skim_in_time(&fx.root, args);
+        assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+        assert_eq!(r.stdout.matches("  refused ").count(), 1, "{}", r.stdout);
+        assert!(
+            r.stdout
+                .contains(&format!("  refused   {}/{file}", fx.path())),
+            "{}",
+            r.stdout
+        );
+        assert!(r.stdout.contains(reason), "{}", r.stdout);
+        assert!(r.stdout.contains("  create "), "{}", r.stdout);
+    }
+    assert!(fx.root.join(".mcp.json").exists());
+}
+
+#[test]
+fn install_refuses_a_link_to_a_fifo_outside_the_project_without_opening_it() {
+    let (fx, outside) = (Fixture::new("app"), Fixture::new("app"));
+    mkfifo(&outside.root.join("pipe"));
+    std::os::unix::fs::symlink(outside.root.join("pipe"), fx.root.join("AGENTS.md")).unwrap();
+    refused_beside_another_target(&fx, "AGENTS.md", "outside the project");
+}
+
+#[test]
+fn install_refuses_a_fifo_inside_the_project_without_opening_it() {
+    let fx = Fixture::new("app");
+    std::fs::create_dir(fx.root.join(".cursor")).unwrap();
+    mkfifo(&fx.root.join(".cursor/mcp.json"));
+    refused_beside_another_target(&fx, ".cursor/mcp.json", "is not a regular file");
+}
+
+#[test]
+fn install_refuses_a_link_to_a_file_outside_the_project_that_is_no_text() {
+    let (fx, outside) = (Fixture::new("app"), Fixture::new("app"));
+    std::fs::write(outside.root.join("mcp.json"), b"\xff\xfe").unwrap();
+    std::os::unix::fs::symlink(&outside.root, fx.root.join(".cursor")).unwrap();
+    refused_beside_another_target(&fx, ".cursor/mcp.json", "outside the project");
+}
+
+#[test]
+fn uninstall_refuses_a_linked_file_outside_the_project_and_says_it_was_not_read() {
+    let (fx, outside) = (Fixture::new("app"), Fixture::new("app"));
+    let target = outside.root.join("AGENTS.md");
+    std::fs::write(&target, "# rules\n").unwrap();
+    assert_eq!(
+        skim_in_time(&fx.root, &["install", "--target", "claude-code"]).code,
+        0
+    );
+    std::os::unix::fs::symlink(&target, fx.root.join("AGENTS.md")).unwrap();
+    for args in [
+        &["uninstall", "--target", "claude-code", "--dry-run"][..],
+        &["uninstall", "--target", "claude-code"],
+    ] {
+        let r = skim_in_time(&fx.root, args);
+        assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+        assert_eq!(r.stdout.matches("  refused ").count(), 1, "{}", r.stdout);
+        assert!(r.stdout.contains("did not look into"), "{}", r.stdout);
+        assert!(r.stdout.contains("  delete "), "{}", r.stdout);
+    }
+    assert!(!fx.root.join(".mcp.json").exists());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "# rules\n");
+}
+
 #[test]
 fn a_linked_file_is_edited_at_its_target_and_stays_a_link() {
     use std::os::unix::fs::symlink;
