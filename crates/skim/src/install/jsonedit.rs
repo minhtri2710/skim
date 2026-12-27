@@ -88,6 +88,8 @@ impl<'a> Parser<'a> {
             self.pos += if bytes[self.pos] == b'\\' { 2 } else { 1 };
         }
         if self.pos >= bytes.len() {
+            // an escape cut off by the end of the text counts past it
+            self.pos = bytes.len();
             return self.fail("unterminated string");
         }
         self.pos += 1;
@@ -425,4 +427,19 @@ pub fn remove_path(text: &str, path: &[&str]) -> Result<String, EditError> {
 /// True when the text is an object without members.
 pub fn is_empty_object(text: &str) -> Result<bool, EditError> {
     Ok(root_object(text)?.2.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_ending_in_a_backslash_inside_a_string_is_invalid_json() {
+        assert_eq!(
+            has_comments("{\"a\": \"b\\"),
+            Err(EditError(
+                "invalid JSON at offset 9: unterminated string".into()
+            ))
+        );
+    }
 }

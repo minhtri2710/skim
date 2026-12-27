@@ -77,8 +77,9 @@ impl<'a> Sources<'a> {
     }
 
     /// The bytes of a workspace file, read once from inside its project: a path that resolves outside the project
-    /// (a symbolic link out of it) is never read, and the file opened is the resolved one (never a link).
-    fn bytes(&self, file: &str) -> Result<Vec<u8>> {
+    /// (a symbolic link out of it) is never read, and the file opened is the resolved one (never a link). Only a
+    /// regular file is read; None when it is larger than most bytes.
+    fn bytes(&self, file: &str, most: u64) -> Result<Option<Vec<u8>>> {
         let project = self
             .ws
             .project_of(file)
@@ -90,14 +91,26 @@ impl<'a> Sources<'a> {
                 "status: unavailable: {file} resolves outside its project: nothing from it is shown"
             )));
         }
-        let mut buf = Vec::new();
-        std::fs::OpenOptions::new()
+        let unreadable = |_| stale(file, "cannot be read");
+        // NONBLOCK: opening a FIFO would wait for a writer
+        let f = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&real)
-            .and_then(|mut f| f.read_to_end(&mut buf))
-            .map_err(|_| stale(file, "cannot be read"))?;
-        Ok(buf)
+            .map_err(unreadable)?;
+        let meta = f.metadata().map_err(unreadable)?;
+        if !meta.is_file() {
+            return Err(stale(file, "is not a regular file"));
+        }
+        if meta.len() > most {
+            return Ok(None);
+        }
+        // the file may grow while it is read
+        let mut buf = Vec::new();
+        f.take(most.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(unreadable)?;
+        Ok((buf.len() as u64 <= most).then_some(buf))
     }
 
     /// The text of a workspace file as read once, unverified, for a scan that shows nothing of a file before verify()
@@ -106,11 +119,10 @@ impl<'a> Sources<'a> {
         if let Some(t) = self.read.borrow().get(file) {
             return Ok(Some(t.text.clone()));
         }
-        let bytes = self.bytes(file)?;
-        if bytes.len() as u64 > MAX_TEXT_BYTES || bytes.contains(&0) {
-            return Ok(None);
-        }
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        Ok(self
+            .bytes(file, MAX_TEXT_BYTES)?
+            .filter(|b| !b.contains(&0))
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
     /// A text read of a file, accepted when the index holds the same text for it (or does not hold the file).
@@ -157,7 +169,8 @@ impl<'a> Sources<'a> {
         if self.indexed_hash(file)?.is_none() {
             return Err(stale(file, "is not in the index"));
         }
-        let bytes = self.bytes(file)?;
+        // the index has no size limit, so its files are read whole
+        let bytes = self.bytes(file, u64::MAX)?.expect("no limit");
         self.verify(file, String::from_utf8_lossy(&bytes).into_owned())
     }
 

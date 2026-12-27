@@ -17,6 +17,7 @@ use skim_core::model::sha256;
 use skim_core::output::packet::{Packet, Section, obj};
 
 use crate::error::{Error, Result};
+use crate::fsx::real;
 
 pub const RETENTION_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
@@ -102,24 +103,6 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The path with its existing ancestors' symlinks resolved, so a directory that does not exist yet still compares.
-fn real(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut p = path.to_path_buf();
-    loop {
-        if let Ok(r) = std::fs::canonicalize(&p) {
-            return rest.into_iter().rev().fold(r, |acc, c| acc.join(c));
-        }
-        match (p.file_name().map(|n| n.to_os_string()), p.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                p = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
-}
-
 fn inside(dir: &Path, root: &str) -> bool {
     real(dir).starts_with(real(Path::new(root)))
 }
@@ -173,25 +156,43 @@ fn private(path: &Path) -> std::result::Result<(), String> {
         .map_err(|e| crate::fsx::message(&e, "chmod", Some(path)))
 }
 
-/// The database in dir; with create false, None when it does not exist (nothing is made).
+/// The database in dir; with create false, None when it does not exist (nothing is made). A symbolic link in its place
+/// is an error: neither opened nor given a mode.
 fn open(dir: &Path, create: bool) -> std::result::Result<Option<Connection>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     let path = dir.join(DB);
-    let exists = path.exists();
-    if !exists && !create {
-        return Ok(None);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} is not a regular file: skim telemetry clear removes it",
+                path.display()
+            ));
+        }
+        Err(_) if !create => return Ok(None),
+        // made private from the start; another skim may have made it since
+        Err(_) => match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(crate::fsx::message(&e, "open", Some(&path)));
+            }
+            _ => {}
+        },
     }
     let sql = |e: rusqlite::Error| format!("{}: {e}", path.display());
     let db = Connection::open_with_flags(
-        &path,
+        // NOFOLLOW refuses a link anywhere in the path, and the directory may be reached through one
+        real(dir).join(DB),
         OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(sql)?;
     db.busy_timeout(BUSY).map_err(sql)?;
-    if !exists {
-        private(&path)?;
-    }
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(sql)?;
@@ -612,6 +613,27 @@ mod tests {
         assert!(record(Some(&dir), &root, &event("check"), T0).is_err());
         let p = command("clear", Some(&dir), &root, T0).unwrap();
         assert!(p.title.starts_with("telemetry: records deleted"));
+        assert_eq!(record(Some(&dir), &root, &event("check"), T0), Ok(true));
+    }
+
+    #[test]
+    fn a_linked_database_is_refused_and_its_target_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir, root) = setup("tel-link");
+        command("on", Some(&dir), &root, T0).unwrap();
+        let target = t.join("target");
+        std::os::unix::fs::symlink(&target, dir.join(DB)).unwrap();
+        assert!(record(Some(&dir), &root, &event("check"), T0).is_err());
+        assert!(!target.exists(), "made through the link");
+        std::fs::write(&target, "").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(record(Some(&dir), &root, &event("check"), T0).is_err());
+        assert!(command("status", Some(&dir), &root, T0).is_err());
+        let m = std::fs::metadata(&target).unwrap();
+        assert_eq!((m.len(), m.permissions().mode() & 0o777), (0, 0o644));
+        // clear removes the link, not what it points to
+        command("clear", Some(&dir), &root, T0).unwrap();
+        assert!(target.exists());
         assert_eq!(record(Some(&dir), &root, &event("check"), T0), Ok(true));
     }
 

@@ -135,9 +135,7 @@ impl Hardened {
     }
 
     /// git that stops at a time or output limit instead of running on. Its exit code is the caller's to read: git grep
-    /// exits 1 when nothing matches, and prints what it could not read to stderr without failing. It fetches nothing: an
-    /// object a partial clone lacks is unreadable (GIT_NO_LAZY_FETCH; a git that does not know it is allowed no
-    /// transport either).
+    /// exits 1 when nothing matches, and prints what it could not read to stderr without failing.
     pub fn bounded(
         &self,
         args: &[&str],
@@ -162,14 +160,8 @@ impl Hardened {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("git");
-        command
-            .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .current_dir(&self.cwd);
+        let mut command = command(&self.cwd, args);
+        command.envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         command
     }
 
@@ -186,7 +178,11 @@ impl Hardened {
             .chain(env.iter().copied())
             .collect();
         run(&self.cwd, args, &all, stdin)?.map_err(|(_, stderr)| {
-            GitError::Failed(format!("git {} failed: {stderr}", args.join(" ")))
+            GitError::Failed(format!(
+                "git {} failed: {}",
+                args.join(" "),
+                explained(&self.cwd, stderr)
+            ))
         })
     }
 }
@@ -322,6 +318,41 @@ fn run_bounded(
     })
 }
 
+/// How to get objects that cannot be read; None when the repository is not a partial clone.
+pub fn fetch_hint(cwd: &str) -> Option<&'static str> {
+    let promisor = r"^(remote\..*\.promisor|extensions\.partialclone)$";
+    matches!(run(cwd, &["config", "--get-regexp", promisor], &[], &[]), Ok(Ok(_))).then_some(
+        "this is a partial clone, and skim fetches nothing: if an object is missing, fetch the objects first with \"git fetch --refetch --no-filter\"",
+    )
+}
+
+/// What git printed when it failed; in a partial clone its last line (it may print one per missing object) and how to
+/// get the objects.
+fn explained(cwd: &str, stderr: String) -> String {
+    match fetch_hint(cwd) {
+        Some(hint) => format!("{}\n{hint}", stderr.lines().last().unwrap_or_default()),
+        None => stderr,
+    }
+}
+
+/// git in cwd as every call here starts it. It fetches nothing, as a fetch runs the transport programs the
+/// repository's configuration names: an object a partial clone lacks is unreadable (GIT_NO_LAZY_FETCH; a git that does
+/// not know it is allowed no transport either). The unit tests see no global or system configuration of the machine.
+fn command(cwd: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .current_dir(cwd);
+    #[cfg(test)]
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// One git process: its stdout, or its exit code and trimmed stderr.
 #[allow(clippy::type_complexity)]
 fn run(
@@ -338,11 +369,8 @@ fn run(
         })
     };
     let has_stdin = !stdin.is_empty();
-    let mut child = Command::new("git")
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+    let mut child = command(cwd, args)
         .envs(env.iter().copied())
-        .current_dir(cwd)
         .stdin(if has_stdin {
             Stdio::piped()
         } else {
@@ -451,6 +479,67 @@ mod tests {
         .concat();
         expected.sort();
         assert_eq!(drivers, expected);
+    }
+
+    /// A fetch would run the transport programs the repository's configuration names.
+    #[test]
+    fn an_object_a_partial_clone_lacks_is_not_fetched() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TmpDir::canonical("git-partial");
+        let setup = |cwd: &str, args: &[&str]| {
+            let done = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(dir.join(cwd))
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+        };
+        setup("", &["init", "-q", "source"]);
+        setup("source", &["config", "uploadpack.allowFilter", "true"]);
+        for text in ["old\n", "new\n"] {
+            std::fs::write(dir.join("source/a.txt"), text).unwrap();
+            setup("source", &["add", "a.txt"]);
+            setup("source", &["commit", "-qm", "chore: text"]);
+        }
+        let url = format!("file://{}/source", dir.str());
+        setup("", &["clone", "-q", "--filter=blob:none", &url, "clone"]);
+        let ran = dir.join("ran");
+        let program = dir.join("upload-pack.sh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        setup(
+            "clone",
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                program.to_str().unwrap(),
+            ],
+        );
+        let clone = dir.join("clone");
+        let clone = clone.to_str().unwrap();
+        assert_eq!(
+            git(clone, &["cat-file", "blob", "HEAD:a.txt"]).unwrap(),
+            "new\n"
+        );
+        let old = ["cat-file", "blob", "HEAD~1:a.txt"];
+        let error = git(clone, &old).unwrap_err().to_string();
+        assert!(!ran.exists(), "the repository's program ran");
+        assert!(error.contains("partial clone"), "{error}");
+        // the command the error names gets the object
+        setup("clone", &["config", "--unset", "remote.origin.uploadpack"]);
+        let fetch = error.split('"').nth(1).unwrap();
+        setup("clone", &fetch.split(' ').skip(1).collect::<Vec<_>>());
+        assert_eq!(git(clone, &old).unwrap(), "old\n");
     }
 
     fn shell(script: &str) -> Command {

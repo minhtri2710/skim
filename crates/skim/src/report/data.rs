@@ -425,7 +425,13 @@ pub fn report_data(session: &Session, base: Option<&str>) -> Result<ReportData> 
             owners: f
                 .owner
                 .as_ref()
-                .map(|o| o.owners.clone())
+                .map(|o| {
+                    if o.is_unknown() {
+                        vec!["unknown (git blame could not read it)".into()]
+                    } else {
+                        o.owners.clone()
+                    }
+                })
                 .unwrap_or_default(),
             triage: f
                 .triage

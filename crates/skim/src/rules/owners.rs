@@ -10,16 +10,24 @@ use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
 use skim_core::model::sha256_bytes;
 
+/// The source of an owner that git blame could not find out, as the file's history could not be read.
+const UNKNOWN: &str = "unknown";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owner {
+    /// Empty when the owner is unknown.
     pub owners: Vec<String>,
-    /// "codeowners" or "blame".
+    /// "codeowners", "blame" or UNKNOWN.
     pub source: &'static str,
-    /// "CODEOWNERS:12" or "7 of 9 committed lines".
+    /// "CODEOWNERS:12", "7 of 9 committed lines" or why the owner is unknown.
     pub detail: String,
 }
 
 impl Owner {
+    pub fn is_unknown(&self) -> bool {
+        self.source == UNKNOWN
+    }
+
     pub fn to_js(&self) -> Value {
         let mut o = Object::new();
         o.insert(
@@ -281,8 +289,31 @@ impl<'w> Owners<'w> {
             ],
         ) {
             Ok(o) => o,
-            // untracked or outside the repo
-            Err(GitError::Failed(_)) => return Ok(None),
+            Err(GitError::Failed(e)) => {
+                // no owner when HEAD does not hold the file (untracked, outside the repo, no commit); not cached, as
+                // the history may be there the next time
+                let held = git(
+                    &repo.top,
+                    &[
+                        "ls-tree",
+                        "-z",
+                        "--name-only",
+                        "--full-tree",
+                        "HEAD",
+                        "--",
+                        repo_path,
+                    ],
+                );
+                let why = e.split_once("failed: ").map_or(e.as_str(), |x| x.1);
+                return Ok((held == Ok(format!("{repo_path}\0"))).then(|| Owner {
+                    owners: vec![],
+                    source: UNKNOWN,
+                    detail: format!(
+                        "git blame could not read its history: {}",
+                        why.lines().next().unwrap_or_default()
+                    ),
+                }));
+            }
             Err(e) => return Err(e.to_string()),
         };
         let mut lines: Vec<(String, usize)> = Vec::new();
