@@ -219,6 +219,35 @@ fn python_entries_css_imports_jsx_runtime_scoped_clis_and_config_subpaths_are_us
     );
 }
 
+#[test]
+fn a_worker_started_in_a_tsx_or_jsx_file_is_used() {
+    let files = vec![
+        f(
+            "tsconfig.json",
+            &pretty(json!({ "compilerOptions": { "allowJs": true, "jsx": "react-jsx" } })),
+        ),
+        f(
+            "package.json",
+            &pretty(json!({ "name": "app", "private": true, "main": "src/main.tsx" })),
+        ),
+        f(
+            "src/main.tsx",
+            "import \"./old\";\nexport const View = () => <p title=\"it's\">{String(new Worker(new URL(\"./typed.ts\", import.meta.url)))}</p>;\n",
+        ),
+        f(
+            "src/old.jsx",
+            "export default <p>it's {String(new Worker(new URL(\"./plain.ts\", import.meta.url)))}</p>;\n",
+        ),
+        f("src/typed.ts", "postMessage(1);\nexport {};\n"),
+        f("src/plain.ts", "postMessage(2);\nexport {};\n"),
+    ];
+    let files: Vec<String> = unused("workers-jsx", &files)
+        .into_iter()
+        .filter(|l| l.starts_with("unused:file"))
+        .collect();
+    assert_eq!(files, strs(&[]));
+}
+
 fn members() -> Files {
     vec![
         f("tsconfig.json", &tsconfig()),
