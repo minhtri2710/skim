@@ -172,8 +172,8 @@ Targets are `<relpath>:<qualifiedName>` (`src/db.ts:saveOrder`, `src/a.ts:Class.
 also takes a shorter form when it names exactly one symbol: a file (its module), a name or qualified name
 (`saveOrder`, `Calc.add`) or `<relpath>:<name>`. When several symbols match (overloads such as `Calc.add` and
 `Calc.add@8`, or one name in two files), nothing is chosen: the error lists each canonical target with its kind,
-lines and signature. `skim <command> --help` prints one command's help; a usage error prints that help, and an
-unknown command the closest name and the command list. Global options:
+lines and signature. `skim <command> --help` prints one command's help; a usage error, such as an option the
+command does not take, prints that help, and an unknown command the closest name and the command list. Global options:
 `--root <dir>`, `--json` (`{ title, confidence, caveats, next, citations, claims, data }`) and `--budget <tokens>`
 (at least 50, counted as UTF-16 units / 4 of all stdout; `--json` prints compact when indented it would not fit)
 to compact text and JSON output, keeping guards, "none" answers, claim statuses and path steps first and saying
@@ -546,7 +546,7 @@ question, how to read answers) as the server's instructions at initialization:
 | --- | --- | --- |
 | `skim_explore` | start here: a brief of the repo, a directory or a file; one symbol's context; or a search with the best matches' callers, callees and effects (`query`, `scope`, `depth` brief or deep) | `explore`, `overview`, `map`, `outline` |
 | `skim_discover` | where a name or text occurs: symbols, paths, code/comment/string lines | `discover`, `query symbol` |
-| `skim_context` | source, flow map, callers, callees and side effects of a target | `context` |
+| `skim_context` | source, flow map, callers, callees and side effects of a target; `brief`: guards, tests, peers, impact and unknowns before a change | `context` |
 | `skim_show` | numbered lines of files, ranges, symbols, sections, keys | `show` |
 | `skim_refs` | every reference to a symbol, grouped by file | `refs` |
 | `skim_trace` | `mode` callers, callees, path (`target` to `to`), deps (a file), contract (a symbol), surface (services under `target`) or graph (`level`, `format`) | `query callers\|callees\|path`, `deps`, `contract`, `surface`, `graph` |

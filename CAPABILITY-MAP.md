@@ -1,4 +1,4 @@
-# Capability Map: skim A–L (plan-mxswd3vm)
+# Capability Map: skim A–N (plan-mxswd3vm)
 
 One Rust executable, offline static analysis by default, SQLite FTS5 index (schema v1, fail closed), ten MCP tools.
 Each id has one spec in docs/specs/<id>.md; the map is the index of what exists. Dependencies point one way.
@@ -17,9 +17,11 @@ Each id has one spec in docs/specs/<id>.md; the map is the index of what exists.
 | j-modularity | Cargo crates at proven pure-core/host seams, one binary, acyclic | b-outliers … i-replay |
 | k-telemetry | opt-in local telemetry.db, allowlisted metadata, 30-day retention | — |
 | l-embeddings | consented local/remote embeddings, vectors.db, RRF fusion with lexical/graph | c-decisions, d-goal-rank |
+| m-cited-evidence | hash-verified citations, claim support, evidence kept under a budget, MCP reuse as references and deltas | f-targets-help |
+| n-loss-report | what a change lost, moved or left unclear, in blast, review, ci, report and skim_review | e-change-radar |
 
 Build order: a-testing → b-outliers → c-decisions → d-goal-rank → e-change-radar → f-targets-help → g-agent-bench →
-h-contract-surface → i-replay → j-modularity → k-telemetry → l-embeddings
+h-contract-surface → i-replay → j-modularity → k-telemetry → l-embeddings → m-cited-evidence → n-loss-report
 
 Shared contracts scheduled once before their consumers: the consent and trusted-endpoint owner (c-decisions) before
 d-goal-rank, e-change-radar and l-embeddings; the action trace (a-testing) before i-replay; the benchmark task format
