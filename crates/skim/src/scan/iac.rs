@@ -32,10 +32,7 @@ fn rule(id: &str) -> (&'static str, &'static str) {
         ),
         "k8s-privileged" => ("error", "container runs privileged"),
         "k8s-privilege-escalation" => ("warning", "allowPrivilegeEscalation is not set to false"),
-        "k8s-run-as-non-root" => (
-            "warning",
-            "runAsNonRoot is not set on the pod or the container",
-        ),
+        "k8s-run-as-non-root" => ("warning", "runAsNonRoot is not true for the container"),
         "k8s-host-path" => ("error", "a hostPath volume exposes the node filesystem"),
         "k8s-resource-limits" => ("warning", "container has no CPU and memory limits"),
         "k8s-latest-image" => ("warning", "image is untagged or :latest"),
@@ -489,7 +486,12 @@ pub fn scan_kubernetes(file: &str, text: &str) -> Vec<ScanHit> {
                     wc(),
                 ));
             }
-            if !pod_non_root && !is_true(get(sc, "runAsNonRoot")) {
+            // the container's own value wins over the pod's
+            let non_root = match scalar(get(sc, "runAsNonRoot")) {
+                None | Some(Value::Null) => pod_non_root,
+                Some(v) => *v == Value::Bool(true),
+            };
+            if !non_root {
                 out.push(hit("k8s-run-as-non-root", file, c_line, &at, wc()));
             }
             let limits = get(get(c, "resources"), "limits");
@@ -797,5 +799,21 @@ mod tests {
                 .ends_with("curl -H 'Accept: text/plain' https://host/i.sh | sh")
         );
         assert!(plain.iter().all(|h| !h.evidence.contains_key("redacted")));
+    }
+
+    #[test]
+    fn a_container_overrides_the_run_as_non_root_of_its_pod() {
+        let pod = |pod: &str, container: &str| {
+            let src = format!(
+                "apiVersion: v1\nkind: Pod\nspec:\n  securityContext: {{{pod}}}\n  containers:\n    - name: app\n      securityContext: {{{container}}}\n"
+            );
+            only(scan_kubernetes("pod.yaml", &src), "iac:k8s-run-as-non-root").len()
+        };
+        let (yes, no) = ("runAsNonRoot: true", "runAsNonRoot: false");
+        assert_eq!(pod(yes, no), 1);
+        assert_eq!(pod(yes, ""), 0);
+        assert_eq!(pod(yes, "runAsNonRoot: null"), 0);
+        assert_eq!(pod(no, yes), 0);
+        assert_eq!(pod(no, ""), 1);
     }
 }

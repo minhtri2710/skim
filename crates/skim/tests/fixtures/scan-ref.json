@@ -573,7 +573,7 @@
       "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
       "ruleId": "iac:k8s-run-as-non-root",
       "severity": "warning",
-      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "message": "runAsNonRoot is not true for the container: Deployment api container api",
       "location": {
        "file": "k8s/bad.yaml",
        "startLine": 13,
@@ -1290,7 +1290,7 @@
       "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
       "ruleId": "iac:k8s-run-as-non-root",
       "severity": "warning",
-      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "message": "runAsNonRoot is not true for the container: Deployment api container api",
       "location": {
        "file": "k8s/bad.yaml",
        "startLine": 13,
@@ -1987,7 +1987,7 @@
       "id": "950870e54ec52a52045e0812f40738472aec8bc1542f10870b7c9c3e69376d0a",
       "ruleId": "iac:k8s-run-as-non-root",
       "severity": "warning",
-      "message": "runAsNonRoot is not set on the pod or the container: Deployment api container api",
+      "message": "runAsNonRoot is not true for the container: Deployment api container api",
       "location": {
        "file": "k8s/bad.yaml",
        "startLine": 13,
