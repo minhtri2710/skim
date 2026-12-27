@@ -81,7 +81,7 @@ impl FromMatcher {
 fn escape_regex(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
-        if ".*+?^${}()|[]\\".contains(c) {
+        if ".*+?^${}()|[]\\-".contains(c) {
             out.push('\\');
         }
         out.push(c);
@@ -89,7 +89,9 @@ fn escape_regex(s: &str) -> String {
     out
 }
 
-/// A to.path or to.pathNot regex with $1..$9 replaced by from.path's groups, as literal text (dependency-cruiser's back-references).
+/// A to.path or to.pathNot regex with $1..$9 replaced by from.path's groups, as literal text (dependency-cruiser's
+/// back-references); after a backslash the dollar is itself. A group that is empty or took no part is the empty text,
+/// which a quantifier may follow.
 enum BackRef {
     Fixed(Rc<JsRegex>),
     Template(String, RefCell<HashMap<String, Rc<JsRegex>>>),
@@ -97,7 +99,7 @@ enum BackRef {
 
 impl BackRef {
     fn new(source: String) -> Self {
-        if !skim_core::re!(r"\$[1-9]").test(&source) {
+        if !skim_core::re!(r"^(?:[^\\]|\\[\s\S])*?\$[1-9]").test(&source) {
             return BackRef::Fixed(Rc::new(
                 JsRegex::new(&source, "").expect("validated regular expression"),
             ));
@@ -105,21 +107,37 @@ impl BackRef {
         BackRef::Template(source, RefCell::default())
     }
 
-    fn get(&self, groups: &[String]) -> Rc<JsRegex> {
+    /// Err when a group's text makes the expression invalid, such as [$1-9] with a group that ends in x.
+    fn get(&self, groups: &[String]) -> Result<Rc<JsRegex>, String> {
         match self {
-            BackRef::Fixed(re) => re.clone(),
+            BackRef::Fixed(re) => Ok(re.clone()),
             BackRef::Template(source, cache) => {
                 let key = groups.join("\0");
                 if let Some(re) = cache.borrow().get(&key) {
-                    return re.clone();
+                    return Ok(re.clone());
                 }
-                let text = skim_core::re!(r"\$([1-9])", "g").replace_with(source, |m| {
-                    let n: usize = m.get(1).unwrap_or_default().parse().unwrap_or(0);
-                    escape_regex(groups.get(n).map_or("", String::as_str))
-                });
-                let re = Rc::new(JsRegex::new(&text, "").expect("validated regular expression"));
+                let mut in_class = false;
+                let text =
+                    skim_core::re!(r"\\[\s\S]|[[\]]|\$([1-9])", "g").replace_with(source, |m| {
+                        let whole = m.get(0).unwrap_or_default();
+                        let Some(n) = m.get(1).and_then(|n| n.parse::<usize>().ok()) else {
+                            in_class = match whole.as_str() {
+                                "[" => true,
+                                "]" => false,
+                                _ => in_class,
+                            };
+                            return whole;
+                        };
+                        match groups.get(n).map_or("", String::as_str) {
+                            "" if !in_class => "(?:)".into(),
+                            group => escape_regex(group),
+                        }
+                    });
+                let re = Rc::new(JsRegex::new(&text, "").map_err(|e| {
+                    format!("{source} becomes the invalid regular expression {text} for the groups of from.path: {e}")
+                })?);
                 cache.borrow_mut().insert(key, re.clone());
-                re
+                Ok(re)
             }
         }
     }
@@ -139,17 +157,30 @@ impl PathMatcher {
         }
     }
 
-    fn test(&self, file: Option<&str>, groups: &[String]) -> bool {
-        if let Some(p) = &self.path {
-            match file {
-                Some(f) if p.get(groups).test(f) => {}
-                _ => return false,
-            }
-        }
-        !(self
-            .path_not
+    /// The condition with from.path's groups filled in.
+    fn with(&self, groups: &[String]) -> Result<Paths, String> {
+        let fill = |r: &Option<BackRef>| r.as_ref().map(|r| r.get(groups)).transpose();
+        Ok(Paths {
+            path: fill(&self.path)?,
+            path_not: fill(&self.path_not)?,
+        })
+    }
+}
+
+struct Paths {
+    path: Option<Rc<JsRegex>>,
+    path_not: Option<Rc<JsRegex>>,
+}
+
+impl Paths {
+    fn test(&self, file: Option<&str>) -> bool {
+        self.path
             .as_ref()
-            .is_some_and(|n| file.is_some_and(|f| n.get(groups).test(f))))
+            .is_none_or(|p| file.is_some_and(|f| p.test(f)))
+            && !self
+                .path_not
+                .as_ref()
+                .is_some_and(|n| file.is_some_and(|f| n.test(f)))
     }
 }
 
@@ -192,14 +223,14 @@ impl TargetMatcher {
         }
     }
 
-    fn test(&self, e: &ImportEdge, groups: &[String]) -> bool {
-        if !self.path.test(e.to_file.as_deref(), groups) {
-            return false;
+    fn test(&self, e: &ImportEdge, groups: &[String]) -> Result<bool, String> {
+        if !self.path.with(groups)?.test(e.to_file.as_deref()) {
+            return Ok(false);
         }
         if let Some(pkg) = &self.package
             && !e.to_package.as_deref().is_some_and(|p| pkg.test(p))
         {
-            return false;
+            return Ok(false);
         }
         let types = e.dependency_types();
         let has = |t: &String| types.contains(t);
@@ -212,21 +243,21 @@ impl TargetMatcher {
                 .as_ref()
                 .is_some_and(|ts| ts.iter().any(has))
         {
-            return false;
+            return Ok(false);
         }
         if self
             .could_not_resolve
             .is_some_and(|c| c != e.to_unresolved.is_some())
         {
-            return false;
+            return Ok(false);
         }
-        self.more_than_one.is_none_or(|m| {
+        Ok(self.more_than_one.is_none_or(|m| {
             m == (types
                 .iter()
                 .filter(|t| DECLARING.contains(&t.as_str()))
                 .count()
                 > 1)
-        })
+        }))
     }
 }
 
@@ -328,6 +359,11 @@ fn imports_of(store: &Store) -> Result<Vec<ImportEdge>, String> {
     Ok(import_edges(&store.import_facts().map_err(se)?))
 }
 
+/// A rule of the config whose back-reference gives no valid expression.
+fn in_rule(rule: &str) -> impl Fn(String) -> String + '_ {
+    move |e| format!("invalid .skim-rules.yaml: {rule}: to: {e}")
+}
+
 fn severity_of(v: &Value, key: &str) -> String {
     text(v, key).unwrap_or_else(|| "error".into())
 }
@@ -347,14 +383,24 @@ pub fn allowed_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Findi
         })
         .collect();
     let severity = config.rules().allowed_severity.as_str().to_owned();
-    let permitted = |e: &ImportEdge| {
-        rules
-            .iter()
-            .any(|(from, to)| from.groups(&e.from).is_some_and(|g| to.test(e, &g)))
+    let permitted = |e: &ImportEdge| -> Result<bool, String> {
+        for (i, (from, to)) in rules.iter().enumerate() {
+            if let Some(g) = from.groups(&e.from)
+                && to.test(e, &g).map_err(in_rule(&format!("allowed.{i}")))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
-    Ok(imports_of(store)?
+    let mut refused = Vec::new();
+    for e in imports_of(store)? {
+        if !permitted(&e)? {
+            refused.push(e);
+        }
+    }
+    Ok(refused
         .into_iter()
-        .filter(|e| !permitted(e))
         .map(|e| {
             let loc = e.location();
             FindingFact {
@@ -406,10 +452,13 @@ pub fn reachable_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Fin
             let Some(groups) = from.groups(start) else {
                 continue;
             };
+            let to = to
+                .with(&groups)
+                .map_err(in_rule(&format!("reachable rule \"{name}\"")))?;
             let found = chains(
                 &next,
                 start,
-                &|f| to.test(Some(f), &groups) && from.groups(f).is_none(),
+                &|f| to.test(Some(f)) && from.groups(f).is_none(),
                 &cond,
             );
             let mut targets: Vec<&String> = found.keys().collect();
@@ -520,7 +569,10 @@ pub fn forbidden_findings(store: &Store, config: &RulesConfig) -> Result<Vec<Fin
             let Some(groups) = from.groups(&e.from) else {
                 continue;
             };
-            if !to.test(e, &groups) {
+            if !to
+                .test(e, &groups)
+                .map_err(in_rule(&format!("forbidden rule \"{name}\"")))?
+            {
                 continue;
             }
             let loc = e.location();

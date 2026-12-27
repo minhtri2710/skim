@@ -75,7 +75,7 @@ fn contract(signature: &str) -> Option<String> {
                                     "{}{}{}",
                                     m.get(1).unwrap_or_default(),
                                     m.get(2).unwrap_or_default(),
-                                    p[m.end()..].trim()
+                                    p[m.get(0).unwrap_or_default().len()..].trim()
                                 ),
                                 None => p.trim().to_string(),
                             }
@@ -792,6 +792,10 @@ mod tests {
         assert_eq!(
             contract("<T extends (a: string) => void>(f: T, ...rest: string[]) => T").as_deref(),
             Some("<T extends (a: string) => void>(T, ...string[]) => T")
+        );
+        assert_eq!(
+            contract("(name:\u{a0}string) => void").as_deref(),
+            Some("(string) => void")
         );
         assert_eq!(contract("() => void"), None);
         assert_eq!(contract(""), None);

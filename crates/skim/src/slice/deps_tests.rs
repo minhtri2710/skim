@@ -437,3 +437,52 @@ fn a_declaration_without_a_body_has_no_unit_and_its_caller_keeps_its_evidence() 
         assert!(err.to_string().starts_with("no declaration for "), "{err}");
     }
 }
+
+/// The parameters of an interface method are read however its interface is written, and an index whose symbol the text
+/// does not hold there is still an error.
+#[test]
+fn go_interface_methods_are_read_where_they_stand_and_a_stale_index_is_an_error() {
+    let p = program(
+        "go-interface-params",
+        "a.go",
+        "package p\n\nimport \"fmt\"\n\ntype Own interface {\n\tA(x int) int\n\tB(x, y int); C()\n}\n\ntype One interface{ D(x int) }\n\ntype Emb interface {\n\tfmt.Stringer\n\tE(x int) error\n}\n\ntype Open interface { F(x int)\n\tG(x, y int) }\n\nfunc use(c interface{ H(x int) }) {\n\tc.H(1)\n}\n",
+    );
+    let view = SourceView::new(&p.ws, &p.store);
+    let symbols = p.store.list_symbols(Some(&p.file)).unwrap();
+    let read: Vec<(String, usize)> = symbols
+        .iter()
+        .filter(|s| s.name.len() == 1)
+        .map(|s| {
+            let params = view
+                .go_params(s)
+                .unwrap_or_else(|e| panic!("{}: {e}", s.id));
+            (s.name.clone(), params.unwrap().len())
+        })
+        .collect();
+    let want = [
+        ("A", 1),
+        ("B", 2),
+        ("C", 0),
+        ("D", 1),
+        ("E", 1),
+        ("F", 1),
+        ("G", 2),
+        ("H", 1),
+    ];
+    assert_eq!(read, want.map(|(n, k)| (n.to_string(), k)));
+    for name in ["Own.A", "Open.F"] {
+        let mut moved = p.symbol(name);
+        moved.range.start_col += 1;
+        let err = view.go_params(&moved).map(|_| ()).unwrap_err();
+        assert!(err.to_string().starts_with("no declaration for "), "{err}");
+    }
+    std::fs::write(p._dir.join("a.go"), format!("{}\n// edited\n", p.text)).unwrap();
+    let err = SourceView::new(&p.ws, &p.store)
+        .go_params(&p.symbol("Own.A"))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("changed since it was indexed"),
+        "{err}"
+    );
+}

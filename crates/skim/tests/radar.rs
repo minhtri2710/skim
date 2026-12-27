@@ -5213,3 +5213,59 @@ fn an_outside_type_is_read_only_through_an_import_of_the_option_types_package() 
         &log
     ));
 }
+
+/// Four of five peers without the effect are the default support of 0.8, as for every other kind of claim.
+#[test]
+fn an_effect_four_of_five_peers_lack_is_an_extra_effect() {
+    let root = TmpDir::canonical("radar-extra-effect");
+    let mut py =
+        String::from("import sqlite3\nfrom flask import Flask\n\napp = Flask(__name__)\n\n");
+    for h in &HANDLERS[..6] {
+        let body = if HANDLERS[..2].contains(h) {
+            format!("    return str(sqlite3.connect(\"x\").execute(\"SELECT * FROM {h}\"))\n")
+        } else {
+            format!("    return \"{h}\"\n")
+        };
+        py += &format!("@app.route(\"/{h}\")\ndef {h}():\n{body}\n");
+    }
+    write(&root, "app.py", &py);
+    let r = fresh(&root);
+    let mut got: Vec<(String, usize, usize)> = r
+        .candidates
+        .iter()
+        .filter(|c| c.kind == Kind::ExtraEffect)
+        .map(|c| (c.target.clone(), c.support, c.of))
+        .collect();
+    got.sort();
+    let mut want: Vec<(String, usize, usize)> = HANDLERS[..2]
+        .iter()
+        .map(|h| (format!("app.py:{h}"), 4, 5))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "{:#?}", r.candidates);
+}
+
+/// Handlers that call through an interface: its method has no body, and its parameters are read all the same.
+#[test]
+fn a_call_through_a_go_interface_does_not_end_the_report() {
+    let root = TmpDir::canonical("radar-go-interface");
+    write(&root, "go.mod", "module example.com/n\n\ngo 1.22\n");
+    let mut go = String::from(
+        "package main\n\nimport \"net/http\"\n\ntype Channel interface {\n\tRate() int\n\tSend(to string) error\n}\n\ntype Limiter interface{ Limit() int }\n\n",
+    );
+    for c in ["Mail", "Chat", "Push"] {
+        go += &format!(
+            "type {c} struct{{}}\n\nfunc ({c}) Rate() int {{ return len(\"{c}\") }}\n\nfunc ({c}) Send(to string) error {{ return nil }}\n\nfunc ({c}) Limit() int {{ return 1 }}\n\nfunc on{c}(w http.ResponseWriter, r *http.Request) {{\n\tvar c Channel = {c}{{}}\n\tvar l Limiter = {c}{{}}\n\tc.Rate()\n\tc.Send(\"{c}\")\n\tl.Limit()\n}}\n\n"
+        );
+    }
+    go += "func main() {\n\thttp.HandleFunc(\"/m\", onMail)\n\thttp.HandleFunc(\"/c\", onChat)\n\thttp.HandleFunc(\"/p\", onPush)\n}\n";
+    write(&root, "main.go", &go);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let out = support::skim(&root, &["radar", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains("main.go:Channel.Rate"),
+        "{}",
+        out.stdout
+    );
+}

@@ -9,7 +9,7 @@ use support::skim;
 const FILES: &[(&str, &str)] = &[
     (
         "a.py",
-        "import yaml, pickle\ndef a(s): return yaml.load(s)\ndef a2(s): return yaml.load(s, Loader=yaml.Loader)\ndef a3(s): return yaml.load(s, Loader=yaml.SafeLoader)\ndef a4(s): return yaml.safe_load(s)\ndef b(d): return pickle.loads(d)\ndef c(code): return eval(code)\ndef c2(): return eval(\"1+1\")\ndef d(r): r.set_cookie(\"sid\", \"x\", secure=False)\ndef d2(r): r.set_cookie(\"sid\", \"x\", secure=True, httponly=True)\ndef e(app): app.run(debug=True)\ndef e2(app): app.run(port=1)\ndef f(k, AES): return AES.new(k, AES.MODE_ECB)\ndef f2(k, AES): return AES.new(k, AES.MODE_GCM)\n",
+        "import yaml, pickle\ndef a(s): return yaml.load(s)\ndef a2(s): return yaml.load(s, Loader=yaml.Loader)\ndef a3(s): return yaml.load(s, Loader=yaml.SafeLoader)\ndef a4(s): return yaml.safe_load(s)\ndef b(d): return pickle.loads(d)\ndef c(code): return eval(code)\ndef c2(): return eval(\"1+1\")\ndef d(r): r.set_cookie(\"sid\", \"x\", secure=False)\ndef d2(r): r.set_cookie(\"sid\", \"x\", secure=True, httponly=True)\ndef e(app): app.run(debug=True)\ndef e2(app): app.run(port=1)\ndef f(k, AES): return AES.new(k, AES.MODE_ECB)\ndef f2(k, AES): return AES.new(k, AES.MODE_GCM)\ndef g(db): db.execute(f\"SELECT 1\")\ndef g2(db): db.execute(f\"SELECT '{{}}'\")\ndef g3(db, x): db.execute(f\"SELECT '{{' || {x}\")\ndef g4(db, x): db.execute(f\"SELECT * FROM \" + x)\n",
     ),
     (
         "b.ts",
@@ -21,11 +21,15 @@ const FILES: &[(&str, &str)] = &[
     ),
     (
         "C.java",
-        "import javax.crypto.Cipher;\nimport java.io.*;\nclass C {\n  void a() throws Exception { Cipher.getInstance(\"DES/ECB/PKCS5Padding\"); }\n  void b() throws Exception { Cipher.getInstance(\"AES/GCM/NoPadding\"); }\n  void d(InputStream in) throws Exception { new ObjectInputStream(in).readObject(); }\n}\n",
+        "import javax.crypto.Cipher;\nimport java.io.*;\nclass C {\n  void a() throws Exception { Cipher.getInstance(\"DES/ECB/PKCS5Padding\"); }\n  void b() throws Exception { Cipher.getInstance(\"AES/GCM/NoPadding\"); }\n  void d(InputStream in) throws Exception { new ObjectInputStream(in).readObject(); }\n  void e(String ecbName) throws Exception { Cipher.getInstance(ecbName); }\n  void f(String ecbMode) throws Exception { Cipher.getInstance(\"AES/\" + ecbMode); }\n  void g(String alg) throws Exception { Cipher.getInstance(alg + \"/ECB/PKCS5Padding\"); }\n}\n",
     ),
     (
         "d.go",
         "package main\nimport (\"crypto/des\"; \"crypto/rc4\"; \"crypto/aes\")\nfunc f(k []byte) { des.NewCipher(k); rc4.NewCipher(k); aes.NewCipher(k) }\n",
+    ),
+    (
+        "q.dart",
+        "void a(db) { db.rawQuery(\"SELECT 1 + 2\"); }\nvoid b(db, x) { db.rawQuery(\"SELECT * FROM t WHERE a = \" + x); }\nvoid c(db, x) { db.rawQuery('SELECT $x'); }\n",
     ),
     (
         "r.rb",
@@ -42,6 +46,11 @@ fn new_builtin_rules_flag_the_unsafe_form_and_not_the_safe_one() {
     }
     let run = skim(&root, &["check", "--format", "json"]);
     let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    // a message names no metavariable its rule leaves unbound
+    for f in json["data"]["findings"].as_array().unwrap() {
+        let message = f["message"].as_str().unwrap();
+        assert!(!message.contains("$E"), "{message}");
+    }
     let mut got: Vec<String> = json["data"]["findings"]
         .as_array()
         .unwrap()
@@ -68,6 +77,10 @@ fn new_builtin_rules_flag_the_unsafe_form_and_not_the_safe_one() {
         "insecure-cookie a.py:9",
         "insecure-cookie b.ts:12",
         "jwt-none-algorithm b.ts:14",
+        "sql-string-building a.py:17",
+        "sql-string-building a.py:18",
+        "sql-string-building q.dart:2",
+        "sql-string-building q.dart:3",
         "unsafe-deserialization a.py:2",
         "unsafe-deserialization a.py:3",
         "unsafe-deserialization a.py:6",
@@ -79,6 +92,7 @@ fn new_builtin_rules_flag_the_unsafe_form_and_not_the_safe_one() {
         "weak-cipher a.py:13",
         "weak-cipher b.ts:16",
         "weak-cipher C.java:4",
+        "weak-cipher C.java:9",
         "weak-cipher d.go:3",
         "weak-cipher d.go:3",
     ]

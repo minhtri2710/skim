@@ -527,29 +527,32 @@ fn options_of(language: &str, call: &str) -> Option<TextRead> {
     Some(r)
 }
 
-/// The parameter types of a Go function signature in order, and whether the last is variadic; None when the text is
-/// not a Go func signature. Names sharing a type (a, b int) each get it.
-fn go_parameters(signature: &str) -> Option<(Vec<String>, bool)> {
-    let rest = signature.strip_prefix("func")?.trim_start();
-    // a method's receiver comes first
-    let rest = if rest.starts_with('(') {
-        let close = rest.find(')')?;
-        &rest[close + 1..]
-    } else {
-        rest
+/// The parameter types of a Go function signature in order, and the text after the parameter list; None when the text
+/// is not a Go func signature. Names sharing a type (a, b int) each get it.
+fn go_parameters(signature: &str) -> Option<(Vec<String>, &str)> {
+    let rest = signature.strip_prefix("func")?;
+    // a method's receiver comes first: a name and the parameter list follow it, not a result type
+    let head = skim_core::re!(r"^\s*\([^()]*\)\s*(?!(?:chan|func)\b)[^\s()[\]{}.,*]+\s*(?=\()")
+        .exec(rest)
+        .and_then(|m| m.get(0))
+        .map_or(0, |m| m.len());
+    let rest = &rest[head..];
+    let (params, result) = argument_list("go", &rest[rest.find('(')? + 1..])?;
+    // the name before a parameter's type; a type of several words (chan int, func(int) error) starts with none
+    let name = |p: &str| {
+        skim_core::re!(r"^(?!(?:chan|func|interface|map|struct)\b)[^\s()[\]{}.,*<]+\s+(?=\S)")
+            .exec(p)
+            .and_then(|m| m.get(0))
+            .map(|m| m.len())
     };
-    let (params, _) = argument_list("go", &rest[rest.find('(')? + 1..])?;
-    let two = |p: &str| p.split_whitespace().count() > 1;
-    let named = params.iter().any(|p| two(p));
+    let named = params.iter().any(|p| name(p).is_some());
     let mut types: Vec<String> = Vec::with_capacity(params.len());
     let mut shared: Option<String> = None;
     for p in params.iter().rev() {
         let t = if !named {
-            p.trim().to_string()
-        } else if two(p) {
-            let t = p.trim()[p.trim().find(char::is_whitespace).unwrap_or(0)..]
-                .trim()
-                .to_string();
+            p.clone()
+        } else if let Some(n) = name(p) {
+            let t = p[n..].to_string();
             shared = Some(t.clone());
             t
         } else {
@@ -558,8 +561,7 @@ fn go_parameters(signature: &str) -> Option<(Vec<String>, bool)> {
         types.push(t);
     }
     types.reverse();
-    let variadic = types.last().is_some_and(|t| t.starts_with("..."));
-    Some((types, variadic))
+    Some((types, result))
 }
 
 /// What a Go parameter slot of a callee takes, by the index's facts about its type.
@@ -2362,7 +2364,7 @@ fn compare(
                 .iter()
                 .filter(|o| o.effects.contains_key(kind))
                 .count();
-            if reach as f64 > (1.0 - support) * others.len() as f64 {
+            if others.len() - reach < needed(others.len()) {
                 continue;
             }
             let mut x = claim(
@@ -2961,7 +2963,7 @@ mod tests {
                     "int".into(),
                     "...Option".into()
                 ],
-                true
+                " error"
             ))
         );
         // the call's arguments, from a parse of a function whose body is the text and the call on its last line

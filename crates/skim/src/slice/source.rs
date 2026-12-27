@@ -593,32 +593,38 @@ impl<'w> SourceView<'w> {
             .get(start - 1..end)
             .map(|l| l.join("\n"))
             .unwrap_or_default();
+        // the declaration that starts on a row at the symbol's column
+        fn at<'t>(
+            root: lang::tree::Node<'t>,
+            row: usize,
+            col: i64,
+        ) -> Option<lang::tree::Node<'t>> {
+            root.descendants_of_type(&["function_declaration", "method_declaration", "method_elem"])
+                .into_iter()
+                .find(|n| {
+                    let p = n.start_pos();
+                    p.row == row && p.column as i64 + 1 == col
+                })
+        }
+        let col = symbol.range.start_col;
         for (head, tail) in [
-            ("package p\n", ""),
-            ("package p\ntype p interface {\n", "\n}"),
+            ("package p\n", "\n"),
+            ("package p\ntype p interface {\n", "\n}\n"),
         ] {
             let above = head.matches('\n').count();
             let tree = lang::tree::parse("go", &format!("{head}{own}{tail}"))?;
             let root = tree.root();
-            let node = (!root.has_error())
-                .then(|| {
-                    root.descendants_of_type(&[
-                        "function_declaration",
-                        "method_declaration",
-                        "method_elem",
-                    ])
-                })
-                .into_iter()
-                .flatten()
-                .find(|n| {
-                    let p = n.start_pos();
-                    p.row == above && p.column as i64 + 1 == symbol.range.start_col
-                });
-            if let Some(n) = node {
+            if root.has_error() {
+                continue;
+            }
+            if let Some(n) = at(root, above, col) {
                 return Ok(Some(f(n, start as isize - above as isize - 1)));
             }
         }
         let tree = lang::tree::parse("go", &text.text)?;
+        if let Some(n) = at(tree.root(), start - 1, col) {
+            return Ok(Some(f(n, 0)));
+        }
         Ok(definition_node("go", tree.root(), symbol)?.map(|n| f(n, 0)))
     }
 

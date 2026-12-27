@@ -130,14 +130,10 @@ fn parse(file: &str, text: &str) -> Option<(P<tsrs_ast::SourceFile>, tsrs_core::
         return None;
     }
     let region = tsrs_core::arena::Region::new_scratch(64 << 10);
-    let (source, kind) = if skim_core::re!(r"^\.[cm]?[jt]s$").test(&ext) {
+    let (source, kind) = if skim_core::re!(r"^\.([cm]?[jt]s|[jt]sx)$").test(&ext) {
         (
             text.to_string(),
-            if skim_core::re!(r"^\.[cm]?ts$").test(&ext) {
-                ScriptKind::TS
-            } else {
-                ScriptKind::JS
-            },
+            tsrs_core::ensure_script_kind_from_file_name(file),
         )
     } else if ext == ".json" || (ext.is_empty() && skim_core::re!(r"^\s*[{[]").test(text)) {
         (text.to_string(), ScriptKind::JSON)

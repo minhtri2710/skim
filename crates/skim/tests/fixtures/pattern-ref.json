@@ -2497,7 +2497,7 @@
       "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
       "ruleId": "pattern:builtin/dynamic-eval",
       "severity": "error",
-      "message": "$E runs code built at run time: remove it or use a data format",
+      "message": "eval or new Function runs code built at run time: remove it or use a data format",
       "location": {
        "file": "src/other.ts",
        "startLine": 2,
@@ -2597,7 +2597,7 @@
       "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
       "ruleId": "pattern:builtin/dynamic-eval",
       "severity": "error",
-      "message": "$E runs code built at run time: remove it or use a data format",
+      "message": "eval or new Function runs code built at run time: remove it or use a data format",
       "location": {
        "file": "src/other.ts",
        "startLine": 2,
@@ -2692,7 +2692,7 @@
       "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
       "ruleId": "pattern:builtin/dynamic-eval",
       "severity": "error",
-      "message": "$E runs code built at run time: remove it or use a data format",
+      "message": "eval or new Function runs code built at run time: remove it or use a data format",
       "location": {
        "file": "src/other.ts",
        "startLine": 2,
@@ -2789,7 +2789,7 @@
       "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
       "ruleId": "pattern:builtin/dynamic-eval",
       "severity": "error",
-      "message": "$E runs code built at run time: remove it or use a data format",
+      "message": "eval or new Function runs code built at run time: remove it or use a data format",
       "location": {
        "file": "src/other.ts",
        "startLine": 2,
@@ -2889,7 +2889,7 @@
       "id": "b89ef94e9589ac3af55f08f954917febba61beb521377858d427fc877130cf14",
       "ruleId": "pattern:builtin/dynamic-eval",
       "severity": "error",
-      "message": "$E runs code built at run time: remove it or use a data format",
+      "message": "eval or new Function runs code built at run time: remove it or use a data format",
       "location": {
        "file": "src/other.ts",
        "startLine": 2,
