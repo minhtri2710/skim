@@ -13,32 +13,12 @@ use crate::rules::metrics::FUNCTION_KINDS;
 
 /// A Go func signature's contract: func(T1, ...T2) R. None without parameters or for text that is not one.
 pub(super) fn go_contract(signature: &str) -> Option<String> {
-    let (types, _) = super::super::go_parameters(signature)?;
-    if types.is_empty() {
-        return None;
-    }
-    let open = signature.find('(')?;
-    let mut depth = 0i32;
-    let mut close = None;
-    for (i, b) in signature.bytes().enumerate().skip(open) {
-        match b {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(i);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let result = signature[close? + 1..].trim();
-    Some(
-        format!("func({}) {result}", types.join(", "))
+    let (types, result) = super::super::go_parameters(signature)?;
+    (!types.is_empty()).then(|| {
+        format!("func({}) {}", types.join(", "), result.trim())
             .trim_end()
-            .to_string(),
-    )
+            .to_string()
+    })
 }
 
 /// A Python def's contract: (T1, T2=, *T3) -> R from its annotations. None when a parameter or the result has no
@@ -736,6 +716,23 @@ mod tests {
         assert_eq!(
             go_contract("func Run(a, b string) error").as_deref(),
             Some("func(string, string) error")
+        );
+        assert_eq!(
+            go_contract("func (s *Store) Put(a, b string) error").as_deref(),
+            Some("func(string, string) error")
+        );
+        assert_eq!(
+            go_contract("func On(func(int) error, chan<- int, map[string]chan int)").as_deref(),
+            Some("func(func(int) error, chan<- int, map[string]chan int)")
+        );
+        assert_eq!(
+            go_contract("func Each(f func(a int) error, in <-chan int) (n int, err error)")
+                .as_deref(),
+            Some("func(func(a int) error, <-chan int) (n int, err error)")
+        );
+        assert_eq!(
+            go_contract("func(int) error").as_deref(),
+            Some("func(int) error")
         );
         assert_eq!(go_contract("func Stop()"), None);
         assert_eq!(
