@@ -279,7 +279,8 @@ impl Host for System {
         let roots = match roots_of(root) {
             Ok(r) => r,
             Err(_) if self.watcher.is_some() => return false,
-            Err(_) => vec![PathBuf::from(root)],
+            // events name real paths
+            Err(_) => vec![std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root))],
         };
         if self.watcher.is_some() && roots == self.roots {
             return false;
@@ -393,6 +394,24 @@ mod tests {
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)
+    }
+
+    /// Events name real paths, so a root given through a symlink is watched by its real path also when the workspace
+    /// file cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_that_does_not_load_is_watched_at_its_real_root() {
+        let dir = TmpDir::canonical("watch-fallback-root");
+        let (real, link) = (dir.join("real"), dir.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("skim.workspace.yaml"), "projects: 1\n").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let link = link.to_str().unwrap();
+        assert!(roots_of(link).is_err());
+        let mut host = System::new(true);
+        host.follow(link, &|_| {});
+        assert_eq!(host.roots(), [real.clone()]);
+        assert!(ignored(&real.join(".skim/skim.db"), host.roots()));
     }
 
     #[test]
