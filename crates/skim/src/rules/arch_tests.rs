@@ -324,6 +324,39 @@ reachable:
 }
 
 #[test]
+fn back_references_are_literal_text_wherever_they_stand_and_an_escaped_dollar_is_none() {
+    let root = arch_fixture(
+        "backrefs",
+        r#"forbidden:
+  - name: other-initial
+    from: { path: "^src/features/([^/]+)/" }
+    to: { path: "^src/features/[^$1]/" }
+  - name: escaped
+    from: { path: "^src/(none/)?features/my-app/" }
+    to: { path: '^src/(price\$1)[.]ts$' }
+"#,
+    );
+    write(
+        &root,
+        "src/features/my-app/index.ts",
+        "import { p } from \"../../price$1\";\nimport { b } from \"../b/index\";\nexport const m = [p, b];\n",
+    );
+    write(&root, "src/price$1.ts", "export const p = 1;\n");
+    let at = |rule: &str| -> Vec<String> {
+        lines(&root, rule)
+            .iter()
+            .filter(|l| l.contains("my-app"))
+            .map(|l| l.split(' ').nth(1).unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        at("forbidden:other-initial"),
+        ["src/features/my-app/index.ts:2"]
+    );
+    assert_eq!(at("forbidden:escaped"), ["src/features/my-app/index.ts:1"]);
+}
+
+#[test]
 fn no_circular_names_the_shortest_cycle_through_each_member_and_the_shared_imports() {
     let root = arch_fixture("ring", "");
     let rules = std::fs::read_to_string(root.join(".skim-rules.yaml"))

@@ -81,7 +81,7 @@ impl FromMatcher {
 fn escape_regex(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
-        if ".*+?^${}()|[]\\".contains(c) {
+        if ".*+?^${}()|[]\\-".contains(c) {
             out.push('\\');
         }
         out.push(c);
@@ -89,7 +89,8 @@ fn escape_regex(s: &str) -> String {
     out
 }
 
-/// A to.path or to.pathNot regex with $1..$9 replaced by from.path's groups, as literal text (dependency-cruiser's back-references).
+/// A to.path or to.pathNot regex with $1..$9 replaced by from.path's groups, as literal text (dependency-cruiser's
+/// back-references); after a backslash the dollar is itself.
 enum BackRef {
     Fixed(Rc<JsRegex>),
     Template(String, RefCell<HashMap<String, Rc<JsRegex>>>),
@@ -97,7 +98,7 @@ enum BackRef {
 
 impl BackRef {
     fn new(source: String) -> Self {
-        if !skim_core::re!(r"\$[1-9]").test(&source) {
+        if !skim_core::re!(r"^(?:[^\\]|\\[\s\S])*?\$[1-9]").test(&source) {
             return BackRef::Fixed(Rc::new(
                 JsRegex::new(&source, "").expect("validated regular expression"),
             ));
@@ -113,8 +114,10 @@ impl BackRef {
                 if let Some(re) = cache.borrow().get(&key) {
                     return re.clone();
                 }
-                let text = skim_core::re!(r"\$([1-9])", "g").replace_with(source, |m| {
-                    let n: usize = m.get(1).unwrap_or_default().parse().unwrap_or(0);
+                let text = skim_core::re!(r"\\[\s\S]|\$([1-9])", "g").replace_with(source, |m| {
+                    let Some(n) = m.get(1).and_then(|n| n.parse::<usize>().ok()) else {
+                        return m.get(0).unwrap_or_default();
+                    };
                     escape_regex(groups.get(n).map_or("", String::as_str))
                 });
                 let re = Rc::new(JsRegex::new(&text, "").expect("validated regular expression"));
