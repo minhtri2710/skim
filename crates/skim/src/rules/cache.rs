@@ -11,7 +11,7 @@ use skim_core::js::{self, Value};
 use skim_core::model::sha256;
 
 /// Bump when a cached phase's output changes for unchanged input, so every file is analyzed again once.
-const CHECK_CACHE_VERSION: u32 = 3;
+const CHECK_CACHE_VERSION: u32 = 4;
 
 /// Findings of a per-file phase, and the files it analyzed because their results were not cached.
 #[derive(Debug, Default)]

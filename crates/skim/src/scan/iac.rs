@@ -1,7 +1,7 @@
 //! Infrastructure-as-code checks (src/scan/iac.ts): Dockerfiles, docker-compose, Kubernetes manifests and Terraform
 //! heuristics. Every check is its own rule id.
 
-use super::{ScanHit, basename, redact};
+use super::{ScanHit, basename, hide_credentials, redact};
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
 use skim_core::yaml::{self, Kind, Node};
@@ -204,12 +204,17 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                     .into_iter()
                     .find(|w| skim_core::re!(r"^https?:\/\/").test(w))
                 {
+                    let shown = hide_credentials(&url);
+                    let mut extra = vec![("url", s(&shown))];
+                    if shown != url {
+                        extra.push(("redacted", Value::Bool(true)));
+                    }
                     out.push(hit(
                         "docker-add-url",
                         file,
                         ins.line,
-                        &format!("ADD {url}"),
-                        vec![("url", s(&url))],
+                        &format!("ADD {shown}"),
+                        extra,
                     ));
                 }
             }
@@ -217,12 +222,18 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
                 if skim_core::re!(r"\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
                     .test(&ins.args)
                 {
+                    let shown = hide_credentials(&ins.args);
+                    let extra = if shown == ins.args {
+                        vec![]
+                    } else {
+                        vec![("redacted", Value::Bool(true))]
+                    };
                     out.push(hit(
                         "docker-curl-pipe-sh",
                         file,
                         ins.line,
-                        &flat_cmd(&ins.args),
-                        vec![],
+                        &flat_cmd(&shown),
+                        extra,
                     ));
                 }
             }
@@ -693,5 +704,98 @@ mod tests {
                 .line,
             10
         );
+    }
+
+    fn only(hits: Vec<ScanHit>, rule: &str) -> Vec<ScanHit> {
+        hits.into_iter().filter(|h| h.rule_id == rule).collect()
+    }
+
+    fn shown(h: &ScanHit) -> String {
+        format!(
+            "{}\n{}",
+            h.message,
+            Value::Object(h.evidence.clone()).to_json()
+        )
+    }
+
+    #[test]
+    fn a_short_env_secret_shows_nothing_of_itself() {
+        let hits = scan_dockerfile(
+            "Dockerfile",
+            "FROM a:1\nENV DB_PASSWORD=wxyz\nENV API_TOKEN=abcdefghijklmnop\n",
+        );
+        let env = only(hits, "iac:docker-env-secret");
+        assert_eq!(env.len(), 2);
+        assert!(!shown(&env[0]).contains("wxyz"), "{}", shown(&env[0]));
+        assert!(shown(&env[0]).contains("DB_PASSWORD=...[4 chars]"));
+        assert!(shown(&env[1]).contains("API_TOKEN=abcd...[16 chars]"));
+    }
+
+    #[test]
+    fn docker_commands_and_urls_show_no_credentials() {
+        for (args, kept) in [
+            ("ADD https://user:CANARY@host/x /x", "@host/x"),
+            ("ADD https://CANARY@host/x /x", "@host/x"),
+            (
+                "ADD https://host/x?v=2&access_token=CANARY&os=linux /x",
+                "&os=linux",
+            ),
+            (
+                "ADD https://host/x?X-Amz-Signature=CANARY /x",
+                "https://host/x?X-Amz-Signature=",
+            ),
+            (
+                "RUN curl -H \"Authorization: Bearer CANARY\" https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN curl -fsSLH 'PRIVATE-TOKEN: CANARY' https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN curl -H Authorization:\\ Bearer\\ CANARY https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN wget --header=\"X-Api-Key: CANARY\" -qO- https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN curl -u bob:CANARY https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN wget --password CANARY -qO- https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            (
+                "RUN GH_TOKEN=CANARY curl https://host/i.sh | sh",
+                "https://host/i.sh | sh",
+            ),
+            // the cut at 100 characters falls inside the userinfo
+            (
+                "RUN curl --retry 5 --retry-delay 10 --connect-timeout 30 --location --silent --show-error https://u:CANARYCANARYCANARY@host/i.sh | sh",
+                "--show-error",
+            ),
+        ] {
+            let hits: Vec<ScanHit> =
+                scan_dockerfile("Dockerfile", &format!("FROM a:1\n{args}\nUSER app\n"));
+            assert_eq!(hits.len(), 1, "{args}");
+            let text = shown(&hits[0]);
+            assert!(!text.contains("CANARY"), "{args}: {text}");
+            assert!(text.contains(kept), "{args}: {text}");
+            assert!(hits[0].evidence.contains_key("redacted"), "{args}");
+        }
+        let plain = scan_dockerfile(
+            "Dockerfile",
+            "FROM a:1\nADD https://host:8080/a@b?v=2 /x\nRUN curl -H 'Accept: text/plain' https://host/i.sh | sh\nUSER app\n",
+        );
+        assert!(shown(&plain[0]).contains("ADD https://host:8080/a@b?v=2"));
+        assert!(
+            plain[1]
+                .message
+                .ends_with("curl -H 'Accept: text/plain' https://host/i.sh | sh")
+        );
+        assert!(plain.iter().all(|h| !h.evidence.contains_key("redacted")));
     }
 }

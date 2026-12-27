@@ -8,6 +8,7 @@ pub mod run;
 pub mod secrets;
 
 use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
 use skim_core::model::{FindingFact, Location, finding_id};
 
 /// A scanner match before it becomes a finding.
@@ -49,13 +50,38 @@ pub fn hit_to_finding(h: &ScanHit) -> FindingFact {
     }
 }
 
-/// "AKIA...[20 chars]": the first 4 characters and the length, never more of the value.
+/// "AKIA...[20 chars]": the length and the first 4 characters, which a value under 16 characters does not show.
 pub fn redact(value: &str) -> String {
-    format!(
-        "{}...[{} chars]",
-        js::slice_utf16(value, 0, 4),
-        js::utf16_len(value)
-    )
+    let len = js::utf16_len(value);
+    let shown = if len < 16 { 0 } else { 4 };
+    format!("{}...[{len} chars]", js::slice_utf16(value, 0, shown))
+}
+
+/// A shell command or URL without its credentials: URL userinfo, values of credential-named parameters, variables and
+/// options, credential headers and user:password options.
+pub fn hide_credentials(text: &str) -> String {
+    const VALUE: &str = r#"(?:"[^"]*"|'[^']*'|[^\s"'&#;]+)"#;
+    const NAME: &str = "(?:auth|cookie|credential|key|passw|pwd|secret|token)";
+    static RES: std::sync::LazyLock<[JsRegex; 5]> = std::sync::LazyLock::new(|| {
+        [
+            r#"(:\/\/)[^\/?#\s"'`]*(?=@)"#.to_string(),
+            // a quoted header ends at its quote, an unquoted one at a space that is not escaped
+            format!(r#"(\s(?:-\w*H|--header)[=\s\\$]*(["'])[\w-]*{NAME}[\w-]*\s*:\s*)(?:\\.|(?!\2).)+"#),
+            format!(r#"(\s(?:-\w*H|--header)[=\s]*[\w-]*{NAME}[\w-]*:)(?:\\.|[^\s"'\\])+"#),
+            format!(
+                r#"((?:^|[\s?&#;"'])[\w.-]*(?:(?:auth|credential|passw|pwd|secret|signature|token)[\w.-]*|key|sig)=){VALUE}"#
+            ),
+            format!(
+                r#"(\s(?:(?:-\w*u|--(?:proxy-)?user)[=\s]*(?=\S*:)|--[\w-]*password\s+|--oauth2-bearer\s+)){VALUE}"#
+            ),
+        ]
+        .map(|re| JsRegex::new(&re, "gi").unwrap())
+    });
+    RES.iter().fold(text.to_string(), |text, re| {
+        re.replace_with(&text, |m| {
+            format!("{}[redacted]", m.get(1).unwrap_or_default())
+        })
+    })
 }
 
 /// Shannon entropy in bits per character (code point).
