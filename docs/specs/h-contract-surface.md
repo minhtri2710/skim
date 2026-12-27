@@ -7,7 +7,7 @@
   - Impact: transitive callers (default depth, across route and topic links), their files, other services, and entry points reaching it.
   - Effects: own and transitive with the call path, and the not-idempotent count.
   - Entry points reaching it, direct callers, calls (project symbols, with the link kind when crossing a service), external modules.
-  - Tests: callers whose file matches `testFiles`.
+  - Tests: callers whose file matches `testFiles`. When any are listed, the section title (JSON: `tests.note`) says that reaching the symbol is no proof they would fail if it broke; `skim context --brief` takes the section over.
   - Unknown: unresolved calls, effects whose target is not read from source, and tests when no indexed file matches `testFiles` (unknown, not "none").
 - `skim surface [--scope dir]` / `skim_trace mode=surface [target=dir]` (crates/skim/src/nav/surface.rs). Per service (or the root project when there are none):
   - serves: one row per method and path, with its handlers, where an API spec declares it and whether it is deprecated;

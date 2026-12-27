@@ -245,6 +245,49 @@ fn every_budget_bounds_the_brief_on_both_surfaces_and_keeps_the_signature_or_say
     assert_eq!(mcp.finish(), 0);
 }
 
+/// Reaching a function is not testing it: the note is said once, and stays with the list under every budget.
+#[test]
+fn listed_reaching_tests_are_said_to_be_no_proof_under_every_budget() {
+    let root = project("reach-note");
+    let note = "reaching it is no proof they would fail if it broke";
+    let listed = "savesIt (depth 1)";
+    for command in [
+        vec!["contract", "src/store.ts:save"],
+        vec!["context", "src/store.ts:save", "--brief"],
+    ] {
+        let mut outlived = false;
+        for json in [false, true] {
+            let mut args = command.clone();
+            if json {
+                args.push("--json");
+            }
+            let whole = skim(&root, &args).stdout;
+            assert!(whole.contains(listed), "{args:?}: {whole}");
+            assert_eq!(whole.matches(note).count(), 1, "{args:?}: {whole}");
+            for share in [40, 60, 70, 80, 90, 97] {
+                let budget = (tokens(&whole) * share / 100).max(50);
+                let b = budget.to_string();
+                let mut args = args.clone();
+                args.extend(["--budget", &b]);
+                let cut = skim(&root, &args).stdout;
+                assert!(tokens(&cut) <= budget, "{args:?}: {cut}");
+                assert!(
+                    !cut.contains(listed) || cut.contains(note),
+                    "{args:?}: {cut}"
+                );
+                outlived |= cut != whole && cut.contains(listed);
+            }
+        }
+        assert!(outlived, "{command:?}: no cut answer kept the list");
+    }
+    // no test listed, nothing to qualify
+    let none = skim(&root, &["contract", "src/server.ts:unguarded"]).stdout;
+    assert!(
+        none.contains("## Tests (0)") && !none.contains(note),
+        "{none}"
+    );
+}
+
 #[test]
 fn an_edited_file_is_cited_as_it_is_now() {
     let root = project("brief-edit");

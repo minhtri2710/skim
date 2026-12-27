@@ -24,6 +24,10 @@ fn strs(v: &[String]) -> Value {
     Value::Array(v.iter().cloned().map(Value::String).collect())
 }
 
+/// Said wherever reaching tests are listed, in the section's title and beside the list in the data, so a budget that
+/// keeps the list keeps it.
+const REACH_NOTE: &str = "reaching it is no proof they would fail if it broke";
+
 fn file_of(id: &str) -> &str {
     &id[..id.find('#').unwrap_or(id.len())]
 }
@@ -319,7 +323,11 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
             ..Section::default()
         },
         Section {
-            title: format!("Tests ({})", test_callers.len()),
+            title: if test_callers.is_empty() {
+                "Tests (0)".into()
+            } else {
+                format!("Tests ({}): {REACH_NOTE}", test_callers.len())
+            },
             lines: test_lines,
             priority: 1,
             essential: false,
@@ -377,6 +385,16 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
             },
         ));
     }
+    let mut tests_data = vec![
+        (
+            "reaching",
+            capped_data(test_callers.iter().map(|x| st(x.clone())).collect()),
+        ),
+        ("indexedTestFiles", Value::Number(indexed_tests as f64)),
+    ];
+    if !test_callers.is_empty() {
+        tests_data.push(("note", st(REACH_NOTE)));
+    }
     Ok(Packet {
         title: format!("contract of {target}"),
         sections,
@@ -402,10 +420,7 @@ pub fn contract(ctx: &NavContext, text: &str) -> Result<Packet> {
             ("external", capped_data(external.iter().map(|(m, n)| obj(vec![("module", st(m.clone())), ("names", strs(n))])).collect())),
             ("effects", capped_data(effects.iter().map(|x| st(x.clone())).collect())),
             ("nonIdempotentEffects", Value::Number(non_idempotent as f64)),
-            ("tests", obj(vec![
-                ("reaching", capped_data(test_callers.iter().map(|x| st(x.clone())).collect())),
-                ("indexedTestFiles", Value::Number(indexed_tests as f64)),
-            ])),
+            ("tests", obj(tests_data)),
             ("unknown", capped_data(unknown.iter().map(|x| st(x.clone())).collect())),
         ]),
     })
