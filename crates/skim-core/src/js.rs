@@ -308,7 +308,8 @@ pub fn utf8_lossy(b: &[u8]) -> String {
 /// Date.prototype.toString in the local time zone: "Fri Dec 14 2001 07:00:00 GMT+0700 (<zone>)".
 /// The zone name is the C library's abbreviation; JS engines print an ICU display name there.
 pub fn date_to_string(t: f64) -> String {
-    if t.is_nan() {
+    // the time range of a Date, which NaN is outside of too
+    if !(-8.64e15..=8.64e15).contains(&t) {
         return "Invalid Date".into();
     }
     let secs = (t / 1000.0).floor() as libc::time_t;
@@ -656,7 +657,8 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
     if !x.is_finite() || x.abs() >= 1e21 {
         return number_to_string(x);
     }
-    let exact = format!("{:.1100}", x.abs());
+    // a double has at most 1074 fraction digits; one more than asked for decides the rounding
+    let exact = format!("{:.*}", 1100.max(digits + 1), x.abs());
     let (int, frac) = exact.split_once('.').expect("fraction digits");
     let (kept, rest) = frac.split_at(digits);
     let mut digits_vec: Vec<u8> = format!("{int}{kept}").bytes().collect();
@@ -756,6 +758,30 @@ mod tests {
             iso_date(date_utc(20000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)),
             "+020000-01-01T00:00:00.000Z"
         );
+    }
+
+    #[test]
+    fn dates_outside_the_time_range_print_invalid() {
+        for t in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e300,
+            8.64e15 + 1.0,
+        ] {
+            assert_eq!(date_to_string(t), "Invalid Date", "{t}");
+        }
+        assert!(date_to_string(8.64e15).contains(" 275760 "));
+    }
+
+    #[test]
+    fn to_fixed_takes_more_digits_than_a_double_has() {
+        for digits in [1099, 1100, 1500] {
+            assert_eq!(
+                to_fixed(-0.5, digits),
+                format!("-0.5{}", "0".repeat(digits - 1))
+            );
+        }
     }
 
     #[test]
