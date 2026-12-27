@@ -5244,3 +5244,28 @@ fn an_effect_four_of_five_peers_lack_is_an_extra_effect() {
     want.sort();
     assert_eq!(got, want, "{:#?}", r.candidates);
 }
+
+/// Handlers that call through an interface: its method has no body, and its parameters are read all the same.
+#[test]
+fn a_call_through_a_go_interface_does_not_end_the_report() {
+    let root = TmpDir::canonical("radar-go-interface");
+    write(&root, "go.mod", "module example.com/n\n\ngo 1.22\n");
+    let mut go = String::from(
+        "package main\n\nimport \"net/http\"\n\ntype Channel interface {\n\tRate() int\n\tSend(to string) error\n}\n\ntype Limiter interface{ Limit() int }\n\n",
+    );
+    for c in ["Mail", "Chat", "Push"] {
+        go += &format!(
+            "type {c} struct{{}}\n\nfunc ({c}) Rate() int {{ return len(\"{c}\") }}\n\nfunc ({c}) Send(to string) error {{ return nil }}\n\nfunc ({c}) Limit() int {{ return 1 }}\n\nfunc on{c}(w http.ResponseWriter, r *http.Request) {{\n\tvar c Channel = {c}{{}}\n\tvar l Limiter = {c}{{}}\n\tc.Rate()\n\tc.Send(\"{c}\")\n\tl.Limit()\n}}\n\n"
+        );
+    }
+    go += "func main() {\n\thttp.HandleFunc(\"/m\", onMail)\n\thttp.HandleFunc(\"/c\", onChat)\n\thttp.HandleFunc(\"/p\", onPush)\n}\n";
+    write(&root, "main.go", &go);
+    assert_eq!(support::skim(&root, &["index"]).code, 0);
+    let out = support::skim(&root, &["radar", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains("main.go:Channel.Rate"),
+        "{}",
+        out.stdout
+    );
+}
