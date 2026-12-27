@@ -560,10 +560,11 @@ pub fn resolve_with_lsp(
     Ok(result)
 }
 
-/// Drops entries whose source file is no longer in the workspace; returns true if anything was removed.
+/// Drops entries of the project's files that are gone; the cache is the workspace's, so those of its other projects
+/// stay. Returns true if anything was removed.
 fn prune_cache(cache: &mut Cache, p: &LspProject) -> bool {
     let before = cache.len();
-    cache.retain(|file, _| (p.content_hash)(file).is_some());
+    cache.retain(|file, _| (p.abs_path)(file).is_err() || (p.content_hash)(file).is_some());
     cache.len() != before
 }
 
@@ -1000,27 +1001,39 @@ mod tests {
         let cache_path = tmp.join(SKIM_DIR).join(CACHE_FILE);
         let mut initial = Cache::new();
         initial.insert(
-            "gone.py".to_string(),
+            "app/gone.py".to_string(),
             ("k-gone".to_string(), js::Object::new()),
         );
         initial.insert(
-            "keep.py".to_string(),
+            "app/keep.py".to_string(),
             ("k-keep".to_string(), js::Object::new()),
+        );
+        initial.insert(
+            "other/main.py".to_string(),
+            ("k-other".to_string(), js::Object::new()),
         );
         write_cache(&cache_path, &initial).unwrap();
 
         let p = LspProject {
             root: &root,
-            abs_path: &|f| Ok(format!("{root}/{f}")),
+            abs_path: &|f| {
+                f.strip_prefix("app/")
+                    .map(|rest| format!("{root}/{rest}"))
+                    .ok_or_else(|| format!("not a file of this project: {f}"))
+            },
             from_absolute: &|_| None,
             symbols: &|_| Ok(Vec::new()),
-            content_hash: &|f| (f == "keep.py").then(|| "h-keep".to_string()),
+            content_hash: &|f| (f == "app/keep.py").then(|| "h-keep".to_string()),
             language: &|_| Some("python"),
         };
         let mut loaded = read_cache(&cache_path);
         assert!(prune_cache(&mut loaded, &p));
-        assert!(!loaded.contains_key("gone.py"));
-        assert!(loaded.contains_key("keep.py"));
+        assert!(!loaded.contains_key("app/gone.py"));
+        assert!(loaded.contains_key("app/keep.py"));
+        assert!(
+            loaded.contains_key("other/main.py"),
+            "another project's entry stays"
+        );
         // A second prune with no deleted files is clean.
         assert!(!prune_cache(&mut loaded, &p));
     }
