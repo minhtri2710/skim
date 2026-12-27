@@ -85,6 +85,12 @@ pub fn is_typescript_family(lang: Option<&str>) -> bool {
     matches!(lang, Some("typescript" | "javascript"))
 }
 
+/// The languages whose every call without a target is recorded as unresolved, unless it is known to be external or
+/// builtin: only there can an answer say that all calls are resolved. A TS/JS call of a parameter leaves no trace.
+pub fn records_unresolved(lang: Option<&str>) -> bool {
+    matches!(lang, Some("go" | "python"))
+}
+
 pub fn is_syntax_language(lang: Option<&str>) -> bool {
     matches!(lang, Some(l) if SYNTAX.contains(&l))
 }

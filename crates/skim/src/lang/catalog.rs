@@ -19,6 +19,8 @@ pub struct CallView<'a> {
     pub receiver_module: Option<&'a str>,
     /// Declared or inferred type name of the receiver, when known.
     pub receiver_type: Option<&'a str>,
+    /// Member of the external module the call goes to, when known: "Get" or "Client.Get" in net/http.
+    pub external: Option<&'a str>,
     /// External modules the file imports.
     pub modules: &'a [String],
     pub args: &'a [Arg],
@@ -471,6 +473,18 @@ fn go_http(c: &CallView) -> Option<Vec<SinkMatch>> {
             .and_then(|m| m.str.clone())
             .or_else(|| method_in(&m.map(|m| m.text.clone()).unwrap_or_default()));
         return one(http_match(method.as_deref(), arg_value(url)));
+    }
+    // a request is sent by the package or a client, which no function or field of net/http returns; a struct that
+    // embeds one of its types has no member but its own type
+    let sends = match c.external {
+        Some(to) => matches!(
+            to.rsplit_once('.'),
+            None | Some(("Client" | "DefaultClient", _))
+        ),
+        None => c.receiver_type.is_some(),
+    };
+    if !sends {
+        return None;
     }
     let method = if c.callee == "PostForm" {
         "post".to_string()

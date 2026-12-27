@@ -47,6 +47,218 @@ fn go_import_is_named_by_the_package_clause() {
     assert!(!run("go-no", "other").contains("util/v2/u.go:Run"));
 }
 
+#[test]
+fn go_atomic_pointer_load_gives_the_type_it_points_to() {
+    let main = "package app\n\nimport (\n\t\"sync/atomic\"\n\n\t\"example.com/app/src/rule\"\n)\n\ntype Hooks struct{}\n\nfunc (h *Hooks) Apply() {}\n\ntype State struct {\n\trules atomic.Pointer[rule.Set]\n\thooks atomic.Pointer[Hooks]\n}\n\ntype Sink struct{ s *State }\n\nfunc (k *Sink) Rules() {\n\tset := k.s.rules.Load()\n\tset.Apply()\n}\n\nfunc (k *Sink) Hooks() { k.s.hooks.Load().Apply() }\n\nfunc (k *Sink) Swapped() { k.s.rules.Swap(nil).Apply() }\n";
+    let rule = "package rule\n\ntype Set struct{}\n\nfunc (s *Set) Apply() {}\n";
+    let root = project(
+        "go-atomic",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/app.go", main),
+            ("src/rule/rule.go", rule),
+        ],
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/rule/rule.go:Set.Apply"),
+        ["src/app.go:Sink.Rules"]
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/app.go:Hooks.Apply"),
+        ["src/app.go:Sink.Hooks"]
+    );
+    // a type of that name in another package is not the standard library's
+    let own = main.replace("sync/atomic", "example.com/vendored/atomic");
+    std::fs::write(root.join("src/app.go"), own).unwrap();
+    assert!(listed(&root, "callers", "src/rule/rule.go:Set.Apply").is_empty());
+}
+
+#[test]
+fn go_function_literals_bind_their_parameters() {
+    let root = project(
+        "go-literal",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "src/a.go",
+                "package app\n\nimport \"io\"\n\ntype A struct{}\n\nfunc (a *A) Run() {}\n\ntype B struct{}\n\nfunc (b *B) Run() {}\n\ntype Log struct{}\n\nfunc (l *Log) Write(p []byte) {}\n\nfunc each(f any) {}\n\nfunc shadowed(x *A) { each(func(x *B) { x.Run() }) }\n\nfunc after(x *A) {\n\teach(func(x *B) {})\n\tx.Run()\n}\n\nfunc nested(x *A) { each(func(y *B) { each(func(z int) { y.Run() }) }) }\n\nfunc unnamed(x *A) { each(func(*B, int) { x.Run() }) }\n\nfunc blank(x *A) { each(func(_ *B) { x.Run() }) }\n\nfunc external() { each(func(w io.Writer) { w.Write(nil) }) }\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/a.go:A.Run"),
+        ["src/a.go:after", "src/a.go:blank", "src/a.go:unnamed"]
+    );
+    assert_eq!(
+        listed(&root, "callers", "src/a.go:B.Run"),
+        ["src/a.go:nested", "src/a.go:shadowed"]
+    );
+    // the only Write of the project is not the writer's
+    assert!(listed(&root, "callers", "src/a.go:Log.Write").is_empty());
+}
+
+const OPEN_GO: &str = "package app\n\nimport (\n\t\"slices\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\n\t\"example.com/other/lib\"\n)\n\ntype Set struct{ hook func() }\n\nfunc (s *Set) Apply() {}\n\nfunc (s *Set) String() string { return \"\" }\n\nvar pool atomic.Pointer[Set]\n\nvar ready = func() {}\n\nfunc direct(s *Set) { s.Apply() }\n\nfunc stored() {\n\told := pool.Swap(nil)\n\told.Apply()\n}\n\nfunc third() { lib.Get().Apply() }\n\nfunc generic(all []*Set) { slices.MaxFunc(all, nil).Apply() }\n\nfunc param(ready func(), direct func()) { direct() }\n\nfunc field(s *Set) { s.hook() }\n\nfunc global() { ready() }\n\nfunc element(all []func()) { all[0]() }\n\nfunc made() func() { return nil }\n\nfunc result() { made()() }\n\nfunc known(b *strings.Builder, mu *sync.Mutex) string {\n\tmu.Lock()\n\tdone := func() { mu.Unlock() }\n\tdefer done()\n\tfunc() {}()\n\tb.Reset()\n\t_ = []byte(b.String())\n\treturn string(rune(len(b.String())))\n}\n\nfunc absent(v any) { v.(interface{ Nowhere() }).Nowhere() }\n";
+
+/// The Unknown lines of contract that are about calls.
+fn open_calls(root: &Path, target: &str) -> Vec<String> {
+    let run = skim(root, &["contract", target]);
+    assert_eq!(run.code, 0, "{target}: {}", run.stderr);
+    let (_, unknown) = run.stdout.split_once("## Unknown").unwrap();
+    unknown
+        .lines()
+        .filter(|l| l.starts_with("call ") || l.starts_with("none"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn go_calls_that_may_reach_the_project_are_said_to_be_unknown() {
+    let root = project(
+        "go-open",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", OPEN_GO),
+            ("src/a_test.go", "package app\n"),
+        ],
+    );
+    let value =
+        |name: &str, line: i64| format!("call {name} at line {line} goes through a function value");
+    let cases = [
+        ("stored", "call Apply at line 26 not resolved".to_string()),
+        ("third", "call Apply at line 29 not resolved".to_string()),
+        ("generic", "call Apply at line 31 not resolved".to_string()),
+        ("param", value("direct", 33)),
+        ("field", value("hook", 35)),
+        ("global", value("ready", 37)),
+        ("element", value("all[0]", 39)),
+        ("result", value("made()", 43)),
+    ];
+    for (f, want) in cases {
+        assert_eq!(open_calls(&root, &format!("src/a.go:{f}")), [want], "{f}");
+    }
+    // external and builtin calls, closures, and a name nothing of the project has raise no alarm
+    for f in ["direct", "known", "absent"] {
+        assert_eq!(
+            open_calls(&root, &format!("src/a.go:{f}")),
+            ["none: every call and effect target above resolved"],
+            "{f}"
+        );
+    }
+    let may = "3 unresolved calls named Apply may reach it: src/a.go:26, src/a.go:29, src/a.go:31";
+    for args in [
+        &["refs", "src/a.go:Set.Apply"][..],
+        &["refs", "src/a.go:Set.Apply", "--budget", "110"],
+        &["query", "callers", "src/a.go:Set.Apply"],
+    ] {
+        let run = skim(&root, args);
+        assert!(run.stdout.contains(may), "{args:?}: {}", run.stdout);
+    }
+    let run = skim(&root, &["refs", "src/a.go:Set.Apply"]);
+    assert!(run.stdout.contains(": 1 of 1 call"), "{}", run.stdout);
+    // a parameter of that name is not a call of the function
+    let run = skim(&root, &["query", "callers", "src/a.go:direct"]);
+    assert!(!run.stdout.contains("may reach it"), "{}", run.stdout);
+}
+
+const EMBED_GO: &str = "package app\n\nimport (\n\t\"sync\"\n\t\"sync/atomic\"\n\n\t\"example.com/other/lib\"\n)\n\ntype Set struct{}\n\nfunc (s *Set) Apply(x int) int { return x }\n\nfunc (s *Set) Lock() {}\n\ntype Value struct{ atomic.Pointer[Set] }\n\ntype Ref struct{ *atomic.Pointer[Set] }\n\ntype Deep struct {\n\tsync.Mutex\n\tValue\n}\n\ntype Case struct{ lib.Store[Set] }\n\ntype Client struct{ *lib.Client }\n\ntype Own struct {\n\tsync.Mutex\n\tSet\n}\n\ntype Guard struct{ sync.Mutex }\n\nfunc value(t *Value) int { return t.Load().Apply(1) }\n\nfunc ref(t *Ref) int { return t.Load().Apply(1) }\n\nfunc deep(t *Deep) int {\n\ts := t.Load()\n\treturn s.Apply(1)\n}\n\nfunc own(t *Own) int { return t.Apply(1) }\n\nfunc box(t *Case) int { return t.Get().Apply(1) }\n\nfunc client(t *Client) int { return t.Get().Apply(1) }\n\nfunc direct(c *lib.Client) int { return c.Get().Apply(1) }\n\nfunc guard(t *Guard) { t.Lock() }\n";
+
+#[test]
+fn go_members_of_embedded_external_types_may_give_project_values() {
+    let root = project(
+        "go-embed",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", EMBED_GO),
+            ("src/a_test.go", "package app\n"),
+        ],
+    );
+    let mut callers = listed(&root, "callers", "src/a.go:Set.Apply");
+    callers.sort();
+    assert_eq!(
+        callers,
+        ["deep", "own", "ref", "value"].map(|f| format!("src/a.go:{f}"))
+    );
+    for f in ["box", "client", "direct"] {
+        let open = open_calls(&root, &format!("src/a.go:{f}"));
+        assert!(
+            matches!(&open[..], [l] if l.starts_with("call Apply at line")),
+            "{f}: {open:?}"
+        );
+    }
+    assert_eq!(
+        open_calls(&root, "src/a.go:guard"),
+        ["none: every call and effect target above resolved"]
+    );
+}
+
+#[test]
+fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
+    let root = project(
+        "py-open",
+        &[
+            ("pyproject.toml", "[project]\nname = \"app\"\n"),
+            (
+                "src/a.py",
+                "import json\n\nclass Set:\n    def apply(self): pass\n\ndef typed(s: Set): s.apply()\n\ndef param(cb): cb()\n\ndef element(all): all[0]()\n\ndef known(path):\n    local = lambda: None\n    local()\n    names = []\n    names.append(str(path))\n    return json.dumps(sorted(names)).strip()\n",
+            ),
+            ("src/b.py", "def unknown(s): s.apply()\n"),
+            ("tests/test_a.py", ""),
+        ],
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:param"),
+        ["call cb at line 8 goes through a function value"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:element"),
+        ["call all[0] at line 10 goes through a function value"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/b.py:unknown"),
+        ["call apply at line 1 not resolved"]
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.py:known"),
+        ["none: every call and effect target above resolved"]
+    );
+}
+
+#[test]
+fn a_language_that_does_not_record_every_unresolved_call_claims_nothing() {
+    let root = project(
+        "ts-open",
+        &[
+            ("package.json", "{}"),
+            (
+                "src/a.ts",
+                "export function run(cb: () => void): void { cb(); }\n",
+            ),
+            ("src/a.test.ts", "export {};\n"),
+        ],
+    );
+    assert_eq!(
+        open_calls(&root, "src/a.ts:run"),
+        ["none recorded: a call the index could not resolve may be missing"]
+    );
+}
+
+#[test]
+fn contract_counts_go_test_files() {
+    let root = project(
+        "go-tests",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", "package app\n\nfunc Run() {}\n"),
+            (
+                "src/a_test.go",
+                "package app\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) { Run() }\n",
+            ),
+        ],
+    );
+    let run = skim(&root, &["contract", "src/a.go:Run"]);
+    assert!(run.stdout.contains("## Tests (1)"), "{}", run.stdout);
+}
+
 const PKG_INIT: &str = "from .impl import work\n";
 const PKG_IMPL: &str = "def work(): pass\n";
 

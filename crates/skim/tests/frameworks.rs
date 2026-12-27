@@ -345,3 +345,29 @@ fn explicit_lib_and_nolib_choose_the_libraries_instead_of_the_default_one() {
         assert_eq!(callees.join(" "), want_callees, "{tsconfig}");
     }
 }
+
+#[test]
+fn go_http_requests_are_sent_by_the_package_or_a_client() {
+    let root = project(
+        "frameworks-go-http",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "app.go",
+                "package app\n\nimport \"net/http\"\n\ntype api struct{ hc *http.Client }\n\ntype wrapped struct{ *http.Client }\n\nfunc fetch() { http.Get(\"http://a\") }\nfunc direct(c *http.Client) { c.Head(\"http://b\") }\nfunc (a *api) field() { a.hc.Post(\"http://c\", \"\", nil) }\nfunc shared() { http.DefaultClient.Get(\"http://d\") }\nfunc embedded(w wrapped) { w.PostForm(\"http://e\", nil) }\nfunc handler(w http.ResponseWriter, r *http.Request) {\n\tr.Header.Get(\"X-A\")\n\tw.Header().Get(\"X-B\")\n\tr.URL.Query().Get(\"q\")\n}\nfunc header(h http.Header) { h.Get(\"X-C\") }\nfunc response(c *http.Client, r *http.Request) {\n\tres, _ := c.Do(r)\n\tres.Header.Get(\"X-D\")\n}\n",
+            ),
+        ],
+    );
+    out(&root, &["index"]);
+    assert_eq!(
+        effects(&root),
+        [
+            "app.go#api.field|http-out|post|http://c",
+            "app.go#direct|http-out|head|http://b",
+            "app.go#embedded|http-out|post|http://e",
+            "app.go#fetch|http-out|get|http://a",
+            "app.go#shared|http-out|get|http://d",
+        ]
+        .join("\n")
+    );
+}

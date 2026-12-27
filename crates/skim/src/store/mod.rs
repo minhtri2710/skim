@@ -9,6 +9,7 @@ use std::time::Duration;
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::lang::syntax::{FUNCTION_VALUE, UNKNOWN_MEMBER};
 use crate::{fsx, npath};
 use skim_core::js::{self, Value};
 use skim_core::model::*;
@@ -16,6 +17,21 @@ use skim_core::model::*;
 pub const SKIM_DIR: &str = ".skim";
 pub const SCHEMA_VERSION: i64 = 1;
 pub const DDL: &str = include_str!("schema.sql");
+
+/// Leaves out a call on a receiver of unknown type when nothing of the project that can be called on a value has its
+/// name: it is external, which the file of the call alone does not show. A Go field counts unless its type is one that
+/// cannot be called.
+const MAY_BE_OURS: &str = "(prov_detail <> 'no member of that name is known for the receiver' OR EXISTS (
+    SELECT 1 FROM symbols s JOIN files f ON f.path = s.file
+    WHERE s.name = substr(edges.to_id, 12)
+      AND f.language = (SELECT language FROM files WHERE path = edges.prov_file)
+      AND CASE WHEN f.language <> 'go' THEN s.kind <> 'module'
+          WHEN s.kind = 'field' THEN substr(s.signature, instr(s.signature, ' ') + 1) NOT GLOB '[[*]*'
+            AND s.signature NOT LIKE '% map[%' AND s.signature NOT LIKE '% chan %'
+            AND substr(s.signature, instr(s.signature, ' ') + 1) NOT IN ('any', 'bool', 'byte', 'error', 'float32',
+              'float64', 'int', 'int8', 'int16', 'int32', 'int64', 'rune', 'string', 'uint', 'uint8', 'uint16',
+              'uint32', 'uint64', 'uintptr')
+          ELSE s.kind = 'method' END))";
 
 /// Fact table names in dump order.
 pub const TABLES: &[&str] = &[
@@ -1444,18 +1460,42 @@ impl Store {
             .collect()
     }
 
+    /// Unresolved calls whose name is one of symbol's, so that they may reach it: not those through a function value,
+    /// whose name is a variable's.
+    pub fn calls_maybe_to(&self, symbol: &SymbolFact) -> Result<Vec<EdgeFact>> {
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT edges.* FROM edges JOIN files ON files.path = edges.prov_file
+             WHERE to_id = 'unresolved:' || ?1 AND kind = 'calls' AND prov_detail <> ?2
+             AND files.language = (SELECT language FROM files WHERE path = ?3)
+             AND (?4 OR prov_detail <> ?5) {EDGE_ORDER}"
+        ))?;
+        // a member of a value is never a Go function
+        let member = symbol.kind != "function" || !symbol.file.ends_with(".go");
+        let rows = st.query_map(
+            params![
+                symbol.name,
+                FUNCTION_VALUE,
+                symbol.file,
+                member,
+                UNKNOWN_MEMBER
+            ],
+            to_edge,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn edges_at(&self, column: &str, id: &str, kinds: Option<&[&str]>) -> Result<Vec<EdgeFact>> {
         let rows = match kinds {
             None => {
                 let mut st = self.db.prepare_cached(&format!(
-                    "SELECT * FROM edges WHERE {column} = ? {EDGE_ORDER}"
+                    "SELECT * FROM edges WHERE {column} = ? AND {MAY_BE_OURS} {EDGE_ORDER}"
                 ))?;
                 st.query_map([id], to_edge)?
                     .collect::<rusqlite::Result<_>>()?
             }
             Some(k) => {
                 let slots = Self::kind_slots(k);
-                let mut st = self.db.prepare_cached(&format!("SELECT * FROM edges WHERE {column} = ? AND kind IN (?, ?, ?, ?, ?) {EDGE_ORDER}"))?;
+                let mut st = self.db.prepare_cached(&format!("SELECT * FROM edges WHERE {column} = ? AND kind IN (?, ?, ?, ?, ?) AND {MAY_BE_OURS} {EDGE_ORDER}"))?;
                 st.query_map(
                     params![id, slots[0], slots[1], slots[2], slots[3], slots[4]],
                     to_edge,
@@ -1466,7 +1506,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// Edges from a symbol, of the given kinds (every kind when None).
+    /// Edges from a symbol, of the given kinds (every kind when None), without the calls MAY_BE_OURS leaves out.
     pub fn edges_from(&self, from_id: &str, kinds: Option<&[&str]>) -> Result<Vec<EdgeFact>> {
         self.edges_at("from_id", from_id, kinds)
     }
@@ -1500,9 +1540,9 @@ impl Store {
     /// count needs, read without loading each edge.
     pub fn call_links(&self, kinds: &[&str]) -> Result<Vec<(String, String, String)>> {
         let slots = Self::kind_slots(kinds);
-        let mut st = self.db.prepare_cached(
-            "SELECT DISTINCT from_id, to_id, kind FROM edges WHERE kind IN (?, ?, ?, ?, ?)",
-        )?;
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT DISTINCT from_id, to_id, kind FROM edges WHERE kind IN (?, ?, ?, ?, ?) AND {MAY_BE_OURS}"
+        ))?;
         let rows = st.query_map(
             params![slots[0], slots[1], slots[2], slots[3], slots[4]],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

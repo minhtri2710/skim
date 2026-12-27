@@ -57,6 +57,7 @@ pub fn extract_effects(
                         receiver: receiver.as_deref(),
                         receiver_module: Some(&ext.pkg),
                         receiver_type: None,
+                        external: None,
                         modules: &modules,
                         args: &args,
                     },

@@ -10,11 +10,12 @@ use super::tree::Node;
 use skim_core::js;
 use skim_core::re;
 
-/// A type as written: its last name and the qualifier before it.
+/// A type as written: its last name, the qualifier before it and its type arguments (None where one is not modeled).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeRef {
     pub name: String,
     pub qualifier: Option<String>,
+    pub args: Vec<Option<TypeRef>>,
 }
 
 /// Receiver and initializer expressions reduced to what typing needs; pos is the start index, for scope lookup.
@@ -117,6 +118,40 @@ pub trait DefView {
     fn scope_mut(&mut self) -> &mut DefScope;
 }
 
+/// What is known of the value a local holds when it has neither a type nor an initializer to infer one from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Held {
+    #[default]
+    Unknown,
+    /// Only function literals written where it is declared or assigned, or nothing yet.
+    Closure,
+    /// A value of a builtin type.
+    Builtin,
+}
+
+/// What a Go or Python expression written as a literal holds.
+pub fn held_by(lang: &str, n: Option<Node>) -> Held {
+    match (lang, n.map(|n| n.kind()).unwrap_or_default()) {
+        ("go", "func_literal") | ("python", "lambda") => Held::Closure,
+        ("python", "parenthesized_expression") => held_by(lang, named(n).first().copied()),
+        (
+            "python",
+            "string"
+            | "concatenated_string"
+            | "integer"
+            | "float"
+            | "list"
+            | "dictionary"
+            | "set"
+            | "tuple"
+            | "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension",
+        ) => Held::Builtin,
+        _ => Held::Unknown,
+    }
+}
+
 /// A binding visible from start (inclusive) to end (exclusive); without type and init it only shadows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Local {
@@ -129,6 +164,7 @@ pub struct Local {
     pub init: Option<Expr>,
     /// Declared at module or package level: other files can import it.
     pub global: bool,
+    pub held: Held,
 }
 
 /// A Rust "impl Trait for Type" block.
@@ -268,6 +304,7 @@ fn split_qualified(text: &str, sep: &skim_core::jsre::JsRegex) -> Option<TypeRef
         } else {
             Some(rest.join("."))
         },
+        args: Vec::new(),
     })
 }
 
@@ -303,6 +340,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                 } else {
                     Some(rest.iter().map(|c| c.text()).collect::<Vec<_>>().join("."))
                 },
+                args: Vec::new(),
             })
         }
         "stable_type_identifier" => split_qualified(&n.text(), re!(r"\.")),
@@ -310,6 +348,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
         "integral_type" | "floating_point_type" | "boolean_type" => Some(TypeRef {
             name: n.text(),
             qualifier: None,
+            args: Vec::new(),
         }),
         "reference_type" | "nullable_type" | "dynamic_type" | "abstract_type" => type_ref(
             n.field("type")
@@ -324,6 +363,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                 Some(TypeRef {
                     name: t,
                     qualifier: None,
+                    args: Vec::new(),
                 })
             }
         }
@@ -336,10 +376,12 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
         "attribute" => Some(TypeRef {
             name: n.field("attribute").map(|a| a.text()).unwrap_or_default(),
             qualifier: n.field("object").map(|o| o.text()),
+            args: Vec::new(),
         }),
         "qualified_type" => Some(TypeRef {
             name: n.field("name").map(|a| a.text()).unwrap_or_default(),
             qualifier: n.field("package").map(|o| o.text()),
+            args: Vec::new(),
         }),
         "scoped_type_identifier" | "scoped_identifier" | "qualified_name" | "scope_resolution" => {
             split_qualified(&re!("<[^>]*>").replace_all(&n.text(), ""), re!(r"::|\\|\."))
@@ -356,6 +398,7 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
             Some(TypeRef {
                 name: inner.name,
                 qualifier: n.field("scope").map(|s| s.text()),
+                args: Vec::new(),
             })
         }
         "generic_type" | "generic_name" | "template_type" => {
@@ -376,13 +419,15 @@ pub fn type_ref(n: Option<Node>) -> Option<TypeRef> {
                     })
                 });
             let args = named(list);
-            let r = type_ref(base);
-            if let Some(r) = &r
-                && (is_wrapper(&r.name) || r.name == "Union")
-            {
-                return one(args.into_iter().filter_map(|a| type_ref(Some(a))).collect());
+            let r = type_ref(base)?;
+            let args = args.into_iter().map(|a| type_ref(Some(a)));
+            if is_wrapper(&r.name) || r.name == "Union" {
+                return one(args.flatten().collect());
             }
-            r
+            Some(TypeRef {
+                args: args.collect(),
+                ..r
+            })
         }
         "binary_operator" | "union_type" => {
             let parts: Vec<Option<Node>> = if n.kind() == "binary_operator" {
@@ -651,6 +696,7 @@ fn java_operand(n: Node, self_names: &[&str]) -> Option<Expr> {
         ty: TypeRef {
             name: ty.into(),
             qualifier: None,
+            args: Vec::new(),
         },
         pos: n.start(),
     })
@@ -1175,7 +1221,15 @@ impl<D: DefView> Analyzer<'_, D> {
             ty,
             init,
             global,
+            held: Held::Unknown,
         });
+    }
+
+    /// Records what the binding just declared holds.
+    fn holds(&mut self, held: Held) {
+        if let Some(l) = self.locals.last_mut() {
+            l.held = held;
+        }
     }
 
     fn field(
@@ -1446,6 +1500,7 @@ impl<D: DefView> Analyzer<'_, D> {
             } else {
                 let init = self.expr(right);
                 self.declare(Some(left), stmt, ty, init);
+                self.holds(held_by(self.lang, right));
             }
             return;
         }
@@ -1541,7 +1596,30 @@ impl<D: DefView> Analyzer<'_, D> {
                     self.shadow(n.field("left"), n, n.start(), None);
                 }
             }
+            "func_literal" if lang == "go" => {
+                self.params(n, n.field("parameters"), None, n.end());
+            }
+            "type_switch_statement" => self.shadow(n.field("alias"), n, n.start(), Some(n.end())),
+            "receive_statement" => {
+                let end = n.parent().map_or(n.end(), |p| p.end());
+                self.shadow(n.field("left"), n, n.end(), Some(end));
+            }
             "assignment_statement" => {
+                if lang == "go" {
+                    let values = named(n.field("right"));
+                    for (k, l) in named(n.field("left")).iter().enumerate() {
+                        let (name, pos) = (l.text(), l.start());
+                        if held_by(lang, values.get(k).copied()) != Held::Closure
+                            && let Some(local) = self
+                                .locals
+                                .iter_mut()
+                                .filter(|l| l.name == name && l.start <= pos && pos < l.end)
+                                .max_by_key(|l| l.start)
+                        {
+                            local.held = Held::Unknown;
+                        }
+                    }
+                }
                 if lang == "lua" {
                     let list = named_of(n)
                         .into_iter()
@@ -1576,6 +1654,7 @@ impl<D: DefView> Analyzer<'_, D> {
                                 Some(TypeRef {
                                     name: nm.text(),
                                     qualifier: None,
+                                    args: Vec::new(),
                                 })
                             } else {
                                 None
@@ -1706,8 +1785,10 @@ impl<D: DefView> Analyzer<'_, D> {
                     } else {
                         None
                     };
+                    let held = held_by(lang, init);
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
+                    self.holds(held);
                 }
             }
             "var_spec" => {
@@ -1728,6 +1809,10 @@ impl<D: DefView> Analyzer<'_, D> {
                         None
                     };
                     self.declare(Some(*nm), n, t.clone(), init);
+                    self.holds(match values.get(k) {
+                        None if values.is_empty() => Held::Closure,
+                        v => held_by(lang, v.copied()),
+                    });
                 }
             }
             "range_clause" => {

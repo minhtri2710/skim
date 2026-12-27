@@ -690,6 +690,7 @@ impl Collector<'_> {
                     ty: TypeRef {
                         name: n.text(),
                         qualifier: None,
+                        args: Vec::new(),
                     },
                     pos: n.start(),
                     range: range_of(&n),

@@ -17,8 +17,8 @@ use super::layout::{PackageLayout, dir_of, is_sibling, package_ext};
 use super::occurrences::{Occurrence, collect_occurrences, field_decls, range_of};
 use super::overload::{self, Fit};
 use super::scope::{
-    DefScope, DefView, Expr, FileScopes, Local, Slot, TypeRef, analyze_scopes, expr_of,
-    implicit_this, operands,
+    DefScope, DefView, Expr, FileScopes, Held, Local, Slot, TypeRef, analyze_scopes, expr_of,
+    held_by, implicit_this, operands,
 };
 use super::specs::{LanguageSpec, try_spec};
 use super::tree::{self, Node};
@@ -37,6 +37,19 @@ const HIERARCHY_CONFIDENCE: f64 = 0.75;
 pub const DISPATCH_CONFIDENCE: f64 = 0.7;
 pub const NAME_CONFIDENCE: f64 = 0.6;
 const UNRESOLVED_CONFIDENCE: f64 = 0.3;
+/// The detail of an unresolved call through a parameter, a variable or a field that holds a function.
+pub const FUNCTION_VALUE: &str = "call through a function value";
+/// The detail of an unresolved call on a receiver whose type is not known, or that has no such member.
+pub const UNKNOWN_MEMBER: &str = "no member of that name is known for the receiver";
+/// A call whose function is itself computed, so that it has no name to look up.
+struct Computed {
+    def: Option<usize>,
+    line: i64,
+    /// The call that gives the function; None for an element.
+    made_by: Option<Expr>,
+    text: String,
+}
+
 /// Effects and entry points matched by file-level imports only.
 const SYNTAX_CONFIDENCE: f64 = 0.6;
 /// Bound on nested type inference.
@@ -123,6 +136,8 @@ struct Call {
     receiver: Option<String>,
     recv: Option<Expr>,
     opaque: bool,
+    /// The receiver is a literal of a builtin type.
+    builtin: bool,
     is_new: bool,
     def: Option<usize>,
     range: Range,
@@ -155,12 +170,118 @@ struct ParsedFile {
     occurrences: Vec<Occurrence>,
     imports: Vec<Import>,
     calls: Vec<Call>,
+    /// Calls of what an element or another call gives: xs[0](), make()().
+    computed: Vec<Computed>,
     scopes: FileScopes,
     locals_by_name: IndexMap<String, Vec<Local>>,
     bindings: HashMap<String, Binding>,
     module_table: Option<String>,
     /// A Go file's package clause: it names the unaliased imports of its package in other files.
     package: Option<String>,
+}
+
+/// The innermost definition a node is in.
+fn def_around(defs: &[Def], n: &Node) -> Option<usize> {
+    let mut def: Option<usize> = None;
+    for (i, d) in defs.iter().enumerate() {
+        if d.start <= n.start()
+            && n.end() <= d.end
+            && def.is_none_or(|b| d.end - d.start <= defs[b].end - defs[b].start)
+        {
+            def = Some(i);
+        }
+    }
+    def
+}
+
+/// See Computed, of the languages that record unresolved calls.
+fn computed_calls(lang: &str, spec: &LanguageSpec, root: Node, defs: &[Def]) -> Vec<Computed> {
+    if !super::records_unresolved(Some(lang)) {
+        return vec![];
+    }
+    root.descendants_of_type(&["call", "call_expression"])
+        .into_iter()
+        .filter_map(|n| {
+            let f = n.field("function")?;
+            let made = matches!(f.kind(), "call" | "call_expression");
+            (made || matches!(f.kind(), "subscript" | "index_expression")).then(|| Computed {
+                def: def_around(defs, &n),
+                line: f.end_pos().row as i64 + 1,
+                made_by: if made {
+                    expr_of(lang, Some(f), spec.self_names)
+                } else {
+                    None
+                },
+                text: js::slice_utf16(&js::collapse_ws(&f.text()), 0, 60),
+            })
+        })
+        .collect()
+}
+
+/// The types Go and Python declare in every file.
+fn predeclared(lang: &str, name: &str) -> bool {
+    match lang {
+        "go" => matches!(
+            name,
+            "any"
+                | "bool"
+                | "byte"
+                | "comparable"
+                | "complex64"
+                | "complex128"
+                | "error"
+                | "float32"
+                | "float64"
+                | "int"
+                | "int8"
+                | "int16"
+                | "int32"
+                | "int64"
+                | "rune"
+                | "string"
+                | "uint"
+                | "uint8"
+                | "uint16"
+                | "uint32"
+                | "uint64"
+                | "uintptr"
+        ),
+        "python" => matches!(
+            name,
+            "bool"
+                | "bytearray"
+                | "bytes"
+                | "complex"
+                | "dict"
+                | "float"
+                | "frozenset"
+                | "int"
+                | "list"
+                | "range"
+                | "set"
+                | "str"
+                | "tuple"
+        ),
+        _ => false,
+    }
+}
+
+/// Whether a function of a package outside the project may be generic, so that its result may be a value of the
+/// project: any third-party one, whose signature is not read, and those of the standard library that are.
+fn may_return_project_value(lang: &str, package: &str, name: &str) -> bool {
+    lang == "go"
+        && (package
+            .split('/')
+            .next()
+            .is_some_and(|host| host.contains('.'))
+            || matches!(
+                package,
+                "cmp" | "iter" | "maps" | "slices" | "unique" | "weak"
+            )
+            || matches!(
+                (package, name),
+                ("errors", "AsType") | ("sync", "OnceValue" | "OnceValues")
+            ))
 }
 
 /// The package a Go file's clause declares.
@@ -208,11 +329,43 @@ enum Val {
         ty: Option<String>,
         value: bool,
         conf: f64,
+        gives: Gives,
     },
     Module {
         files: Vec<String>,
         ext: Option<String>,
     },
+}
+
+/// What calls on an external value yield.
+#[derive(Clone, Debug, Default)]
+enum Gives {
+    /// Values of the external module.
+    #[default]
+    Own,
+    /// Values that may be the project's: it has type arguments, or a function that may be generic returned it.
+    Any,
+    /// This from Load: a sync/atomic Pointer to it.
+    Pointee(Box<Val>),
+}
+
+impl Gives {
+    /// Of a value taken from this one.
+    fn within(&self) -> Gives {
+        match self {
+            Gives::Own => Gives::Own,
+            Gives::Any | Gives::Pointee(_) => Gives::Any,
+        }
+    }
+
+    /// What the member name of a value of the external module gives when called.
+    fn called(&self, lang: &str, module: &str, name: &str) -> Gives {
+        match self {
+            Gives::Pointee(_) if name == "Load" => self.clone(),
+            Gives::Own if may_return_project_value(lang, module, name) => Gives::Any,
+            _ => self.within(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -242,6 +395,10 @@ struct Resolution {
     module: Option<String>,
     receiver_type: Option<String>,
     ambiguous: bool,
+    /// The receiver came from the external module but may be a value of the project (Gives::Any).
+    open: bool,
+    /// What the member of an external base gives.
+    gives: Gives,
 }
 
 fn none() -> Resolution {
@@ -446,11 +603,13 @@ fn lowered(v: Val, c: f64) -> Val {
             ty,
             value,
             conf,
+            gives,
         } => Val::Ext {
             module,
             ty,
             value,
             conf: conf.min(c),
+            gives,
         },
         m => m,
     }
@@ -879,7 +1038,7 @@ impl SyntaxProject {
             };
             let r = &resolutions[i];
             let mut replaces = Vec::new();
-            if r.ambiguous {
+            if let Some(why) = self.unsettled(&p, call, r) {
                 let to = format!("unresolved:{}", call.callee);
                 add(
                     &from_id,
@@ -887,7 +1046,7 @@ impl SyntaxProject {
                     "calls",
                     call.line,
                     UNRESOLVED_CONFIDENCE,
-                    &r.detail,
+                    &why,
                     "scope",
                 );
                 replaces.push((to, "calls".to_string()));
@@ -922,6 +1081,28 @@ impl SyntaxProject {
                     replaces,
                 });
             }
+        }
+        for c in &p.computed {
+            // a function an external call returns is external as well
+            if let Some(Val::Ext {
+                gives: Gives::Own, ..
+            }) = c.made_by.as_ref().and_then(|e| self.type_of(&p, e, 1))
+            {
+                continue;
+            }
+            let from_id = match c.def {
+                None => m.clone(),
+                Some(d) => symbol_id(file, &p.defs[d].qualified),
+            };
+            add(
+                &from_id,
+                &format!("unresolved:{}", c.text),
+                "calls",
+                c.line,
+                UNRESOLVED_CONFIDENCE,
+                FUNCTION_VALUE,
+                "scope",
+            );
         }
         for o in self.overrides(&p) {
             add(
@@ -958,6 +1139,99 @@ impl SyntaxProject {
             effects,
             entry_points,
             lsp_sites,
+        }
+    }
+
+    /// Why a call has no target although it may reach the project; None when it has one or is known to be external or
+    /// builtin.
+    fn unsettled(&self, p: &ParsedFile, call: &Call, r: &Resolution) -> Option<String> {
+        if r.ambiguous {
+            return Some(r.detail.clone());
+        }
+        if !r.targets.is_empty() || !super::records_unresolved(Some(p.lang)) {
+            return None;
+        }
+        let name = call.callee.as_str();
+        let through_value = Some(FUNCTION_VALUE.to_string());
+        let unknown = Some(UNKNOWN_MEMBER.to_string());
+        let Some(recv) = &call.recv else {
+            if call.opaque {
+                return unknown.filter(|_| !call.builtin);
+            }
+            let within = |pos: usize| enclosing(p, pos).map(|d| d.start);
+            let value = match self.local_at(p, name, call.pos) {
+                // the calls of a function literal are recorded as those of the function it is written in
+                Some(l) => l.held != Held::Closure || within(l.pos) != within(call.pos),
+                None => {
+                    matches!(p.bindings.get(name), Some(Binding::Name { ext: None, .. }))
+                        || self.has_global(&self.star_files(p), name)
+                        || self.has_global(&self.layout.siblings(&p.file, p.lang), name)
+                }
+            };
+            return through_value.filter(|_| value);
+        };
+        match self.type_of(p, recv, 1) {
+            Some(Val::Class { cref, .. })
+                if self.lineage(&cref, 1).iter().any(|(c, _)| {
+                    let cls = c.def.scope.cls.as_ref();
+                    cls.is_some_and(|c| c.fields.contains_key(name))
+                }) =>
+            {
+                through_value
+            }
+            Some(Val::Module { files, .. }) if self.has_global(&files, name) => through_value,
+            // any other member of a Go package is a type: the call converts to it
+            Some(Val::Module { .. }) if p.lang == "go" => None,
+            _ if r.module.is_some() => unknown.filter(|_| r.open),
+            _ if self.is_builtin(p, recv, 0) => None,
+            _ => unknown,
+        }
+    }
+
+    /// Whether one of files declares a variable of that name at module or package level.
+    fn has_global(&self, files: &[String], name: &str) -> bool {
+        files.iter().any(|f| {
+            self.exists(f)
+                && lang_of(f).and_then(try_spec).is_some()
+                && self
+                    .file(f)
+                    .locals_by_name
+                    .get(name)
+                    .is_some_and(|ls| ls.iter().any(|l| l.global))
+        })
+    }
+
+    /// Whether an expression without a known type is a value of a builtin type.
+    fn is_builtin(&self, p: &ParsedFile, e: &Expr, depth: usize) -> bool {
+        match e {
+            _ if depth > MAX_INFER_DEPTH => false,
+            Expr::Name { name, pos } => self.local_at(p, name, *pos).is_some_and(|l| {
+                l.held == Held::Builtin
+                    || match (&l.ty, &l.init) {
+                        (Some(t), _) => t.qualifier.is_none() && predeclared(p.lang, &t.name),
+                        (None, Some(i)) => self.is_builtin(p, i, depth + 1),
+                        _ => false,
+                    }
+            }),
+            Expr::Call {
+                recv: None,
+                name,
+                pos,
+                ..
+            } => {
+                predeclared(p.lang, name)
+                    && self.local_at(p, name, *pos).is_none()
+                    && !p.bindings.contains_key(name)
+            }
+            // super() of a class without bases is object's
+            Expr::Super { pos } => {
+                p.lang == "python"
+                    && self
+                        .owner_at(p, *pos)
+                        .and_then(|o| o.def.scope.cls.clone())
+                        .is_some_and(|c| c.bases.is_empty())
+            }
+            _ => false,
         }
     }
 
@@ -1026,6 +1300,11 @@ impl SyntaxProject {
                         receiver: call.receiver.as_deref(),
                         receiver_module,
                         receiver_type: r.receiver_type.as_deref(),
+                        external: r
+                            .targets
+                            .first()
+                            .and_then(|t| t.id.strip_prefix("ext:"))
+                            .and_then(|t| Some(t.split_once('#')?.1)),
                         modules: &modules,
                         args: &call.args,
                     },
@@ -1231,6 +1510,7 @@ impl SyntaxProject {
         }
         let lines: Vec<Option<String>> = re!(r"\r?\n").split(&text);
         let calls = self.calls(lang, spec, root, &defs);
+        let computed = computed_calls(lang, spec, root, &defs);
         ParsedFile {
             file: file.into(),
             lang,
@@ -1250,6 +1530,7 @@ impl SyntaxProject {
             scopes,
             locals_by_name,
             bindings,
+            computed,
             module_table: if lang == "lua" {
                 lua_module_table(root)
             } else {
@@ -1542,15 +1823,7 @@ impl SyntaxProject {
                     }
                 }
             }
-            let mut def: Option<usize> = None;
-            for (i, d) in defs.iter().enumerate() {
-                if d.start <= call.start()
-                    && call.end() <= d.end
-                    && def.is_none_or(|b| d.end - d.start <= defs[b].end - defs[b].start)
-                {
-                    def = Some(i);
-                }
-            }
+            let def = def_around(defs, &call);
             let callee_text = re!(r"::|\\")
                 .split(&callee.text())
                 .pop()
@@ -1586,6 +1859,7 @@ impl SyntaxProject {
                 callee: callee_text,
                 receiver: receiver.map(|r| collapse(&r.text())),
                 opaque: receiver.is_some() && recv.is_none(),
+                builtin: held_by(lang, receiver) == Held::Builtin,
                 recv,
                 is_new: m.iter().any(|c| c.name == "new"),
                 def,
@@ -3398,11 +3672,21 @@ impl SyntaxProject {
                     if hit.is_empty()
                         && let Some(e) = ext
                     {
+                        let gives = match t.args.as_slice() {
+                            [Some(to)] if e == "sync/atomic" && t.name == "Pointer" => {
+                                self.resolve_type(p, to, pos, depth + 1).map_or_else(
+                                    || self.given(p, &t.args, pos, depth),
+                                    |v| Gives::Pointee(Box::new(v)),
+                                )
+                            }
+                            args => self.given(p, args, pos, depth),
+                        };
                         return Some(Val::Ext {
                             module: e,
                             ty: Some(t.name.clone()),
                             value: true,
                             conf: 1.0,
+                            gives,
                         });
                     }
                     return None;
@@ -3428,6 +3712,7 @@ impl SyntaxProject {
                         ty: Some(t.name.clone()),
                         value: true,
                         conf: 1.0,
+                        gives: Gives::Own,
                     });
                 }
                 None => {
@@ -3445,6 +3730,7 @@ impl SyntaxProject {
                                 ty,
                                 value: true,
                                 conf,
+                                gives: Gives::Own,
                             },
                             m => m,
                         });
@@ -3468,9 +3754,31 @@ impl SyntaxProject {
                 ty: Some(t.name.clone()),
                 value: true,
                 conf: 1.0,
+                gives: self.given(p, &t.args, pos, depth),
             });
         }
         None
+    }
+
+    /// What calls on an external type with these type arguments yield: Any when one may be a type of the project.
+    fn given(&self, p: &ParsedFile, args: &[Option<TypeRef>], pos: usize, depth: usize) -> Gives {
+        let external = |a: &Option<TypeRef>| {
+            a.as_ref().is_some_and(|t| {
+                (t.qualifier.is_none() && predeclared(p.lang, &t.name))
+                    || matches!(
+                        self.resolve_type(p, t, pos, depth + 1),
+                        Some(Val::Ext {
+                            gives: Gives::Own,
+                            ..
+                        })
+                    )
+            })
+        };
+        if args.iter().all(external) {
+            Gives::Own
+        } else {
+            Gives::Any
+        }
     }
 
     /// A Java class named by its fully qualified name.
@@ -3506,6 +3814,7 @@ impl SyntaxProject {
                 ty: Some(name.into()),
                 value: false,
                 conf: 1.0,
+                gives: Gives::Own,
             })
         } else {
             None
@@ -3655,25 +3964,37 @@ impl SyntaxProject {
                 level: *level,
                 dispatch,
                 ext: None,
+                gives: Gives::Own,
                 ambiguous: false,
             };
         }
-        self.no_members(&lineage, depth)
+        self.no_members(&lineage, name, depth)
     }
 
-    fn no_members(&self, lineage: &[(ClassRef, usize)], depth: usize) -> Members {
-        let ext = lineage
-            .iter()
-            .flat_map(|(r, _)| self.bases(r, depth))
-            .find_map(|b| match b {
-                Val::Ext { module, .. } => Some(module),
-                _ => None,
-            });
+    fn no_members(&self, lineage: &[(ClassRef, usize)], name: &str, depth: usize) -> Members {
+        let mut ext = None;
+        let mut gives = Gives::Own;
+        for (r, _) in lineage {
+            for b in self.bases(r, depth) {
+                let Val::Ext {
+                    module, gives: g, ..
+                } = b
+                else {
+                    continue;
+                };
+                // which of several external bases has the member is not known
+                if matches!(gives, Gives::Own) {
+                    gives = g.called(lang_of(&r.file).unwrap_or_default(), &module, name);
+                }
+                ext.get_or_insert(module);
+            }
+        }
         Members {
             hits: vec![],
             level: 0,
             dispatch: false,
             ext,
+            gives,
             ambiguous: false,
         }
     }
@@ -3706,7 +4027,7 @@ impl SyntaxProject {
             }
         }
         if cands.is_empty() {
-            return self.no_members(lineage, depth);
+            return self.no_members(lineage, name, depth);
         }
         let chosen = if cands.len() == 1 {
             Some(0)
@@ -3734,7 +4055,7 @@ impl SyntaxProject {
                 overload::Choice::Ambiguous => None,
                 // none of the project's methods takes these arguments: one of an external base, when there is one
                 overload::Choice::Inapplicable => {
-                    let m = self.no_members(lineage, depth);
+                    let m = self.no_members(lineage, name, depth);
                     if m.ext.is_some() {
                         return m;
                     }
@@ -3750,6 +4071,7 @@ impl SyntaxProject {
                     level,
                     dispatch,
                     ext: None,
+                    gives: Gives::Own,
                     ambiguous: false,
                 }
             }
@@ -3758,6 +4080,7 @@ impl SyntaxProject {
                 level: 0,
                 dispatch: false,
                 ext: None,
+                gives: Gives::Own,
                 ambiguous: true,
             },
         }
@@ -4043,6 +4366,7 @@ impl SyntaxProject {
                             ty: Some(bname.clone()),
                             value: false,
                             conf: 1.0,
+                            gives: Gives::Own,
                         });
                     }
                     None => {}
@@ -4063,6 +4387,7 @@ impl SyntaxProject {
                         ty: Some(name.clone()),
                         value: false,
                         conf: 1.0,
+                        gives: Gives::Own,
                     });
                 }
                 let globals = self
@@ -4093,6 +4418,7 @@ impl SyntaxProject {
                         ty: Some(name.clone()),
                         value: false,
                         conf: 1.0,
+                        gives: Gives::Own,
                     })
                 }
                 Val::Class { cref, conf, .. } => self
@@ -4103,18 +4429,21 @@ impl SyntaxProject {
                     ty,
                     value,
                     conf,
+                    gives,
                 } => match ty {
                     Some(ty) if !value => Some(Val::Ext {
                         module,
                         ty: Some(format!("{ty}.{name}")),
                         value,
                         conf,
+                        gives: Gives::Own,
                     }),
                     _ => Some(Val::Ext {
                         module,
                         ty: None,
                         value: true,
                         conf,
+                        gives: gives.within(),
                     }),
                 },
             },
@@ -4134,12 +4463,23 @@ impl SyntaxProject {
             } => {
                 let rv = recv.as_ref().and_then(|r| self.type_of(p, r, depth + 1));
                 match &rv {
-                    Some(Val::Ext { module, conf, .. }) => {
+                    Some(Val::Ext {
+                        gives: Gives::Pointee(to),
+                        conf,
+                        ..
+                    }) if name == "Load" => return Some(lowered((**to).clone(), *conf)),
+                    Some(Val::Ext {
+                        module,
+                        conf,
+                        gives,
+                        ..
+                    }) => {
                         return Some(Val::Ext {
                             module: module.clone(),
                             ty: None,
                             value: true,
                             conf: *conf,
+                            gives: gives.called(p.lang, module, name),
                         });
                     }
                     Some(Val::Module {
@@ -4151,6 +4491,11 @@ impl SyntaxProject {
                             ty: None,
                             value: true,
                             conf: 1.0,
+                            gives: if may_return_project_value(p.lang, e, name) {
+                                Gives::Any
+                            } else {
+                                Gives::Own
+                            },
                         });
                     }
                     _ => {}
@@ -4185,11 +4530,15 @@ impl SyntaxProject {
                             conf: *conf,
                         });
                     }
+                    if let Gives::Pointee(to) = r.gives {
+                        return Some(lowered(*to, HIERARCHY_CONFIDENCE));
+                    }
                     return r.module.map(|m| Val::Ext {
                         module: m,
                         ty: None,
                         value: true,
                         conf: 1.0,
+                        gives: if r.open { Gives::Any } else { r.gives },
                     });
                 }
                 let results: Vec<Option<Val>> = r
@@ -4319,6 +4668,7 @@ impl SyntaxProject {
                 if m.ext.is_some() {
                     return Resolution {
                         module: m.ext,
+                        gives: m.gives,
                         ..none()
                     };
                 }
@@ -4613,8 +4963,10 @@ impl SyntaxProject {
                 ty,
                 value,
                 conf,
+                gives,
             } => match ty {
                 None => Resolution {
+                    open: !matches!(gives, Gives::Own),
                     module: Some(module.clone()),
                     detail: "external value".into(),
                     ..none()
@@ -4840,6 +5192,8 @@ struct Members {
     level: usize,
     dispatch: bool,
     ext: Option<String>,
+    /// What the member of that external base gives.
+    gives: Gives,
     /// Several methods could be the one called and the arguments do not settle which.
     ambiguous: bool,
 }
