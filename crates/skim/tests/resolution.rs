@@ -160,6 +160,37 @@ fn go_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     assert!(!run.stdout.contains("may reach it"), "{}", run.stdout);
 }
 
+const EMBED_GO: &str = "package app\n\nimport (\n\t\"sync\"\n\t\"sync/atomic\"\n\n\t\"example.com/other/lib\"\n)\n\ntype Set struct{}\n\nfunc (s *Set) Apply(x int) int { return x }\n\nfunc (s *Set) Lock() {}\n\ntype Value struct{ atomic.Pointer[Set] }\n\ntype Ref struct{ *atomic.Pointer[Set] }\n\ntype Deep struct {\n\tsync.Mutex\n\tValue\n}\n\ntype Case struct{ lib.Store[Set] }\n\ntype Client struct{ *lib.Client }\n\ntype Own struct {\n\tsync.Mutex\n\tSet\n}\n\ntype Guard struct{ sync.Mutex }\n\nfunc value(t *Value) int { return t.Load().Apply(1) }\n\nfunc ref(t *Ref) int { return t.Load().Apply(1) }\n\nfunc deep(t *Deep) int {\n\ts := t.Load()\n\treturn s.Apply(1)\n}\n\nfunc own(t *Own) int { return t.Apply(1) }\n\nfunc box(t *Case) int { return t.Get().Apply(1) }\n\nfunc client(t *Client) int { return t.Get().Apply(1) }\n\nfunc direct(c *lib.Client) int { return c.Get().Apply(1) }\n\nfunc guard(t *Guard) { t.Lock() }\n";
+
+#[test]
+fn go_members_of_embedded_external_types_may_give_project_values() {
+    let root = project(
+        "go-embed",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            ("src/a.go", EMBED_GO),
+            ("src/a_test.go", "package app\n"),
+        ],
+    );
+    let mut callers = listed(&root, "callers", "src/a.go:Set.Apply");
+    callers.sort();
+    assert_eq!(
+        callers,
+        ["deep", "own", "ref", "value"].map(|f| format!("src/a.go:{f}"))
+    );
+    for f in ["box", "client", "direct"] {
+        let open = open_calls(&root, &format!("src/a.go:{f}"));
+        assert!(
+            matches!(&open[..], [l] if l.starts_with("call Apply at line")),
+            "{f}: {open:?}"
+        );
+    }
+    assert_eq!(
+        open_calls(&root, "src/a.go:guard"),
+        ["none: every call and effect target above resolved"]
+    );
+}
+
 #[test]
 fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     let root = project(

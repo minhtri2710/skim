@@ -338,9 +338,10 @@ enum Val {
 }
 
 /// What calls on an external value yield.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 enum Gives {
     /// Values of the external module.
+    #[default]
     Own,
     /// Values that may be the project's: it has type arguments, or a function that may be generic returned it.
     Any,
@@ -354,6 +355,15 @@ impl Gives {
         match self {
             Gives::Own => Gives::Own,
             Gives::Any | Gives::Pointee(_) => Gives::Any,
+        }
+    }
+
+    /// What the member name of a value of the external module gives when called.
+    fn called(&self, lang: &str, module: &str, name: &str) -> Gives {
+        match self {
+            Gives::Pointee(_) if name == "Load" => self.clone(),
+            Gives::Own if may_return_project_value(lang, module, name) => Gives::Any,
+            _ => self.within(),
         }
     }
 }
@@ -387,6 +397,8 @@ struct Resolution {
     ambiguous: bool,
     /// The receiver came from the external module but may be a value of the project (Gives::Any).
     open: bool,
+    /// What the member of an external base gives.
+    gives: Gives,
 }
 
 fn none() -> Resolution {
@@ -3952,25 +3964,37 @@ impl SyntaxProject {
                 level: *level,
                 dispatch,
                 ext: None,
+                gives: Gives::Own,
                 ambiguous: false,
             };
         }
-        self.no_members(&lineage, depth)
+        self.no_members(&lineage, name, depth)
     }
 
-    fn no_members(&self, lineage: &[(ClassRef, usize)], depth: usize) -> Members {
-        let ext = lineage
-            .iter()
-            .flat_map(|(r, _)| self.bases(r, depth))
-            .find_map(|b| match b {
-                Val::Ext { module, .. } => Some(module),
-                _ => None,
-            });
+    fn no_members(&self, lineage: &[(ClassRef, usize)], name: &str, depth: usize) -> Members {
+        let mut ext = None;
+        let mut gives = Gives::Own;
+        for (r, _) in lineage {
+            for b in self.bases(r, depth) {
+                let Val::Ext {
+                    module, gives: g, ..
+                } = b
+                else {
+                    continue;
+                };
+                // which of several external bases has the member is not known
+                if matches!(gives, Gives::Own) {
+                    gives = g.called(lang_of(&r.file).unwrap_or_default(), &module, name);
+                }
+                ext.get_or_insert(module);
+            }
+        }
         Members {
             hits: vec![],
             level: 0,
             dispatch: false,
             ext,
+            gives,
             ambiguous: false,
         }
     }
@@ -4003,7 +4027,7 @@ impl SyntaxProject {
             }
         }
         if cands.is_empty() {
-            return self.no_members(lineage, depth);
+            return self.no_members(lineage, name, depth);
         }
         let chosen = if cands.len() == 1 {
             Some(0)
@@ -4031,7 +4055,7 @@ impl SyntaxProject {
                 overload::Choice::Ambiguous => None,
                 // none of the project's methods takes these arguments: one of an external base, when there is one
                 overload::Choice::Inapplicable => {
-                    let m = self.no_members(lineage, depth);
+                    let m = self.no_members(lineage, name, depth);
                     if m.ext.is_some() {
                         return m;
                     }
@@ -4047,6 +4071,7 @@ impl SyntaxProject {
                     level,
                     dispatch,
                     ext: None,
+                    gives: Gives::Own,
                     ambiguous: false,
                 }
             }
@@ -4055,6 +4080,7 @@ impl SyntaxProject {
                 level: 0,
                 dispatch: false,
                 ext: None,
+                gives: Gives::Own,
                 ambiguous: true,
             },
         }
@@ -4453,7 +4479,7 @@ impl SyntaxProject {
                             ty: None,
                             value: true,
                             conf: *conf,
-                            gives: gives.within(),
+                            gives: gives.called(p.lang, module, name),
                         });
                     }
                     Some(Val::Module {
@@ -4504,12 +4530,15 @@ impl SyntaxProject {
                             conf: *conf,
                         });
                     }
+                    if let Gives::Pointee(to) = r.gives {
+                        return Some(lowered(*to, HIERARCHY_CONFIDENCE));
+                    }
                     return r.module.map(|m| Val::Ext {
                         module: m,
                         ty: None,
                         value: true,
                         conf: 1.0,
-                        gives: if r.open { Gives::Any } else { Gives::Own },
+                        gives: if r.open { Gives::Any } else { r.gives },
                     });
                 }
                 let results: Vec<Option<Val>> = r
@@ -4639,6 +4668,7 @@ impl SyntaxProject {
                 if m.ext.is_some() {
                     return Resolution {
                         module: m.ext,
+                        gives: m.gives,
                         ..none()
                     };
                 }
@@ -5162,6 +5192,8 @@ struct Members {
     level: usize,
     dispatch: bool,
     ext: Option<String>,
+    /// What the member of that external base gives.
+    gives: Gives,
     /// Several methods could be the one called and the arguments do not settle which.
     ambiguous: bool,
 }
