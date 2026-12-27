@@ -165,20 +165,19 @@ fn assert_editable(lines: &[Line], name: &str) -> Result<(), EditError> {
     Ok(())
 }
 
+/// The line ranges [name] and its subtables take; tables that follow each other are one range.
 fn blocks(lines: &[Line], name: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut open: Option<usize> = None;
-    for i in 0..=lines.len() {
-        let l = lines.get(i);
-        if l.is_none() || l.is_some_and(|l| l.header.is_some()) {
-            if let Some(o) = open {
-                out.push((o, i));
-            }
-            open = l
-                .filter(|l| belongs(l.header.as_deref().unwrap_or(""), name))
-                .map(|_| i);
+    for (i, l) in lines.iter().enumerate() {
+        let Some(header) = &l.header else { continue };
+        if belongs(header, name) {
+            open.get_or_insert(i);
+        } else if let Some(o) = open.take() {
+            out.push((o, i));
         }
     }
+    out.extend(open.map(|o| (o, lines.len())));
     out
 }
 
@@ -265,6 +264,29 @@ mod tests {
         assert!(!updated.contains("command = \"skim\""));
         let removed = remove_table(doc, "mcp_servers.skim").unwrap();
         assert!(!has_table(&removed, "mcp_servers.skim"));
+    }
+
+    #[test]
+    fn a_table_and_its_subtable_with_a_blank_line_between_are_one_block() {
+        let doc = concat!(
+            "x = 1\n",
+            "\n",
+            "[mcp_servers.skim]\n",
+            "command = \"old\"\n",
+            "\n",
+            "[mcp_servers.skim.env]\n",
+            "A = \"1\"\n",
+        );
+        let name = "mcp_servers.skim";
+        assert_eq!(remove_table(doc, name).unwrap(), "x = 1\n");
+        assert_eq!(
+            set_table(doc, name, "command = \"new\"\n").unwrap(),
+            "x = 1\n\n[mcp_servers.skim]\ncommand = \"new\"\n"
+        );
+        assert_eq!(
+            remove_table(&format!("{doc}\n[other]\n"), name).unwrap(),
+            "x = 1\n\n[other]\n"
+        );
     }
 
     #[test]
