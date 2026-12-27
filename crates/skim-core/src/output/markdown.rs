@@ -13,7 +13,9 @@ fn numbered(line: &str) -> bool {
 }
 
 /// A section line as a list item; indented lines and lines that are list items themselves nest one level.
+/// Line breaks inside a line become spaces, so it stays one item.
 fn list_item(line: &str) -> String {
+    let line = &crate::re!(r"[\n\r\u2028\u2029]+").replace_with(line, |_| " ".into());
     let m = crate::re!(r"^(\s*)(?:- )?(.*)$")
         .exec(line)
         .expect("matches any line");
@@ -99,4 +101,16 @@ fn backtick_runs(line: &str) -> Vec<usize> {
         runs.push(n);
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_with_line_breaks_is_one_list_item() {
+        assert_eq!(list_item("a\n- b\r\nc\u{2028}d"), "- a - b c d");
+        assert_eq!(list_item("  - a\rb"), "  - a b");
+        assert_eq!(list_item("plain"), "- plain");
+    }
 }
