@@ -41,12 +41,16 @@ impl From<f64> for K {
     }
 }
 
+/// A total order: numbers before strings, and NaN after every other number.
 pub fn compare_keys(a: &[K], b: &[K]) -> Ordering {
     for (x, y) in a.iter().zip(b) {
         let o = match (x, y) {
             (K::S(x), K::S(y)) => js::cmp_utf16(x, y),
-            (K::N(x), K::N(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
+            (K::N(x), K::N(y)) => x
+                .partial_cmp(y)
+                .unwrap_or_else(|| x.is_nan().cmp(&y.is_nan())),
+            (K::N(_), K::S(_)) => Ordering::Less,
+            (K::S(_), K::N(_)) => Ordering::Greater,
         };
         if o != Ordering::Equal {
             return o;
@@ -68,4 +72,33 @@ macro_rules! keys {
     ($($x:expr),* $(,)?) => {
         vec![$($crate::sort::K::from($x)),*]
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nan_and_mixed_kinds_have_one_order_whatever_the_input_order() {
+        let mut items = vec![
+            K::from("b"),
+            K::N(2.0),
+            K::N(f64::NAN),
+            K::N(1.0),
+            K::from("a"),
+            K::N(f64::NAN),
+        ];
+        for _ in 0..items.len() {
+            let sorted = sort_by(items.clone(), |k| vec![k.clone()]);
+            assert_eq!(
+                format!("{sorted:?}"),
+                r#"[N(1.0), N(2.0), N(NaN), N(NaN), S("a"), S("b")]"#
+            );
+            items.rotate_left(1);
+        }
+        assert_eq!(
+            compare_keys(&keys![0.0, 1.0], &keys![-0.0, 1.0]),
+            Ordering::Equal
+        );
+    }
 }
