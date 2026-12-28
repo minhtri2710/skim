@@ -1,10 +1,12 @@
-//! How much work it is to read the head of a definition, counted in bytes allocated, not in seconds. A program of its
-//! own, as the counting allocator holds for all of it.
+//! How much work it is to read the head of a definition and the untracked files of a change, counted in bytes allocated,
+//! not in seconds. A program of its own, as the counting allocator holds for all of it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use skim::blast::git::{Revision, diff, path_map};
 use skim::blast::heads::Heads;
+use skim::tmpdir::TmpDir;
 use skim_core::model::{Range, SymbolFact};
 
 struct Counting;
@@ -101,6 +103,49 @@ fn a_file_whose_heads_the_index_holds_is_not_parsed() {
     let (held, parsed) = (rust_bytes(""), rust_bytes(" /* n */"));
     println!("GOT held {held} parsed {parsed}");
     assert!(3 * held < parsed, "{held} bytes held, {parsed} parsed");
+}
+
+/// Skim's own index and a large binary file are not read into memory when git lists them as untracked.
+#[test]
+fn an_untracked_index_or_binary_is_not_read_whole() {
+    const SIZE: usize = 8 << 20;
+    let root = TmpDir::canonical("untracked-work");
+    std::fs::create_dir(root.join(".skim")).unwrap();
+    let top = root.str();
+    let git = |args: &[&str]| skim::git::git(top, args).unwrap();
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.ts"), "one\n").unwrap();
+    git(&["add", "a.ts"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    ]);
+    // no NUL near its start: only its place says that it is not to be read
+    std::fs::write(root.join(".skim/skim.db"), vec![b'x'; SIZE]).unwrap();
+    std::fs::write(root.join("big.bin"), vec![0; SIZE]).unwrap();
+    std::fs::write(root.join("new.txt"), "one\r\ntwo").unwrap();
+
+    let ws = skim::workspace::load_workspace(top).unwrap();
+    let repo = skim::git::repo_of(top).unwrap();
+    let paths = path_map(&ws, &repo);
+    let before = BYTES.get();
+    let got = diff(&repo, &paths, "HEAD", &Revision::Worktree).unwrap();
+    let used = BYTES.get() - before;
+
+    let files: Vec<_> = got
+        .iter()
+        .map(|d| (d.new_path.as_deref().unwrap(), d.lines_added))
+        .collect();
+    assert_eq!(files, [("big.bin", 0), ("new.txt", 2)]);
+    assert_eq!(got[1].added, [(1, "one".into()), (2, "two".into())]);
+    println!("GOT {used}");
+    assert!(used < SIZE / 8, "{used} bytes for a file of {SIZE}");
 }
 
 /// Twice the comments in one head are about twice the work, not four times.

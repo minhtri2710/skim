@@ -1,6 +1,7 @@
 //! Git revisions of the workspace: diffs as logical line ranges, and cached indexes of past revisions
 //! (src/blast/git.ts).
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::cite::lines_of;
@@ -94,7 +95,8 @@ pub fn rev_parse(cwd: &str, rev: &str) -> Result<String, GitError> {
     .ok_or_else(|| GitError::Failed(format!("unknown git revision \"{rev}\"")))
 }
 
-/// Untracked, not ignored files of the workspace projects inside the repo, as sorted logical paths.
+/// Untracked, not ignored files of the workspace projects inside the repo, as sorted logical paths; never those of a
+/// .skim directory, which skim writes itself and git may not ignore.
 pub fn untracked_files(repo: &Repo, paths: &PathMap) -> Result<Vec<String>, GitError> {
     let mut args = vec![
         "-c",
@@ -107,11 +109,27 @@ pub fn untracked_files(repo: &Repo, paths: &PathMap) -> Result<Vec<String>, GitE
     args.extend(paths.scope());
     let mut out: Vec<String> = git(&repo.top, &args)?
         .split('\0')
-        .filter(|f| !f.is_empty())
+        .filter(|f| !f.is_empty() && !f.split('/').any(|s| s == SKIM_DIR))
         .filter_map(|f| paths.to_logical(f))
         .collect();
     js::sort_strings(&mut out);
     Ok(out)
+}
+
+/// The text of a file as fsx::read_utf8 reads it; None when it cannot be read or is binary. Git takes a file with a NUL
+/// near its start for binary, so of such a file only the start is read.
+fn text_of(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(8000).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    file.read_to_end(&mut bytes).ok()?;
+    Some(
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    )
 }
 
 /// Default base: merge-base of HEAD with origin/main, else with main, else HEAD~1.
@@ -397,9 +415,7 @@ pub fn diff(
             .to_repo(&rel)
             .map(|r| npath::join(&[&repo.top, &r]))
             .filter(|abs| std::fs::symlink_metadata(abs).is_ok_and(|m| m.is_file()))
-            .and_then(|abs| crate::fsx::read_utf8(Path::new(&abs)).ok())
-            // git takes a file with a NUL near its start for binary and shows no lines of it
-            .filter(|t| !t.as_bytes().iter().take(8000).any(|b| *b == 0))
+            .and_then(|abs| text_of(Path::new(&abs)))
             .unwrap_or_default();
         let added = text
             .lines()
