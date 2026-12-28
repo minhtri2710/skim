@@ -739,7 +739,7 @@ fn outputs_are_replaced_whole_and_a_failed_one_leaves_no_trace() {
     }
 }
 
-/// A member declared without a body (an interface method in Go or TS, an abstract method, a field, an enum member) is
+/// A member declared without a body (an interface, trait or protocol method, an abstract method, a field, an enum member) is
 /// shown with its callers.
 #[test]
 fn interface_members_are_shown_with_their_callers() {
@@ -750,6 +750,14 @@ fn interface_members_are_shown_with_their_callers() {
         ("go.mod", "module example.com/c\n\ngo 1.22\n"),
         ("a.go", go),
         (
+            "s.scala",
+            "trait J {\n  def rate(): Int\n}\nabstract class K {\n  def r(a: Int): Int\n}\nobject O {\n  def use(j: J, k: K): Int = j.rate() + k.r(1)\n}\n",
+        ),
+        (
+            "s.swift",
+            "protocol J {\n  func rate() -> Int\n}\nfunc use(j: J) -> Int {\n  return j.rate()\n}\n",
+        ),
+        (
             "t.ts",
             "export interface Hook {\n  read(path: string): string;\n  size: number;\n}\nexport abstract class Base {\n  abstract run(x: string): string;\n  label?: string;\n}\nexport enum Color {\n  Red,\n}\nexport let later: string;\nexport function use(h: Hook, b: Base) {\n  return h.read(\"p\") + b.run(\"x\");\n}\n",
         ),
@@ -759,6 +767,9 @@ fn interface_members_are_shown_with_their_callers() {
     assert_eq!(skim(&root, &["index"]).code, 0);
     for (target, declared, caller) in [
         ("a.go:C.Rate", "Rate() int", "a.go:Use"),
+        ("s.scala:J.rate", "def rate(): Int", "s.scala:O.use"),
+        ("s.scala:K.r", "def r(a: Int): Int", "s.scala:O.use"),
+        ("s.swift:J.rate", "func rate() -> Int", "s.swift:use"),
         ("t.ts:Hook.read", "read(path: string): string;", "t.ts:use"),
         (
             "t.ts:Base.run",

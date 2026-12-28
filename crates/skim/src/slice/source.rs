@@ -216,7 +216,7 @@ impl<'w> SourceView<'w> {
     }
 
     /// The statement unit of a symbol; None for languages without statement analysis and for a function declared
-    /// without a body (a Rust extern or trait signature, a Go or TS interface method).
+    /// without a body (a Rust extern or trait signature, an interface method).
     /// The statement unit is built from the text the index holds: a file changed since is stale.
     pub fn unit(&self, symbol: &SymbolFact) -> Result<Option<Rc<Unit>>> {
         if let Some(u) = self.units.borrow().get(&symbol.id) {
