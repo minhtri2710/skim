@@ -707,7 +707,8 @@ jobs:
   redacted only where it is declared. A file that git ignores or `exclude` names is not scanned, so a value that only it
   declares is not known; nor is one found in a dependency that is not indexed. A file that cannot be read is named in a
   caveat; a file edited meanwhile is stored with the values that only the unreadable one declares, until that one can be
-  read and skim has indexed again.
+  read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and
+  `show`, `context` and `explore` can print a value that only this file declares, with the caveat.
   - When a value becomes a secret, the old text stays in `.skim` while another process reads the index or builds a
     revision index, until that has ended and skim has indexed once more. A review that already runs may still show it.
   - `index.scip` and `report.html` keep a value that becomes a secret after the export until they are exported again.
