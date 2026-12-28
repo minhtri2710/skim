@@ -881,6 +881,24 @@ fn is_revision_file(name: &str) -> bool {
     (name.starts_with("base-") || name.starts_with("head-")) && name.ends_with(".db")
 }
 
+/// Removes the cached revision indexes at root that opened as skim's own and are damaged inside; one that does not
+/// open is built again and replaced where it is asked for (valid_cache). True when one was removed.
+pub fn remove_damaged_revisions(root: &str) -> bool {
+    let dir = Path::new(root).join(SKIM_DIR);
+    let mut removed = false;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        if is_revision_file(&e.file_name().to_string_lossy())
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && let Ok(Some(store)) = open_readonly(&path.to_string_lossy())
+            && store.is_damaged().unwrap_or(false)
+        {
+            removed |= std::fs::remove_file(&path).is_ok();
+        }
+    }
+    removed
+}
+
 /// Marks a revision index as just used, so eviction drops the ones unused the longest.
 fn touch(path: &str) {
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {

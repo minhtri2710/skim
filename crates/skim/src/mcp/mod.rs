@@ -991,6 +991,8 @@ impl State {
         match run() {
             Ok((packet, budget)) => Ok(answer(&packet, budget)),
             Err(e @ Error::Stale(_)) => Err(e),
+            // the writer replaces the index and answers again
+            Err(e) if store::reports_damage(&e.to_string()) => Err(e),
             Err(e) => {
                 let mut message = conceal_error(session, e).to_string();
                 if matches!(name, "skim_explore" | "skim_context")
@@ -1022,6 +1024,10 @@ impl State {
         match session.read_current(|s| self.run(name, a, s, &w.compiler)) {
             Ok(Some(answer)) => Outcome::Answer(answer),
             Ok(None) | Err(Error::Stale(_)) => Outcome::Stale,
+            Err(e) if store::reports_damage(&e.to_string()) => {
+                w.session = None;
+                Outcome::Stale
+            }
             Err(e) => Outcome::Answer(failure(&e.to_string())),
         }
     }
@@ -1029,24 +1035,33 @@ impl State {
     /// Any tool on the writer: refreshes the index (the one writer of the server), then answers; a read tool from one
     /// read snapshot, refreshed and answered again once when the source text it shows changed after the refresh.
     fn write(&self, name: &str, a: &Map<String, Json>, w: &mut Worker) -> CallToolResult {
+        let compiler = &w.compiler;
         let session = w.session.as_mut().expect("the writer has its session");
-        let mut last = None;
-        for _ in 0..2 {
-            if let Err(e) = session.refresh() {
-                return failure(&e.to_string());
-            }
-            let s: &Session = session;
-            let r = if reads_only(name) {
-                s.store.transaction(|| self.run(name, a, s, &w.compiler))
-            } else {
-                self.run(name, a, s, &w.compiler)
-            };
-            match r {
-                Ok(answer) => return answer,
-                Err(e) => last = Some(e),
-            }
-        }
-        failure(&last.expect("an attempt failed").to_string())
+        session.begin_request();
+        // an audit may have fetched and stored advisories when it meets the damage
+        session
+            .mending(
+                || name != "skim_audit",
+                |session| {
+                    let mut last = None;
+                    for _ in 0..2 {
+                        session.refresh()?;
+                        let s: &Session = session;
+                        let r = if reads_only(name) {
+                            s.store.transaction(|| self.run(name, a, s, compiler))
+                        } else {
+                            self.run(name, a, s, compiler)
+                        };
+                        match r {
+                            Ok(answer) => return Ok(answer),
+                            Err(e) if store::reports_damage(&e.to_string()) => return Err(e),
+                            Err(e) => last = Some(e),
+                        }
+                    }
+                    Err(last.expect("an attempt failed"))
+                },
+            )
+            .unwrap_or_else(|e| failure(&e.to_string()))
     }
 }
 
@@ -1190,8 +1205,7 @@ impl Skim {
 /// Serves MCP over stdio until the client disconnects. Only protocol messages go to stdout. With watch_ms, a watcher
 /// keeps the index warm between calls (file system events, reconciling every watch_ms) and logs to stderr.
 pub fn serve_stdio(root: &str, watch_ms: Option<u64>) -> Result<()> {
-    let store = store::open(root)?;
-    let session = Session::new(root, store)?;
+    let session = Session::open(root)?;
     let pool = Arc::new(Pool::start(root, session, IDLE, READERS));
     let state = Arc::new(State {
         sent: Mutex::new(SentSections::default()),
@@ -1215,7 +1229,9 @@ pub fn serve_stdio(root: &str, watch_ms: Option<u64>) -> Result<()> {
                     place,
                     Box::new(move |w| {
                         let session = w.session.as_mut().expect("the writer has its session");
-                        drop(done.send(session.refresh().map_err(|e| e.to_string())));
+                        session.begin_request();
+                        let r = session.mending(|| true, |s| s.refresh());
+                        drop(done.send(r.map_err(|e| e.to_string())));
                     }),
                 );
                 result

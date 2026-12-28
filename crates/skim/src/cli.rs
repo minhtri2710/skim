@@ -32,7 +32,7 @@ use crate::scan::conceal::{Concealer, conceal, conceal_error};
 use crate::slice::graph::Direction;
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::source::Compiler;
-use crate::store::{self, SKIM_DIR};
+use crate::store::SKIM_DIR;
 use crate::telemetry::{self, Event, Outcome, Surface as TelemetrySurface};
 use crate::usage::{USAGE, command_help, command_names, recovery};
 use crate::watch::{DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, watch_loop};
@@ -341,26 +341,39 @@ fn reads_only(command: &str) -> bool {
     )
 }
 
+/// Commands that may run a second time after a damaged index was replaced: they write nothing outside the index and its
+/// caches, and send nothing.
+fn repeatable(args: &Args) -> bool {
+    let command = args.command.as_deref().unwrap_or_default();
+    (reads_only(command) || matches!(command, "check" | "review" | "blast" | "radar"))
+        && !args.has("system1")
+        && !args.has("embed")
+}
+
 /// Commands index incrementally first, so they never answer from stale facts. A read command answers from one read
 /// snapshot of the index; source text that changed after the refresh is stale (nothing of it is shown), and the
 /// command is answered again once after another refresh.
 fn with_session(args: &Args, f: impl Fn(&Session) -> Result<i32>) -> Result<i32> {
-    let store = store::open(&args.root)?;
-    let mut session = Session::new(&args.root, store)?;
-    session.refresh()?;
+    let mut session = Session::open(&args.root)?;
+    session.mending(|| true, |s| s.refresh())?;
     let command = args.command.as_deref().unwrap_or_default();
     let f = |s: &Session| f(s).map_err(|e| conceal_error(s, e));
-    if !reads_only(command) {
-        return f(&session);
-    }
     let read = |s: &Session| s.store.transaction(|| f(s));
-    match read(&session) {
-        Err(Error::Stale(_)) => {
-            session.refresh()?;
-            read(&session)
-        }
-        r => r,
-    }
+    session.mending(
+        || repeatable(args) && OUTPUT_TOKENS.load(Ordering::Relaxed) == 0,
+        |session| {
+            if !reads_only(command) {
+                return f(session);
+            }
+            match read(session) {
+                Err(Error::Stale(_)) => {
+                    session.refresh()?;
+                    read(session)
+                }
+                r => r,
+            }
+        },
+    )
 }
 
 fn write_failure(op: &str, path: &str, e: &std::io::Error) -> Error {
@@ -374,8 +387,7 @@ fn run_watch(args: &Args) -> Result<i32> {
         STOP.store(true, Ordering::SeqCst);
     }
     let interval = args.interval()?;
-    let store = store::open(&args.root)?;
-    let mut session = Session::new(&args.root, store)?;
+    let mut session = Session::open(&args.root)?;
     let log = |line: &str| err_out(&format!("skim watch: {line}\n"));
     log(&format!(
         "watching {}: file system events, reconciling every {interval} ms",
@@ -396,7 +408,12 @@ fn run_watch(args: &Args) -> Result<i32> {
         &root,
         interval,
         &|| STOP.load(Ordering::SeqCst),
-        || session.refresh().map_err(|e| e.to_string()),
+        || {
+            session.begin_request();
+            session
+                .mending(|| true, |s| s.refresh())
+                .map_err(|e| e.to_string())
+        },
         &log,
     );
     log("stopped");
@@ -1019,9 +1036,8 @@ fn run_index(args: &Args) -> Result<i32> {
         None => args.root.clone(),
         Some(p) => npath::resolve(&[&args.root, p]),
     };
-    let store = store::open(&root)?;
-    let mut session = Session::new(&root, store)?;
-    let report = session.refresh()?;
+    let mut session = Session::open(&root)?;
+    let report = session.mending(|| true, |s| s.refresh())?;
     emit_plain(args, &session, ops::index_packet(&report))
 }
 

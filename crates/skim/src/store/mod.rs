@@ -3,12 +3,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::types::{Value as Sql, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ffi, params};
 
 use crate::lang::syntax::{FUNCTION_VALUE, UNKNOWN_MEMBER};
 use crate::{fsx, npath};
@@ -80,13 +81,66 @@ const TEXT_WEIGHTS: &str = "10.0, 1.0, 1.0, 5.0";
 pub enum StoreError {
     #[error("{0}")]
     NotOurs(String),
+    /// Another process kept the index locked for longer than a connection waits.
+    #[error(
+        "another skim is indexing this project and did not finish in time: wait until it is done, or end it if it \
+         hangs, then run this again"
+    )]
+    Busy,
+    /// Damage that SQLite tells in other words, such as "vtable constructor failed": the words
+    /// reports_damage knows go first, as they are what is left of the error once it is text.
+    #[error("database disk image is malformed ({0})")]
+    Damaged(rusqlite::Error),
+    /// A stored value that is not of the type skim writes: changed bytes that leave the structure of the file valid.
+    #[error(
+        "an index under .skim holds a value that skim did not write ({0}): move .skim/skim.db away together with \
+         skim.db-wal, skim.db-shm and any base-*.db and head-*.db there, then run skim index"
+    )]
+    Garbled(rusqlite::Error),
     #[error("{0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
     #[error("{0}")]
     Io(String),
     /// A failure of the work a transaction wraps (the message the caller reports).
     #[error("{0}")]
     Failed(String),
+}
+
+/// SQLite's own words for SQLITE_CORRUPT.
+const MALFORMED: &str = "database disk image is malformed";
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
+        if matches!(
+            e,
+            FromSqlConversionFailure(..) | InvalidColumnType(..) | Utf8Error(..)
+        ) {
+            return StoreError::Garbled(e);
+        }
+        match e.sqlite_error() {
+            Some(f)
+                if f.code == ErrorCode::DatabaseCorrupt && !e.to_string().contains(MALFORMED) =>
+            {
+                StoreError::Damaged(e)
+            }
+            // a search index that lost its settings: FTS5 gives it no code of its own
+            Some(f)
+                if f.code == ErrorCode::Unknown
+                    && e.to_string().starts_with("invalid fts5 file format") =>
+            {
+                StoreError::Damaged(e)
+            }
+            // a snapshot that a later commit made stale is no lock: waiting would not help
+            Some(f)
+                if f.code == ErrorCode::DatabaseBusy
+                    && f.extended_code.get() != ffi::SQLITE_BUSY_SNAPSHOT =>
+            {
+                StoreError::Busy
+            }
+            _ => StoreError::Sqlite(e),
+        }
+    }
 }
 
 impl From<String> for StoreError {
@@ -374,12 +428,48 @@ struct Shared {
     imports: Option<Arc<Vec<EdgeFact>>>,
 }
 
-/// How long a connection waits on a locked database before failing with SQLITE_BUSY.
+/// How long a read-only connection waits on a locked database before failing with SQLITE_BUSY.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connection that writes waits for another writer: several times what writing a large index takes (3 to 6 s
+/// for 97 MB on a loaded machine), and less than the minute after which MCP clients give a call up.
+const WRITE_WAIT: Duration = Duration::from_secs(30);
+/// How long a process waits for another one that replaces a damaged index: a whole index run, not only its writing.
+const REPAIR_WAIT: Duration = Duration::from_secs(120);
+/// A wait shorter than this is not worth a line on stderr.
+const QUIET_WAIT: Duration = Duration::from_secs(2);
+
+/// Tries again until limit has passed since the first attempt, saying once that it waits.
+fn patience(limit: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
+    let mut since = Instant::now();
+    let mut told = false;
+    move |attempt| {
+        if attempt == 0 {
+            since = Instant::now();
+            told = false;
+        }
+        let waited = since.elapsed();
+        if waited >= limit {
+            return false;
+        }
+        if waited >= QUIET_WAIT && !told {
+            told = true;
+            say(&format!(
+                "waiting for another skim that is indexing this project (at most {} s)",
+                limit.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1 << attempt.clamp(0, 6)));
+        true
+    }
+}
+
+fn say(line: &str) {
+    let _ = writeln!(std::io::stderr(), "skim: {line}");
+}
 
 impl Store {
-    fn new(db: Connection, path: &str) -> Result<Store> {
-        db.busy_timeout(BUSY_TIMEOUT)?;
+    fn new(mut db: Connection, path: &str) -> Result<Store> {
+        db.busy_handler(Some(patience(WRITE_WAIT)))?;
         // before anything is written: a database that is not ours stays as it is
         let schema = schema_of(&db)?;
         if schema == Schema::Foreign {
@@ -1796,10 +1886,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
         Ok(emptied) => {
             db.execute_batch("COMMIT")?;
             if emptied {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "skim: the index was made by another skim build and is rebuilt from the sources"
-                );
+                say("the index was made by another skim build and is rebuilt from the sources");
             }
             Ok(())
         }
@@ -1812,7 +1899,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
 
 /// Resolves parent-directory symlinks (such as /var -> /private/var on macOS) while preserving the final path
 /// component so SQLITE_OPEN_NOFOLLOW still rejects a database file that is itself a symbolic link.
-fn resolve_db_parent(path: &str) -> std::path::PathBuf {
+fn resolve_db_parent(path: &str) -> PathBuf {
     let p = Path::new(path);
     if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
         let parent_dir = if parent.as_os_str().is_empty() {
@@ -1830,8 +1917,8 @@ fn resolve_db_parent(path: &str) -> std::path::PathBuf {
 /// Opens a database file (or ":memory:"), giving it the schema when it is empty or the index of another build; never
 /// follows a symbolic link.
 pub fn open_database(path: &str) -> Result<Store> {
-    let db = if path == ":memory:" {
-        Connection::open_in_memory()?
+    let opened = if path == ":memory:" {
+        Connection::open_in_memory()
     } else {
         Connection::open_with_flags(
             resolve_db_parent(path),
@@ -1839,14 +1926,39 @@ pub fn open_database(path: &str) -> Result<Store> {
                 | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?
+        )
     };
-    Store::new(db, path)
+    opened
+        .map_err(StoreError::from)
+        .and_then(|db| Store::new(db, path))
+        .map_err(|e| explain(path, e))
+}
+
+/// Names the file and what to do when it is not a database at all or a link.
+fn explain(path: &str, e: StoreError) -> StoreError {
+    match &e {
+        StoreError::Sqlite(s) if s.sqlite_error_code() == Some(ErrorCode::NotADatabase) => {
+            not_ours(path, &Schema::Foreign)
+        }
+        StoreError::Sqlite(_)
+            if std::fs::symlink_metadata(resolve_db_parent(path)).is_ok_and(|m| m.is_symlink()) =>
+        {
+            StoreError::NotOurs(format!(
+                "{path} is a symbolic link, which skim does not follow, so it is left as it is: remove the link and \
+                 run skim index"
+            ))
+        }
+        _ => e,
+    }
 }
 
 /// Opens a published index file read-only, as it is: None when the file does not exist (it is never created); never
 /// follows a symbolic link.
 pub fn open_readonly(path: &str) -> Result<Option<Store>> {
+    open_as_it_is(path).map_err(|e| explain(path, e))
+}
+
+fn open_as_it_is(path: &str) -> Result<Option<Store>> {
     let resolved = resolve_db_parent(path);
     if std::fs::symlink_metadata(&resolved).is_err() {
         return Ok(None);
@@ -1875,6 +1987,210 @@ pub fn open(root: &str) -> Result<Store> {
     let dir = npath::join(&[root, SKIM_DIR]);
     fsx::mkdir_all(Path::new(&dir)).map_err(StoreError::Io)?;
     open_database(&npath::join(&[&dir, "skim.db"]))
+}
+
+/// Whether a failure is SQLite's report of a damaged index (SQLITE_CORRUPT, SQLITE_NOTADB). StoreError decides that by
+/// the error code and puts it into words, which are read here, as most errors reach the command as text. It only
+/// starts a check of the file. Messages about the vectors name their database: skim never replaces that one.
+pub fn reports_damage(message: &str) -> bool {
+    (message.contains(MALFORMED) || message.contains("file is not a database"))
+        && !message.contains(crate::embed::VECTORS_DB)
+}
+
+/// Whether check finds the database damaged; an error when it cannot tell.
+fn damaged(db: &Connection) -> Result<bool> {
+    match db.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0)) {
+        Ok(found) => Ok(found != "ok"),
+        Err(e) => match StoreError::from(e) {
+            e if reports_damage(&e.to_string()) => Ok(true),
+            e => Err(e),
+        },
+    }
+}
+
+impl Store {
+    pub fn is_damaged(&self) -> Result<bool> {
+        damaged(&self.db)
+    }
+}
+
+/// Whether SQLite could read every entry of the list of tables of a damaged database, and each is one definition and
+/// nothing more: it leaves out an entry it cannot read, so without this a changed list would pass for the index of
+/// another build. The text of an entry is only looked at and never run, as the file may come from anyone; the DROP
+/// statements are compiled, which fails for a name SQLite does not know, and never run either.
+fn list_is_whole(db: &Connection) -> Result<bool> {
+    let mut st = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL")?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (Ok(kind), Ok(name), Ok(sql)) = (
+            r.get::<_, String>(0),
+            r.get::<_, String>(1),
+            r.get::<_, String>(2),
+        ) else {
+            return Ok(false);
+        };
+        let quoted = name.replace('"', "\"\"");
+        let whole = match kind.as_str() {
+            "table" => !sql.contains(';') && db.table_exists(None, name.as_str())?,
+            "index" => {
+                !sql.contains(';') && db.prepare(&format!("DROP INDEX \"{quoted}\"")).is_ok()
+            }
+            "trigger" => {
+                sql.ends_with("END") && db.prepare(&format!("DROP TRIGGER \"{quoted}\"")).is_ok()
+            }
+            _ => false,
+        };
+        if !whole || !sql.starts_with("CREATE ") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The right to replace the damaged index of a workspace, held by one process at a time: a lock on the .skim directory
+/// itself, so it leaves no file and ends with the process.
+pub struct Repair {
+    _lock: std::fs::File,
+    dir: PathBuf,
+    path: String,
+}
+
+impl Repair {
+    /// Waits for the right to replace the index at root, then checks the file: None when it is sound (another process
+    /// may have replaced it meanwhile), an error when it is damaged and may not be skim's. It is skim's when its list
+    /// of tables can still be read whole and names skim's tables and nothing else.
+    pub fn begin(root: &str) -> Result<Option<Repair>> {
+        let path = npath::join(&[root, SKIM_DIR, "skim.db"]);
+        let file = resolve_db_parent(&path);
+        let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let cannot_lock = |e: std::io::Error| {
+            StoreError::Io(format!(
+                "{path} reports damage and is left as it is, since {} cannot be locked ({e}): make sure no skim is \
+                 running, remove skim.db, skim.db-wal and skim.db-shm there, then run skim index",
+                dir.display()
+            ))
+        };
+        let lock = std::fs::File::open(&dir).map_err(cannot_lock)?;
+        let mut wait = patience(REPAIR_WAIT);
+        let mut attempt = 0;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if wait(attempt) => attempt += 1,
+                Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::Busy),
+                Err(std::fs::TryLockError::Error(e)) => return Err(cannot_lock(e)),
+            }
+        }
+        let repair = Repair {
+            _lock: lock,
+            dir,
+            path,
+        };
+        Ok(repair.needed()?.then_some(repair))
+    }
+
+    /// The file for reading and writing, never created.
+    fn open(&self) -> Result<Connection> {
+        let mut db = Connection::open_with_flags(
+            self.dir.join("skim.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|e| explain(&self.path, e.into()))?;
+        db.busy_handler(Some(patience(WRITE_WAIT)))?;
+        Ok(db)
+    }
+
+    fn needed(&self) -> Result<bool> {
+        let db = self.open()?;
+        if !damaged(&db)? {
+            return Ok(false);
+        }
+        // lets SQLite read what is left of a file that is shorter than its header says
+        db.execute_batch("PRAGMA writable_schema = ON")?;
+        match schema_of(&db) {
+            Ok(Schema::Current) => Ok(true),
+            Ok(Schema::OtherBuild) if list_is_whole(&db)? => Ok(true),
+            Err(e) if !reports_damage(&e.to_string()) => Err(e),
+            _ => Err(StoreError::NotOurs(format!(
+                "{} is damaged and cannot be recognised as a skim index, so it is left as it is: move it away together \
+                 with skim.db-wal and skim.db-shm, if they are there, and run skim index",
+                self.path
+            ))),
+        }
+    }
+
+    /// Replaces the damaged index by the one fill makes in the new, empty store it is given. The new index is built in
+    /// a file of its own and copied over the old one in one write transaction, so other processes read the old
+    /// database or the whole new one, and a process that dies leaves one of the two. The old file is neither removed
+    /// nor renamed: its write-ahead log belongs to it.
+    pub fn replace(
+        self,
+        fill: impl FnOnce(Store) -> std::result::Result<Store, String>,
+    ) -> Result<()> {
+        say(
+            "the index is damaged and is rebuilt from the sources; cached --system1 verdicts are lost",
+        );
+        self.remove_partials();
+        let partial = self
+            .dir
+            .join(format!("skim.db.{}.partial", fsx::unique_suffix()));
+        let built = (|| -> Result<()> {
+            let new = fill(open_database(&partial.to_string_lossy())?)?;
+            let mut old = self.open()?;
+            old.execute_batch("PRAGMA writable_schema = ON")?;
+            // a running process may hold what it derived from the old facts under their number
+            let before = old
+                .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|g| g.parse::<u64>().ok())
+                .unwrap_or_else(|| (crate::telemetry::now_ms() / 1000) as u64);
+            new.set_meta("generation", &(before + 1).to_string())?;
+            // its own log goes first: on disk are then the old index, the new one and the log of the copy
+            new.run("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            if Backup::new(&new.db, &mut old)?.step(-1)? != StepResult::Done {
+                return Err(StoreError::Busy);
+            }
+            // nothing of the old file stays behind the new index; a reader of the old snapshot leaves it to a later one
+            old.busy_timeout(Duration::from_secs(1))?;
+            let _ = old.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            Ok(())
+        })();
+        self.remove_partials();
+        built.map_err(|e| {
+            StoreError::Failed(format!(
+                "{} is damaged and could not be replaced, so it is left as it is: {e}",
+                self.path
+            ))
+        })
+    }
+
+    /// Removes the new indexes that this process or a dead one did not finish: under the lock nobody else makes one.
+    fn remove_partials(&self) {
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if is_partial(&e.file_name().to_string_lossy())
+                && std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file())
+            {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// skim.db.<process>-<number>.partial and the files SQLite keeps beside it.
+fn is_partial(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix("skim.db.")
+        .and_then(|n| n.split_once(".partial"))
+        .is_some_and(|(id, end)| {
+            matches!(end, "" | "-wal" | "-shm" | "-journal")
+                && id
+                    .split_once('-')
+                    .is_some_and(|(pid, n)| number(pid) && number(n))
+        })
 }
 
 #[allow(dead_code)]

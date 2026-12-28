@@ -27,15 +27,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::blast::git::{LineRange, Revision, diff, path_map};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::git::{repo_of, try_git};
 use crate::index::frontend::Native;
 use crate::index::{IndexReport, index_workspace};
 use crate::nav::context::ast;
+use crate::npath;
 use crate::review::change::ChangeContext;
 use crate::slice::query::search_symbols;
 use crate::slice::stmt::IntraSlice;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::workspace::{Workspace, load_workspace};
 use skim_core::js::{self, Value};
 use skim_core::model::{Provenance, SymbolFact};
@@ -51,6 +52,35 @@ macro_rules! nav {
 }
 pub(super) use nav;
 
+/// Replaces what is damaged of the index at root: the index itself, and cached revision indexes, which are built again
+/// when they are needed. False when nothing was.
+fn mend(root: &str) -> Result<bool> {
+    let revisions = crate::blast::git::remove_damaged_revisions(root);
+    let Some(repair) = store::Repair::begin(root)? else {
+        return Ok(revisions);
+    };
+    repair.replace(|new| {
+        let mut session = Session::new(root, new)?;
+        session.refresh()?;
+        // sources edited during the long first run
+        session.refresh()?;
+        Ok(session.store)
+    })?;
+    Ok(true)
+}
+
+/// Damage that is reported again after mend: SQLite's own check finds the file sound, or it was damaged once more.
+fn still_damaged(root: &str, e: Error) -> Error {
+    if !store::reports_damage(&e.to_string()) {
+        return e;
+    }
+    let path = npath::join(&[root, store::SKIM_DIR, "skim.db"]);
+    Error::Other(format!(
+        "{e}: {path} is left as it is, since SQLite's own check finds no damage in it or the damage came back at once: \
+         move it away together with skim.db-wal and skim.db-shm, if they are there, and run skim index"
+    ))
+}
+
 pub type ChangedRanges = Arc<HashMap<String, Vec<LineRange>>>;
 
 /// Facts of one workspace, refreshed incrementally before every read. Every refresh reloads the workspace file and
@@ -62,16 +92,33 @@ pub struct Session {
     /// The generation of the indexed facts (meta.generation, advanced in the transaction that changes them, by
     /// whichever connection): what was derived from another generation is stale.
     generation: Cell<u64>,
+    /// A damaged index is replaced at most once per command or request (see mending).
+    mended: bool,
     changes: Mutex<Option<(String, ChangedRanges)>>,
 }
 
 impl Session {
+    /// A session over the index of the workspace at root, which is replaced first when it is damaged.
+    pub fn open(root: &str) -> Result<Session> {
+        match store::open(root) {
+            Err(e) if store::reports_damage(&e.to_string()) => {
+                mend(root)?;
+                let store = store::open(root).map_err(|e| still_damaged(root, e.into()))?;
+                let mut session = Session::new(root, store)?;
+                session.mended = true;
+                Ok(session)
+            }
+            opened => Session::new(root, opened?),
+        }
+    }
+
     pub fn new(root: &str, store: Store) -> Result<Session> {
         Ok(Session {
             root: root.to_string(),
             store,
             workspace: load_workspace(root)?,
             generation: Cell::new(0),
+            mended: false,
             changes: Mutex::new(None),
         })
     }
@@ -83,6 +130,7 @@ impl Session {
             store,
             workspace,
             generation: Cell::new(generation),
+            mended: false,
             changes: Mutex::new(None),
         }
     }
@@ -106,6 +154,41 @@ impl Session {
             this.generation.set(report.generation);
             f(this).map(Some)
         })
+    }
+
+    /// Starts a request of a long-running session: what an earlier one repaired does not count for it.
+    pub fn begin_request(&mut self) {
+        self.mended = false;
+    }
+
+    /// Runs f. When it meets damage in the index, the index is replaced, and f runs once more if may_repeat still
+    /// allows it then (nothing printed, written elsewhere or sent). An index that turns out to be sound is kept, and
+    /// the error of f stands if it comes again.
+    pub fn mending<R>(
+        &mut self,
+        may_repeat: impl Fn() -> bool,
+        mut f: impl FnMut(&mut Session) -> Result<R>,
+    ) -> Result<R> {
+        let failed = match f(self) {
+            Err(e) if !self.mended && store::reports_damage(&e.to_string()) => e,
+            r => return r,
+        };
+        self.mended = true;
+        let replaced = mend(&self.root)?;
+        self.store = store::open(&self.root)?;
+        *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.refresh().map_err(|e| still_damaged(&self.root, e))?;
+        if may_repeat() {
+            f(self).map_err(|e| still_damaged(&self.root, e))
+        } else if replaced {
+            Err(Error::Other(
+                "the index was damaged and is rebuilt now: run the command again (it is not repeated by itself, as it \
+                 may already have sent, written or printed something)"
+                    .into(),
+            ))
+        } else {
+            Err(failed)
+        }
     }
 
     pub fn refresh(&mut self) -> Result<IndexReport> {
