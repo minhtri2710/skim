@@ -28,7 +28,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "github-token",
             name: "GitHub token",
-            needles: &["gh", "github_pat_"],
+            needles: &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
             re: skim_core::re!(r"\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"),
             group: 1,
             confidence: 1.0,
@@ -54,7 +54,7 @@ fn patterns() -> [SecretPattern; 9] {
         SecretPattern {
             id: "stripe-key",
             name: "Stripe secret key",
-            needles: &["sk_", "rk_"],
+            needles: &["sk_live_", "sk_test_", "rk_live_", "rk_test_"],
             re: skim_core::re!(r"\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b"),
             group: 1,
             confidence: 1.0,
@@ -126,22 +126,70 @@ fn generic_bare() -> &'static JsRegex {
     &R
 }
 
-/// Every match of SECRET_KEY holds one of these words (ASCII, any case). Only decided for ASCII lines: the `i` flag
-/// may fold some non-ASCII letters, so other lines always run the regexes.
-fn may_hold_credential_key(line: &str) -> bool {
+/// Every match of SECRET_KEY holds one of these words (ASCII, any case). Only decided for lines that are plain.
+fn may_be_credential_key(text: &str) -> bool {
     const WORDS: [&str; 8] = [
         "passw", "pwd", "secret", "token", "api", "access", "private", "auth",
     ];
-    let lower = line.to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase();
     WORDS.iter().any(|w| lower.contains(w))
 }
 
-/// A value of generic_quoted stands whole between two quotes: 16 characters or more, no white space. Decided for ASCII
-/// lines only, like may_hold_credential_key.
-fn may_quote_value(line: &str) -> bool {
-    line.split(['"', '\'', '`'])
-        .skip(1)
-        .any(|p| p.len() >= 16 && !p.contains(|c: char| c.is_ascii_whitespace() || c == '\u{b}'))
+/// Whether every character that is not ASCII is one the generic expressions only take as a part of a value: no white
+/// space, and none the `i` flag may fold to an ASCII letter. The rest run the expressions.
+fn plain(line: &str) -> bool {
+    line.is_ascii()
+        || line
+            .chars()
+            .all(|c| c.is_ascii() || !(blank(c) || folds_to_ascii(c)))
+}
+
+fn blank(c: char) -> bool {
+    js::is_js_whitespace(c) || c.is_whitespace()
+}
+
+/// Whether an ASCII letter is in the lower or upper case of a character that is none; a list, as asking Unicode for
+/// every letter of a text takes longer than all other tests of a line.
+fn folds_to_ascii(c: char) -> bool {
+    matches!(c, '\u{df}' | '\u{130}' | '\u{131}' | '\u{149}' | '\u{17f}' | '\u{1f0}' | '\u{212a}' | '\u{1df95}'
+        | '\u{1e96}'..='\u{1e9e}' | '\u{fb00}'..='\u{fb06}')
+}
+
+/// Whether generic_quoted can match: a value of 16 characters or more without white space stands between two equal
+/// quotes, and directly before it an operator and a credential key. Decided for plain lines only, in one pass: the
+/// expression itself tries every start of a long line.
+fn may_assign_value(line: &str) -> bool {
+    let b = line.as_bytes();
+    let quote = |c: u8| matches!(c, b'"' | b'\'' | b'`');
+    let blank = |c: u8| c.is_ascii_whitespace() || c == 0xb;
+    let mut open: Option<usize> = None;
+    for (i, &c) in b.iter().enumerate() {
+        if blank(c) {
+            open = None;
+        } else if quote(c) {
+            if let Some(from) = open
+                && b[from] == c
+                && i - from > 16
+            {
+                let before =
+                    line[..from].trim_end_matches(|c: char| c.is_ascii() && blank(c as u8));
+                let key = before.trim_end_matches([':', '=', '>']);
+                if key.len() < before.len() {
+                    let key = key.trim_end_matches(|c: char| c.is_ascii() && blank(c as u8));
+                    let key = key.strip_suffix(['"', '\'']).unwrap_or(key);
+                    let start = key
+                        .char_indices()
+                        .rfind(|(_, c)| !(c.is_ascii_alphanumeric() || "_.-".contains(*c)))
+                        .map_or(0, |(i, c)| i + c.len_utf8());
+                    if may_be_credential_key(&key[start..]) {
+                        return true;
+                    }
+                }
+            }
+            open = Some(i);
+        }
+    }
+    false
 }
 
 const MIN_ENTROPY: f64 = 3.5;
@@ -327,7 +375,10 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
     let env_like =
         skim_core::re!(r"^\.env(\..+)?$|\.(properties|ini|cfg|conf)$").test(basename(file));
     let allowed = |v: &str| opts.allow.iter().any(|re| re.test(v));
-    let pats = patterns();
+    let pats: Vec<_> = patterns()
+        .into_iter()
+        .filter(|p| p.needles.iter().any(|n| text.contains(n)))
+        .collect();
     let mut rest = Some(text);
     let mut i = 0;
     while let Some(at) = rest {
@@ -364,8 +415,12 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
                 ));
             }
         }
-        if line_text.is_ascii()
-            && (!may_hold_credential_key(line_text) || !env_like && !may_quote_value(line_text))
+        if plain(line_text)
+            && if env_like {
+                !may_be_credential_key(line_text)
+            } else {
+                !may_assign_value(line_text)
+            }
         {
             continue;
         }
@@ -445,7 +500,7 @@ mod tests {
                     format!("\"apiToken\": {q}{value}{q},"),
                     format!("f({q}x{q}, token={q}{value}{q})"),
                 ] {
-                    assert_eq!(may_quote_value(&line), held, "{line}");
+                    assert_eq!(may_assign_value(&line), held, "{line}");
                     assert_eq!(
                         !match_all(generic_quoted(), &line).is_empty(),
                         held,
@@ -454,23 +509,9 @@ mod tests {
                 }
             }
         }
-        assert!(!may_quote_value(
+        assert!(!may_assign_value(
             "const accessTokenProvider = createProvider(options);"
         ));
-    }
-
-    #[test]
-    fn lines_end_at_a_line_feed_with_or_without_a_carriage_return() {
-        let opts = SecretOptions {
-            severity: "error".into(),
-            allow: &[],
-        };
-        let text = "a\r\n\napiToken = \"Zq7Kx2mWp9Tn4Rv8Lb3c\"\r\nb";
-        let found = scan_secrets("a.ts", text, &opts);
-        assert_eq!(
-            found.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(),
-            [(3, 13)]
-        );
     }
 
     #[test]
@@ -509,5 +550,91 @@ mod tests {
             })
             .count();
         assert!(paths < 5, "{paths}");
+    }
+
+    #[test]
+    fn every_character_with_an_ascii_case_is_listed() {
+        for c in ('\u{80}'..=char::MAX).filter(|c| {
+            c.to_lowercase()
+                .chain(c.to_uppercase())
+                .any(|f| f.is_ascii())
+        }) {
+            assert!(folds_to_ascii(c), "{c:?}");
+        }
+    }
+
+    /// Lines put together from the parts the expression is made of: where it matches, the filter lets it.
+    #[test]
+    fn no_line_the_expression_matches_is_passed_over() {
+        const PARTS: [&str; 36] = [
+            "\u{e9}",
+            "\u{1ec7}",
+            "\u{a0}",
+            "\u{17f}",
+            "\u{212a}",
+            "\u{1f600}",
+            "token",
+            "API_key",
+            "x",
+            "-",
+            ".",
+            "_",
+            "password",
+            "\"",
+            "'",
+            "`",
+            " ",
+            "\t",
+            "\u{b}",
+            ":",
+            "=",
+            ":=",
+            "=>",
+            "==",
+            "Zq7Kx2mWp9Tn4Rv8",
+            "Zq7Kx2mWp9Tn4Rv",
+            "a",
+            ",",
+            "(",
+            "auth",
+            "str",
+            "\"Zq7Kx2mWp9Tn4Rv8\"",
+            "'Zq7Kx2mWp9Tn4Rv8'",
+            " = ",
+            ": ",
+            "pwd",
+        ];
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut matched = 0;
+        for _ in 0..120_000 {
+            let line: String = (0..2 + next() % 9)
+                .map(|_| PARTS[next() % PARTS.len()])
+                .collect();
+            if !match_all(generic_quoted(), &line).is_empty() {
+                matched += 1;
+                assert!(!plain(&line) || may_assign_value(&line), "{line:?}");
+            }
+        }
+        assert!(matched > 500, "{matched}");
+    }
+
+    #[test]
+    fn lines_end_at_a_line_feed_with_or_without_a_carriage_return() {
+        let opts = SecretOptions {
+            severity: "error".into(),
+            allow: &[],
+        };
+        let text = "a\r\n\napiToken = \"Zq7Kx2mWp9Tn4Rv8Lb3c\"\r\nb";
+        let found = scan_secrets("a.ts", text, &opts);
+        assert_eq!(
+            found.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(),
+            [(3, 13)]
+        );
     }
 }

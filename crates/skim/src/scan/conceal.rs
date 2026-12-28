@@ -557,8 +557,15 @@ impl<'a> Concealer<'a> {
         let indexed = self.store.get_file(file)?;
         let abs = self.ws.abs_path(file).ok();
         if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
-            let text = crate::fsx::read_utf8(Path::new(&abs))
-                .map_err(|_| stale(file, "cannot be read"))?;
+            let bytes = std::fs::read(abs).map_err(|_| stale(file, "cannot be read"))?;
+            // check scans no binary file and no answer quotes one
+            let binary = indexed.is_none() && bytes.contains(&0);
+            let text = if binary {
+                String::new()
+            } else {
+                String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+            };
             if indexed
                 .as_ref()
                 .is_some_and(|f| f.content_hash != sha256(&text))
