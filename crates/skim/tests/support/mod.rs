@@ -408,3 +408,18 @@ pub fn answer(p: f64) -> impl Fn(&str) -> (u16, String) {
         (200, json!({"model": req["model"], "answers": answers, "usage": {"input_tokens": 7, "output_tokens": 0}}).to_string())
     }
 }
+
+/// Turns the index of root into one of an earlier build, whose entry points had another primary key, with the facts
+/// but no entry points: they are there again only once the index is rebuilt.
+#[allow(dead_code)]
+pub fn age_index(root: &Path) {
+    let ddl = include_str!("../../src/store/schema.sql");
+    let from = ddl.find("CREATE TABLE entry_points").unwrap();
+    let table = &ddl[from..from + ddl[from..].find("STRICT;").unwrap() + "STRICT;".len()];
+    let older = table.replace("detail, prov_file)", "detail)");
+    assert_ne!(older, table);
+    rusqlite::Connection::open(root.join(".skim/skim.db"))
+        .unwrap()
+        .execute_batch(&format!("DROP TABLE entry_points; {older}"))
+        .unwrap();
+}

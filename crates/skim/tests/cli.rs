@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::Value;
-use support::{Fixture, skim, skim_env};
+use support::{Fixture, age_index, skim, skim_env};
 
 #[test]
 fn help_and_no_command_print_usage_with_distinct_exit_codes() {
@@ -863,5 +863,52 @@ pub fn handler(req: HttpRequest, port: &dyn Port) {
         let r = skim(&root, &args);
         assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
         assert!(r.stdout.contains(has), "{args:?}: {}", r.stdout);
+    }
+}
+
+#[test]
+fn an_index_of_another_build_is_rebuilt_by_the_first_command() {
+    let fx = Fixture::new("app");
+    let entries = |out: &str| -> String {
+        let at = out.find("## Entry points").unwrap();
+        out[at..].split("\n\n").next().unwrap().to_string()
+    };
+    for args in [
+        &["overview"][..],
+        &["index"],
+        &["surface"],
+        &["check"],
+        &["review"],
+    ] {
+        let _ = std::fs::remove_dir_all(fx.root.join(".skim"));
+        let fresh = skim(&fx.root, args);
+        let overview = entries(&skim(&fx.root, &["overview"]).stdout);
+        assert!(!overview.contains("(0)"), "{overview}");
+        std::fs::write(fx.root.join(".skim/kept.txt"), "kept").unwrap();
+        age_index(&fx.root);
+        let r = skim(&fx.root, args);
+        assert_eq!(
+            (r.code, &r.stdout),
+            (fresh.code, &fresh.stdout),
+            "{args:?}: {}",
+            r.stderr
+        );
+        assert_eq!(
+            r.stderr.matches("made by another skim build").count(),
+            1,
+            "{}",
+            r.stderr
+        );
+        let again = skim(&fx.root, &["overview"]);
+        assert_eq!(entries(&again.stdout), overview);
+        assert!(
+            !again.stderr.contains("another skim build"),
+            "{}",
+            again.stderr
+        );
+        assert_eq!(
+            std::fs::read_to_string(fx.root.join(".skim/kept.txt")).unwrap(),
+            "kept"
+        );
     }
 }
