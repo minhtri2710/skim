@@ -230,6 +230,51 @@ fn is_block(t: &str) -> bool {
     )
 }
 
+/// The node whose block a Go declaration belongs to; parameters, results and the body of a function share one.
+fn go_block<'t>(n: Node<'t>) -> Option<Node<'t>> {
+    let mut a = n.parent();
+    while let Some(p) = a {
+        let up = p.parent();
+        match p.kind() {
+            "block" => {
+                return up
+                    .filter(|f| {
+                        matches!(
+                            f.kind(),
+                            "function_declaration" | "method_declaration" | "func_literal"
+                        )
+                    })
+                    .or(Some(p));
+            }
+            "if_statement"
+            | "for_statement"
+            | "expression_switch_statement"
+            | "type_switch_statement"
+            | "expression_case"
+            | "type_case"
+            | "default_case"
+            | "communication_case"
+            | "source_file" => return Some(p),
+            _ => a = up,
+        }
+    }
+    None
+}
+
+/// Whether the head of a Go function, select case or type switch case declares name in the block it opens.
+fn go_head_declares(block: Node, name: &str) -> bool {
+    let mut names: Vec<Node> = ["receiver", "parameters", "result"]
+        .into_iter()
+        .flat_map(|f| named(block.field(f)))
+        .flat_map(|p| p.fields("name"))
+        .collect();
+    names.extend(named(field(block.field("communication"), "left")));
+    if matches!(block.kind(), "type_case" | "default_case") {
+        names.extend(named(field(block.parent(), "alias")));
+    }
+    names.iter().any(|n| n.text() == name)
+}
+
 /// Languages whose parameters are the "parameter" children of a list that also holds defaults and modifiers.
 fn parameter_nodes(lang: &str) -> bool {
     matches!(lang, "kotlin" | "swift")
@@ -1172,6 +1217,8 @@ struct Analyzer<'a, D: DefView> {
     self_names: &'a [&'a str],
     locals: Vec<Local>,
     trait_impls: Vec<TraitImpl>,
+    /// The variables each Go block declares, by the start of the block (go_block), with their Local::part.
+    go_declared: HashMap<(usize, String), Option<(Expr, usize)>>,
 }
 
 impl<D: DefView> Analyzer<'_, D> {
@@ -1249,15 +1296,32 @@ impl<D: DefView> Analyzer<'_, D> {
         }
     }
 
-    /// Records which result of a call the binding just declared is.
-    fn is_part(&mut self, k: usize, values: &[Node]) {
-        if self.lang == "go"
-            && k > 0
-            && let [call] = values
-            && let Some(e @ Expr::Call { .. }) = self.expr(Some(*call))
+    /// Records which result of a Go call the variable just declared by n is. A short declaration that reuses a variable
+    /// of its block leaves the type that one has.
+    fn is_part(&mut self, name: Node, n: Node, k: usize, values: &[Node]) {
+        let Some(block) = go_block(n).filter(|_| self.lang == "go") else {
+            return;
+        };
+        let part = match values {
+            [call] if k > 0 => self
+                .expr(Some(*call))
+                .filter(|e| matches!(e, Expr::Call { .. }))
+                .map(|e| (e, k)),
+            _ => None,
+        };
+        let name = name.text();
+        let part = if go_head_declares(block, &name) {
+            None
+        } else {
+            self.go_declared
+                .entry((block.start(), name))
+                .or_insert(part)
+                .clone()
+        };
+        if k > 0
             && let Some(l) = self.locals.last_mut()
         {
-            l.part = Some((e, k));
+            l.part = part;
         }
     }
 
@@ -1818,7 +1882,7 @@ impl<D: DefView> Analyzer<'_, D> {
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
                     self.holds(held);
-                    self.is_part(k, &right);
+                    self.is_part(*l, n, k, &right);
                 }
             }
             "var_spec" => {
@@ -1843,9 +1907,7 @@ impl<D: DefView> Analyzer<'_, D> {
                         None if values.is_empty() => Held::Closure,
                         v => held_by(lang, v.copied()),
                     });
-                    if n.field("type").is_none() {
-                        self.is_part(k, &values);
-                    }
+                    self.is_part(*nm, n, k, if t.is_none() { &values } else { &[] });
                 }
             }
             "range_clause" => {
@@ -2098,6 +2160,7 @@ pub fn analyze_scopes<D: DefView>(
         self_names,
         locals: Vec::new(),
         trait_impls: Vec::new(),
+        go_declared: HashMap::new(),
     };
     for i in 0..a.defs.len() {
         if a.defs[i].kind() == "class" {

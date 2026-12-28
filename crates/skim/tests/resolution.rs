@@ -242,6 +242,44 @@ fn go_later_results_of_a_call_have_their_declared_types() {
 }
 
 #[test]
+fn go_short_declarations_keep_the_type_of_a_variable_they_reuse() {
+    let root = project(
+        "go-reuse",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "src/a.go",
+                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc variable() {\n\tvar h bag.Applier = &bag.Other{}\n\tn, h := pair()\n\t_ = n\n\th = &bag.Other{}\n\th.Apply(1)\n}\n\nfunc param(h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc result() (h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n\treturn\n}\n\nfunc literal() {\n\t_ = func(h bag.Applier) {\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc received(c chan bag.Applier) {\n\tselect {\n\tcase h := <-c:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc switched(v any) {\n\tswitch h := v.(type) {\n\tcase bag.Applier:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc again() {\n\t_, h := pair()\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc block(h bag.Applier) {\n\t{\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n\nfunc after(h bag.Applier) {\n\tif n, h := pair(); n > 0 && h != nil {\n\t\tm, h := pair()\n\t\t_ = m\n\t\th.Apply(1)\n\t}\n}\n\nfunc beside() {\n\tif h := bag.Applier(nil); h != nil {\n\t\treturn\n\t}\n\t_, h := pair()\n\th.Apply(1)\n}\n\nfunc loop() {\n\tfor h := bag.Applier(nil); h == nil; {\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n",
+            ),
+            (
+                "src/b.go",
+                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc pair() (int, *bag.Set) { return 0, nil }\n",
+            ),
+            (
+                "src/bag/bag.go",
+                "package bag\n\ntype Applier interface{ Apply(x int) int }\n\ntype Set struct{}\n\nfunc (s *Set) Apply(x int) int { return x }\n\ntype Other struct{}\n\nfunc (o *Other) Apply(x int) int { return x }\n",
+            ),
+        ],
+    );
+    let mut callers = listed(&root, "callers", "src/bag/bag.go:Set.Apply");
+    callers.retain(|c| c.starts_with("src/a.go"));
+    callers.sort();
+    assert_eq!(
+        callers,
+        ["after", "again", "beside", "block", "loop"].map(|f| format!("src/a.go:{f}"))
+    );
+    for f in [
+        "variable", "param", "result", "literal", "received", "switched",
+    ] {
+        let open = open_calls(&root, &format!("src/a.go:{f}"));
+        assert!(
+            open.iter().any(|l| l.starts_with("call Apply at line")),
+            "{f}: {open:?}"
+        );
+    }
+}
+
+#[test]
 fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     let root = project(
         "py-open",
