@@ -24,11 +24,12 @@ use rusqlite::{
 };
 use serde_json::{Value as Json, json};
 
-use crate::decide::ask::{holds_secret, quotable, redact_secrets};
+use crate::decide::ask::quotable;
 use crate::decide::provider::Caps;
 use crate::error::{Error, Result};
 use crate::npath;
 use crate::ops::Session;
+use crate::scan::conceal::{Concealer, holds_secret, redact_secrets};
 use crate::store::search::doc_comment;
 use crate::store::{SKIM_DIR, Store};
 use skim_core::js::{self, Value};
@@ -358,12 +359,15 @@ fn symbol_text(s: &SymbolFact, lines: &[&str], language: &str) -> String {
     let doc = doc_comment(lines, s.range.start_line, s.range.end_line, language);
     let from = (s.range.start_line.max(1) as usize - 1).min(lines.len());
     let to = (s.range.end_line.max(0) as usize).clamp(from, lines.len());
-    let text = redact_secrets(&format!(
-        "{}\n{} {qualified}\n{doc}\n{}",
-        s.file,
-        s.kind,
-        lines[from..to].join("\n")
-    ));
+    let text = redact_secrets(
+        &format!(
+            "{}\n{} {qualified}\n{doc}\n{}",
+            s.file,
+            s.kind,
+            lines[from..to].join("\n")
+        ),
+        &[],
+    );
     if js::utf16_len(&text) > MAX_INPUT {
         js::slice_utf16(&text, 0, MAX_INPUT)
     } else {
@@ -636,6 +640,7 @@ pub fn run(session: &Session, e: &Embedder) -> Result<Packet> {
             by_file.entry(s.file.clone()).or_default().push(s);
         }
     }
+    let concealer = Concealer::new(session)?;
     let (mut items, mut excluded) = (Vec::new(), 0usize);
     for (file, symbols) in &by_file {
         let read = files
@@ -650,7 +655,8 @@ pub fn run(session: &Session, e: &Embedder) -> Result<Packet> {
             excluded += symbols.len();
             continue;
         };
-        let lines: Vec<&str> = text.lines().collect();
+        let lines = concealer.source(file, &text)?;
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         for s in symbols {
             let t = symbol_text(s, &lines, &f.language);
             items.push(Item {

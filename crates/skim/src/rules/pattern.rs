@@ -1310,6 +1310,64 @@ pub fn pattern_findings(
     })
 }
 
+/// The rules that redact what they match, on or not, without their type conditions: a literal is concealed by its form.
+pub fn redacting_rules(config: &RulesConfig) -> Result<Vec<CompiledRule>, String> {
+    builtin_patterns()
+        .iter()
+        .chain(config.get("patterns").as_array().unwrap_or_default())
+        .filter(|r| {
+            field(r, "redact")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        })
+        .map(|r| {
+            let mut c = compile_pattern_rule(r)?;
+            for w in &mut c.wheres {
+                w.ty = None;
+            }
+            Ok(c)
+        })
+        .collect()
+}
+
+/// The byte ranges of a text these rules redact.
+pub fn redacting_spans(
+    rules: &[CompiledRule],
+    file: &str,
+    src: &str,
+) -> Result<Vec<std::ops::Range<usize>>, String> {
+    let Some(lang) = crate::lang::language_of(file) else {
+        return Ok(vec![]);
+    };
+    let live: Vec<&CompiledRule> = rules
+        .iter()
+        .filter(|c| applies(&c.language, lang) && satisfies(&c.need, src))
+        .collect();
+    if live.is_empty() || !(is_ts_family(lang) || is_syntax(lang)) {
+        return Ok(vec![]);
+    }
+    let (tree, _) = if is_ts_family(lang) {
+        standalone_ts(&format!("/{file}"), src)
+    } else {
+        parse_syntax(lang, src)?
+    };
+    let byte = |n: usize| match &tree.units {
+        Some(u) => String::from_utf16_lossy(&u[..n]).len(),
+        None => n,
+    };
+    let mut out = Vec::new();
+    for c in live {
+        for m in matches(c, &tree, &mut |_, _| None) {
+            for nodes in c.redact.iter().filter_map(|name| m.binds.get(name)) {
+                if let (Some(a), Some(b)) = (nodes.first(), nodes.last()) {
+                    out.push(byte(tree.nodes[*a].start)..byte(tree.nodes[*b].end));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn finding(c: &CompiledRule, file: &str, is_ts: bool, t: &Tree, m: &PatternMatch) -> FindingFact {
     let rule_id = format!("pattern:{}", c.id);
     let n = &t.nodes[m.start];

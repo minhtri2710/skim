@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::ops::{CheckOptions, Session, blast, check, resolve_base};
 use crate::review::review::change_exit_code;
 use crate::rules::sarif::{SarifFinding, to_sarif};
+use crate::scan::conceal::Concealer;
 use skim_core::output::markdown::render_markdown;
 use skim_core::output::packet::Packet;
 
@@ -39,6 +40,8 @@ pub fn ci(session: &Session, opts: &CiOptions) -> Result<CiResult> {
         },
     )?;
     let (b, classification) = blast(session, Some(&base), None)?;
+    let concealer = Concealer::new(session)?;
+    let (b, shown) = (concealer.packet(b)?, concealer.packet(c.packet)?);
     let findings = &c.findings;
     let open: Vec<_> = findings
         .iter()
@@ -55,7 +58,7 @@ pub fn ci(session: &Session, opts: &CiOptions) -> Result<CiResult> {
         ),
         String::new(),
         render_markdown(&b),
-        render_markdown(&c.packet),
+        render_markdown(&shown),
     ]
     .join("\n");
     if let Some(p) = opts.sarif_path {
@@ -69,6 +72,7 @@ pub fn ci(session: &Session, opts: &CiOptions) -> Result<CiResult> {
                 .collect::<Vec<_>>(),
             opts.version,
         )?;
+        let sarif = concealer.data(&sarif)?;
         crate::fsx::write_atomic(p, format!("{}\n", sarif.to_json_pretty()).as_bytes())
             .map_err(|e| e.to_string())?;
     }
@@ -83,7 +87,7 @@ pub fn ci(session: &Session, opts: &CiOptions) -> Result<CiResult> {
     }
     Ok(CiResult {
         blast: b,
-        check: c.packet,
+        check: shown,
         code,
         markdown,
     })

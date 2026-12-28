@@ -149,7 +149,12 @@ fn is_dir(p: &str) -> bool {
 }
 
 /// Loads the workspace at root: <root>/skim.workspace.yaml, or the implicit workspace of one project "" at ".".
+/// An error quotes the text of either file, so it is concealed.
 pub fn load_workspace(root_dir: &str) -> Result<Workspace, String> {
+    read_workspace(root_dir).map_err(|e| crate::scan::conceal::redact_secrets(&e, &[]))
+}
+
+fn read_workspace(root_dir: &str) -> Result<Workspace, String> {
     let root = path_str(&fsx::realpath(Path::new(root_dir))?);
     let WorkspaceFile {
         projects: declared,

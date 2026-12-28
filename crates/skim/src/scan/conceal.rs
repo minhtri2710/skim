@@ -1,0 +1,813 @@
+//! What an answer shows of a hard-coded secret: the text check shows, never the value. Every surface passes its answers
+//! through here before a budget or a reuse store sees them. A value is recognized by check's own scanners, whether or not
+//! their rules are on; only secrets.allow lets one through.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+
+use super::secrets::{SecretOptions, distinct, env_values, is_env_file, scan_secrets};
+use super::{ScanHit, iac, redact};
+use crate::blast::git::{Revision, Texts, path_map, revision_label};
+use crate::cite::{lines_of, stale};
+use crate::error::{Error, Result};
+use crate::git::repo_of;
+use crate::nav::files::workspace_files;
+use crate::ops::Session;
+use crate::rules::pattern::{CompiledRule, redacting_rules, redacting_spans};
+use crate::store::Store;
+use crate::workspace::Workspace;
+use skim_core::js::{self, Object, Value};
+use skim_core::jsre::JsRegex;
+use skim_core::model::sha256;
+use skim_core::output::packet::{Basis, Packet, Section};
+
+const CAVEAT: &str = "recognized secret values are redacted: at most their first 4 characters and their length are shown";
+/// Characters before a value that tell its place from another text holding the same characters.
+const CONTEXT: usize = 24;
+/// Characters of a distinct value that name it where the rest was cut off.
+const REMNANT: usize = 12;
+
+fn hits(text: &str, file: &str, allow: &[JsRegex]) -> Vec<ScanHit> {
+    scan_secrets(
+        file,
+        text,
+        &SecretOptions {
+            severity: "error".into(),
+            allow,
+        },
+    )
+}
+
+/// Whether the text holds a value the secret scanner recognizes.
+pub fn holds_secret(text: &str) -> bool {
+    !hits(text, "text", &[]).is_empty()
+}
+
+/// The text with every value the secret scanner recognizes, and allow does not let through, replaced by its redaction.
+pub fn redact_secrets(text: &str, allow: &[JsRegex]) -> String {
+    redact_but(text, allow, &[])
+}
+
+fn redact_but(text: &str, allow: &[JsRegex], names: &[String]) -> String {
+    let mut spans = scanned(text, "text", allow);
+    spans.retain(|s| !names.iter().any(|n| n == &text[s.at.clone()]));
+    spans.sort_by_key(|s| s.at.start);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for s in spans.iter().filter(|s| !s.at.is_empty()) {
+        if s.at.start >= from {
+            out.push_str(&text[from..s.at.start]);
+            out.push_str(&s.shown);
+            from = s.at.end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// A recognized value of a text: its bytes and what is shown instead.
+pub struct Span {
+    pub at: Range<usize>,
+    pub shown: String,
+}
+
+/// The byte offset of a UTF-16 column of a line.
+fn byte_at(line: &str, units: usize) -> usize {
+    let mut n = 0;
+    for (i, c) in line.char_indices() {
+        if n >= units {
+            return i;
+        }
+        n += c.len_utf16();
+    }
+    line.len()
+}
+
+/// The values the secret scanner finds, a private key with its body.
+fn scanned(text: &str, file: &str, allow: &[JsRegex]) -> Vec<Span> {
+    let found = hits(text, file, allow);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let mut out = Vec::new();
+    for h in found {
+        let get = |k: &str| h.evidence.get(k);
+        let (Some(len), Some(shown)) = (
+            get("length").and_then(Value::as_f64),
+            get("redacted").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let start = starts[h.line as usize - 1];
+        let line = text[start..].split('\n').next().unwrap_or_default();
+        let a = start + byte_at(line, h.col as usize - 1);
+        let b = start + byte_at(line, h.col as usize - 1 + len as usize);
+        out.push(Span {
+            at: a..b,
+            shown: shown.to_string(),
+        });
+        if h.rule_id == "secrets:private-key" {
+            let body = &text[b..];
+            // without its end line only the line that starts the key is known to belong to it
+            let end = body.find("-----END").unwrap_or(0);
+            let mut at = b;
+            for l in body[..end].split_inclusive('\n') {
+                let value = l.trim();
+                if !value.is_empty() {
+                    let from = at + (l.len() - l.trim_start().len());
+                    out.push(Span {
+                        at: from..from + value.len(),
+                        shown: format!("...[{} chars]", js::utf16_len(value)),
+                    });
+                }
+                at += l.len();
+            }
+        }
+    }
+    out
+}
+
+/// A recognized value on one line, with the text it stands in.
+struct Secret {
+    value: String,
+    shown: String,
+    /// The line up to the value, without indentation.
+    before: String,
+    /// The end of the text up to the value, white space collapsed, as a signature shows it.
+    joined: String,
+    /// The whole line without indentation.
+    line: String,
+    distinct: bool,
+}
+
+/// What is known of the secrets of one text.
+#[derive(Default)]
+struct Known {
+    /// The lines holding one, by number: the text and what is shown of it.
+    lines: HashMap<usize, (String, String)>,
+    secrets: Vec<Secret>,
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let len = s.chars().count();
+    s.chars().skip(len.saturating_sub(n)).collect()
+}
+
+impl Known {
+    fn new(file: &str, text: &str, mut spans: Vec<Span>) -> Known {
+        // of overlapping values the longest is shown
+        spans.sort_by_key(|s| (std::cmp::Reverse(s.at.len()), s.at.start));
+        let mut kept: Vec<Span> = Vec::new();
+        for s in spans {
+            if !kept
+                .iter()
+                .any(|k| s.at.start < k.at.end && k.at.start < s.at.end)
+            {
+                kept.push(s);
+            }
+        }
+        kept.sort_by_key(|s| s.at.start);
+        let mut out = Known::default();
+        if kept.is_empty() {
+            return out;
+        }
+        let mut start = 0;
+        for (i, line) in lines_of(file, text).into_iter().enumerate() {
+            let end = start + line.len();
+            let mut shown = String::new();
+            let mut from = start;
+            for s in kept.iter().filter(|s| s.at.start < end && start < s.at.end) {
+                let a = s.at.start.max(start);
+                let b = s.at.end.min(end);
+                let part = if s.at.start >= start {
+                    s.shown.as_str()
+                } else {
+                    "..."
+                };
+                shown.push_str(&text[from..a]);
+                shown.push_str(part);
+                from = b;
+                // a further line of a value over several lines: without its indentation
+                let a = a + (text[a..b].len() - text[a..b].trim_start().len());
+                let value = &text[a..b];
+                let bare = value.trim_matches(['"', '\'', '`']);
+                let mut near = a.saturating_sub(400);
+                while !text.is_char_boundary(near) {
+                    near += 1;
+                }
+                let mut joined = js::collapse_ws(&text[near..a]);
+                if text[..a].ends_with(char::is_whitespace) {
+                    joined.push(' ');
+                }
+                out.secrets.push(Secret {
+                    value: value.to_string(),
+                    shown: part.to_string(),
+                    before: line[..a - start].trim_start().to_string(),
+                    joined: tail(&joined, CONTEXT),
+                    line: line.trim().to_string(),
+                    distinct: distinct(bare),
+                });
+                if bare != value && distinct(bare) {
+                    out.secrets.push(Secret {
+                        value: bare.to_string(),
+                        shown: redact(bare),
+                        before: String::new(),
+                        joined: String::new(),
+                        line: String::new(),
+                        distinct: true,
+                    });
+                }
+            }
+            if from > start {
+                shown.push_str(&text[from..end]);
+                out.lines.insert(i + 1, (line, shown));
+            }
+            let rest = &text[end..];
+            start = end
+                + if rest.starts_with("\r\n") {
+                    2
+                } else {
+                    rest.chars().next().map_or(0, char::len_utf8)
+                };
+        }
+        out
+    }
+}
+
+fn word(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn is_cut(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with("...") || rest.starts_with('…')
+}
+
+/// How many bytes of s are the start of value.
+fn common(s: &str, value: &str) -> usize {
+    s.char_indices()
+        .zip(value.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(s.len().min(value.len()), |((i, _), _)| i)
+}
+
+impl Secret {
+    /// The bytes of s from at on that are this value, whole or cut off.
+    fn here(&self, s: &str, at: usize) -> Option<usize> {
+        let rest = &s[at..];
+        if rest.starts_with(&self.shown) {
+            return None;
+        }
+        let n = common(rest, &self.value);
+        let whole = n == self.value.len()
+            && !(word(self.value.chars().next_back()) && word(rest[n..].chars().next()));
+        (whole || n > 0 && is_cut(&rest[n..]) || self.distinct && rest[..n].chars().count() > 4)
+            .then_some(n)
+    }
+
+    /// s without the value where the text around it is the text around the value in its file.
+    fn in_context(&self, s: String) -> String {
+        if self.line.is_empty() {
+            return s;
+        }
+        // a value alone on its line: only that line is the place
+        if !self.before.contains(|c: char| c.is_alphanumeric()) {
+            let full = s.strip_suffix("...").unwrap_or(&s);
+            let at = if s.ends_with(&self.line) {
+                Some(s.len() - self.line.len())
+            } else if full.len() < s.len() {
+                full.char_indices().map(|(i, _)| i).find(|i| {
+                    full.len() - i > self.before.len() + 7 && self.line.starts_with(&full[*i..])
+                })
+            } else {
+                None
+            };
+            if let Some(at) = at.filter(|at| !word(s[..*at].chars().next_back())) {
+                let from = at + self.before.len();
+                if let Some(n) = self.here(&s, from) {
+                    return format!("{}{}{}", &s[..from], self.shown, &s[from + n..]);
+                }
+            }
+        }
+        let Some(first) = self.value.chars().next() else {
+            return s;
+        };
+        let mut s = s;
+        let mut from = 0;
+        while let Some(at) = s[from..].find(first).map(|i| i + from) {
+            from = at + first.len_utf8();
+            if let Some(n) = self.here(&s, at)
+                && (self.follows(&s[..at], &self.before) || self.follows(&s[..at], &self.joined))
+            {
+                s.replace_range(at..at + n, &self.shown);
+                from = at + self.shown.len();
+            }
+        }
+        s
+    }
+
+    /// Whether what stands before a value is the end of the text before it in its file: a part of a line, an
+    /// expression in it, shows less than the whole.
+    fn follows(&self, shown: &str, before: &str) -> bool {
+        let same: String = shown
+            .chars()
+            .rev()
+            .zip(before.chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a)
+            .collect();
+        same.contains(|c: char| c.is_alphanumeric())
+            && (same.chars().count() >= 4
+                || same.len() == shown.len()
+                || same.len() == before.len())
+    }
+}
+
+/// s without a distinct value, wherever it stands, also where its end was cut off.
+fn anywhere(mut s: String, value: &str) -> String {
+    if s.contains(value) {
+        s = s.replace(value, &redact(value));
+    }
+    // longer than what a redaction shows, so a redacted value is not taken for a cut one
+    let head: String = value.chars().take(REMNANT).collect();
+    let mut from = 0;
+    while let Some(i) = s[from..].find(&head).map(|i| i + from) {
+        let n = common(&s[i..], value);
+        from = i + n;
+        if is_cut(&s[from..]) {
+            let shown = redact(value);
+            s.replace_range(i..from, &shown);
+            from = i + shown.len();
+        }
+    }
+    s
+}
+
+/// Conceals the secrets of one session's answers.
+pub struct Concealer<'a> {
+    pub ws: &'a Workspace,
+    pub store: &'a Store,
+    files: HashSet<String>,
+    allow: Vec<JsRegex>,
+    rules: OnceCell<Vec<CompiledRule>>,
+    known: RefCell<HashMap<String, Rc<Vec<Known>>>>,
+    /// The distinct values of the indexed files: a constant's value is shown where it is used, in any file.
+    values: OnceCell<(Vec<String>, Option<Error>)>,
+}
+
+pub type Files = BTreeSet<String>;
+
+impl<'a> Concealer<'a> {
+    pub fn new(session: &'a Session) -> Result<Concealer<'a>> {
+        Self::over(&session.workspace, &session.store)
+    }
+
+    pub fn over(ws: &'a Workspace, store: &'a Store) -> Result<Concealer<'a>> {
+        let allow = ws
+            .config
+            .get("secrets")
+            .as_object()
+            .and_then(|o| o.get("allow"))
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|r| JsRegex::new(r, ""))
+            .collect::<std::result::Result<_, String>>()?;
+        Ok(Concealer {
+            ws,
+            store,
+            files: workspace_files(ws)?.into_iter().collect(),
+            allow,
+            rules: OnceCell::new(),
+            known: RefCell::default(),
+            values: OnceCell::new(),
+        })
+    }
+
+    fn know(&self, file: &str, text: &str) -> Result<Known> {
+        let mut spans = scanned(text, file, &self.allow);
+        let allowed = |v: &str| self.allow.iter().any(|re| re.test(v));
+        if is_env_file(file) {
+            spans.extend(env_values(text).into_iter().filter_map(|at| {
+                let value = text[at.clone()].trim_matches(['"', '\'']);
+                (!value.is_empty() && !allowed(value)).then(|| Span {
+                    at,
+                    shown: redact(value),
+                })
+            }));
+        }
+        if iac::is_dockerfile(file) {
+            spans.extend(iac::dockerfile_secrets(text, &allowed));
+        }
+        if self.rules.get().is_none() {
+            let _ = self.rules.set(redacting_rules(&self.ws.config)?);
+        }
+        let rules = self.rules.get().expect("set above");
+        spans.extend(
+            redacting_spans(rules, file, text)?
+                .into_iter()
+                .filter(|at| !allowed(text[at.clone()].trim_matches(['"', '\'', '`'])))
+                .map(|at| Span {
+                    shown: redact(&text[at.clone()]),
+                    at,
+                }),
+        );
+        Ok(Known::new(file, text, spans))
+    }
+
+    /// The secrets of a workspace file as the index holds it; none for one that does not exist.
+    fn of(&self, file: &str) -> Result<Rc<Vec<Known>>> {
+        if let Some(k) = self.known.borrow().get(file) {
+            return Ok(k.clone());
+        }
+        let mut out = Vec::new();
+        let indexed = self.store.get_file(file)?;
+        let abs = self.ws.abs_path(file).ok();
+        if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
+            let text = crate::fsx::read_utf8(Path::new(&abs))
+                .map_err(|_| stale(file, "cannot be read"))?;
+            if indexed.is_some_and(|f| f.content_hash != sha256(&text)) {
+                return Err(stale(file, "changed since it was indexed"));
+            }
+            out.push(self.know(file, &text)?);
+        }
+        let out = Rc::new(out);
+        self.known
+            .borrow_mut()
+            .insert(file.to_string(), out.clone());
+        Ok(out)
+    }
+
+    /// Adds the secrets files had in other revisions.
+    pub fn learn(&self, revisions: &[Revision], files: &Files) -> Result<()> {
+        if revisions.iter().all(|r| *r == Revision::Worktree) {
+            return Ok(());
+        }
+        let repo = repo_of(&self.ws.root)?;
+        let paths = path_map(self.ws, &repo);
+        let git = Default::default();
+        for rev in revisions.iter().filter(|r| **r != Revision::Worktree) {
+            let texts = Texts::new(
+                &repo,
+                &paths,
+                rev,
+                files.iter().map(String::as_str).collect(),
+                &git,
+            );
+            for f in files {
+                if let Some(text) = texts.peek(f) {
+                    let had = self.of(f)?;
+                    let mut all = vec![self.know(f, &text)?];
+                    // lines are cited of the current text only
+                    all[0].lines.clear();
+                    let mut known = self.known.borrow_mut();
+                    known.remove(f);
+                    all.extend(Rc::try_unwrap(had).unwrap_or_default());
+                    known.insert(f.clone(), Rc::new(all));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Also conceals what these files held at a commit.
+    pub fn also_at(&self, commit: &str, files: &[String]) -> Result<()> {
+        self.learn(
+            &[Revision::Commit(commit.to_string())],
+            &files.iter().cloned().collect(),
+        )
+    }
+
+    /// With them, why they may lack one the index still holds: a file is not as it was indexed.
+    fn values(&self) -> Result<&(Vec<String>, Option<Error>)> {
+        if let Some(v) = self.values.get() {
+            return Ok(v);
+        }
+        let files = self.store.files()?;
+        let (ws, allow) = (self.ws, &self.allow);
+        let found = crate::par::map(&files, |f| -> Result<Vec<String>> {
+            let text = ws
+                .abs_path(&f.path)
+                .and_then(|abs| crate::fsx::read_utf8(Path::new(&abs)))
+                .map_err(|_| stale(&f.path, "cannot be read"))?;
+            // the index may hold a value this text no longer has
+            if f.content_hash != sha256(&text) {
+                return Err(stale(&f.path, "changed since it was indexed"));
+            }
+            Ok(scanned(&text, &f.path, allow)
+                .into_iter()
+                .map(|s| text[s.at].to_string())
+                .collect())
+        });
+        let (mut all, mut lacking) = (Vec::new(), None);
+        for values in found {
+            match values {
+                Ok(v) => all.extend(v),
+                Err(e) => lacking = lacking.or(Some(e)),
+            }
+        }
+        all.sort_by_key(|v| (std::cmp::Reverse(v.len()), v.clone()));
+        all.dedup();
+        Ok(self.values.get_or_init(|| (all, lacking)))
+    }
+
+    /// The workspace files a text names, alone or with a line or symbol after them.
+    fn named(&self, s: &str, old: bool, out: &mut Files) {
+        let mut take = |t: &str| {
+            let t = t.split('#').next().unwrap_or_default();
+            // "file:3", "file:3-9", "file:symbol": the file ends before a colon
+            for end in t.match_indices(':').map(|(i, _)| i).chain([t.len()]) {
+                let file = t[..end].trim_end_matches([',', '.']);
+                if self.files.contains(file)
+                    || self.known.borrow().contains_key(file)
+                    || old && file.contains(['.', '/']) && !file.contains(char::is_whitespace)
+                {
+                    out.insert(file.to_string());
+                }
+            }
+        };
+        take(s);
+        for t in s.split_whitespace() {
+            take(t);
+            for part in t.split([
+                '"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '|', '=',
+            ]) {
+                if part.len() < t.len() && !part.is_empty() {
+                    take(part);
+                }
+            }
+        }
+    }
+
+    /// Whether a value is also a name of the workspace, which is never changed where only the name may be meant.
+    fn is_name(&self, value: &str) -> Result<bool> {
+        Ok(self.files.iter().any(|f| f.contains(value))
+            || self.store.symbols_named(value, "", 1)?.1 > 0)
+    }
+
+    /// s without the secrets of these files, those of the index and those recognized in s itself.
+    pub fn text(&self, s: &str, files: &Files) -> Result<String> {
+        match &self.values()?.1 {
+            Some(e) => Err(e.clone()),
+            None => self.without(s, files),
+        }
+    }
+
+    fn without(&self, s: &str, files: &Files) -> Result<String> {
+        let mut out = s.to_string();
+        let mut distinct: Vec<String> = Vec::new();
+        for f in files {
+            for secret in self.of(f)?.iter().flat_map(|k| &k.secrets) {
+                out = secret.in_context(out);
+                if secret.distinct {
+                    distinct.push(secret.value.clone());
+                }
+            }
+        }
+        for value in distinct.iter().chain(&self.values()?.0) {
+            let next = anywhere(out.clone(), value);
+            if next != out && !self.is_name(value)? {
+                out = next;
+            }
+        }
+        if !holds_secret(&out) {
+            return Ok(out);
+        }
+        // a path or symbol written like a value stays
+        let mut names = Vec::new();
+        for s in scanned(&out, "text", &self.allow) {
+            let value = &out[s.at];
+            if self.is_name(value)? {
+                names.push(value.to_string());
+            }
+        }
+        Ok(redact_but(&out, &self.allow, &names))
+    }
+
+    /// The secrets of the files a message names, concealed in it.
+    pub fn message(&self, s: &str) -> Result<String> {
+        let mut files = Files::new();
+        self.named(s, false, &mut files);
+        self.text(s, &files)
+    }
+
+    /// What a model may get of a text of several lines: without the secrets of the files it names, and without any value
+    /// the scanner recognizes, which allow lets through in an answer only. Files changed since the index stop it only
+    /// where a word of the text may be a value of theirs: an item about other files is still sent.
+    pub fn sent(&self, s: &str) -> Result<String> {
+        let mut files = Files::new();
+        self.named(s, false, &mut files);
+        let lines: Vec<String> = s
+            .split('\n')
+            .map(|l| self.without(l, &files))
+            .collect::<Result<_>>()?;
+        let out = redact_secrets(&lines.join("\n"), &[]);
+        if let Some(e) = &self.values()?.1 {
+            let ends = |c: char| c.is_whitespace() || "\"'`()[]{}<>,;:=?&".contains(c);
+            for w in out.split(ends).filter(|w| distinct(w)) {
+                if !self.is_name(w)? {
+                    return Err(e.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The lines of a file's text without its secrets.
+    pub fn source(&self, file: &str, text: &str) -> Result<Vec<String>> {
+        let mut known = self.know(file, text)?;
+        Ok(lines_of(file, text)
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| known.lines.remove(&(i + 1)).map_or(l, |(_, shown)| shown))
+            .collect())
+    }
+
+    /// A text shown beside the place it was read from.
+    pub fn beside(&self, place: &str, s: &str) -> Result<String> {
+        let mut files = Files::new();
+        self.named(place, false, &mut files);
+        self.named(s, false, &mut files);
+        self.text(s, &files)
+    }
+
+    /// The text itself where it names files, else what its place names, else what the answer names.
+    fn scope(&self, s: &str, place: &Files, all: &Files) -> Files {
+        let mut own = place.clone();
+        self.named(s, false, &mut own);
+        own.retain(|f| all.contains(f));
+        if own.is_empty() { all.clone() } else { own }
+    }
+
+    pub fn value(&self, v: &Value, place: &Files, all: &Files) -> Result<Value> {
+        Ok(match v {
+            Value::String(s) => Value::String(self.text(s, &self.scope(s, place, all))?),
+            Value::Array(a) => Value::Array(
+                a.iter()
+                    .map(|v| self.value(v, place, all))
+                    .collect::<Result<_>>()?,
+            ),
+            Value::Object(o) => {
+                let mut own = Files::new();
+                for k in ["file", "target", "id"] {
+                    if let Some(s) = o.get(k).and_then(Value::as_str) {
+                        self.named(s, false, &mut own);
+                    }
+                }
+                let place = if own.is_empty() { place } else { &own };
+                Value::Object(
+                    o.iter()
+                        .map(|(k, v)| Ok((k, self.value(v, place, all)?)))
+                        .collect::<Result<Object>>()?,
+                )
+            }
+            other => other.clone(),
+        })
+    }
+
+    /// Data without the secrets of the files it names.
+    pub fn data(&self, v: &Value) -> Result<Value> {
+        let (mut texts, mut all) = (Vec::new(), Files::new());
+        strings(v, &mut texts);
+        for t in texts {
+            self.named(t, false, &mut all);
+        }
+        self.value(v, &Files::new(), &all)
+    }
+
+    fn section(&self, s: &mut Section, all: &Files) -> Result<()> {
+        let mut place = Files::new();
+        self.named(&s.title, false, &mut place);
+        place.extend(s.citations.iter().map(|c| c.file.clone()));
+        let mut done: HashSet<usize> = HashSet::new();
+        for c in &mut s.citations {
+            let (Basis::Indexed { source_hash, .. } | Basis::Read { source_hash }) = &c.basis;
+            let known = self.of(&c.file)?;
+            // a line is concealed by its number: it must be a line of the text that was read
+            for (n, line) in (c.start..).zip(&mut c.lines) {
+                let Some((text, shown)) = known.iter().find_map(|k| k.lines.get(&n)) else {
+                    continue;
+                };
+                if text != line {
+                    return Err(stale(
+                        &c.file,
+                        &format!("changed since it was read ({})", &source_hash[..8]),
+                    ));
+                }
+                let numbered = format!("{n}| {line}");
+                for (i, l) in s.lines.iter_mut().enumerate() {
+                    if l.trim_start() == numbered && !done.contains(&i) {
+                        let indent = l.len() - numbered.len();
+                        *l = format!("{}{n}| {shown}", &l[..indent]);
+                        done.insert(i);
+                    }
+                }
+                *line = shown.clone();
+            }
+            for line in &mut c.lines {
+                *line = self.text(line, &Files::new())?;
+            }
+        }
+        s.title = self.text(&s.title, &self.scope(&s.title, &place, all))?;
+        for l in &mut s.lines {
+            *l = self.text(l, &self.scope(l, &place, all))?;
+        }
+        if let Some(claim) = &mut s.claim {
+            for r in &mut claim.reasons {
+                *r = self.text(r, &self.scope(r, &place, all))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn packet(&self, mut p: Packet) -> Result<Packet> {
+        let mut texts: Vec<&str> = vec![&p.title];
+        for s in &p.sections {
+            texts.push(&s.title);
+            texts.extend(s.lines.iter().map(String::as_str));
+            texts.extend(s.citations.iter().map(|c| c.file.as_str()));
+        }
+        texts.extend(p.caveats.iter().map(String::as_str));
+        strings(&p.data, &mut texts);
+        let revisions: Vec<Revision> = ["base", "head"]
+            .iter()
+            .filter_map(|k| p.data.as_object()?.get(k)?.as_str())
+            .filter_map(|r| {
+                if r == revision_label(&Revision::Staged) {
+                    Some(Revision::Staged)
+                } else {
+                    skim_core::re!(r"^[0-9a-f]{40,64}$")
+                        .test(r)
+                        .then(|| Revision::Commit(r.to_string()))
+                }
+            })
+            .collect();
+        let mut all = Files::new();
+        for t in &texts {
+            self.named(t, !revisions.is_empty(), &mut all);
+        }
+        all.extend(
+            p.sections
+                .iter()
+                .flat_map(|s| s.citations.iter().map(|c| c.file.clone())),
+        );
+        self.learn(&revisions, &all)?;
+        let before = format!("{p:?}");
+        let none = Files::new();
+        p.title = self.text(&p.title, &self.scope(&p.title, &none, &all))?;
+        for s in &mut p.sections {
+            self.section(s, &all)?;
+        }
+        for c in &mut p.caveats {
+            *c = self.text(c, &self.scope(c, &none, &all))?;
+        }
+        for n in &mut p.next {
+            if let Value::Object(o) = self.value(&Value::Object(n.args.clone()), &none, &all)? {
+                n.args = o;
+            }
+        }
+        p.data = self.value(&p.data, &none, &all)?;
+        if format!("{p:?}") != before {
+            p.caveats.push(CAVEAT.into());
+        }
+        Ok(p)
+    }
+}
+
+fn strings<'v>(v: &'v Value, out: &mut Vec<&'v str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        Value::Object(o) => o.iter().for_each(|(_, v)| strings(v, out)),
+        _ => {}
+    }
+}
+
+/// The answer without the value of any hard-coded secret.
+pub fn conceal(session: &Session, packet: Packet) -> Result<Packet> {
+    Concealer::new(session)?.packet(packet)
+}
+
+/// The error without the value of any hard-coded secret: an ambiguous target lists signatures.
+pub fn conceal_error(session: &Session, e: Error) -> Error {
+    let hide = |s: String| {
+        Concealer::new(session)
+            .and_then(|c| c.message(&s))
+            .unwrap_or_else(|e| e.to_string())
+    };
+    match e {
+        Error::Usage(s) => Error::Usage(hide(s)),
+        Error::Target(s) => Error::Target(hide(s)),
+        Error::Stale(s) => Error::Stale(s),
+        Error::Other(s) => Error::Other(hide(s)),
+    }
+}
+
+#[cfg(test)]
+#[path = "conceal_tests.rs"]
+mod tests;

@@ -1,6 +1,7 @@
 //! Scanners over file text (src/scan): the shared helpers of src/scan/scan.ts.
 
 pub mod audit;
+pub mod conceal;
 pub mod iac;
 pub mod lockfiles;
 pub mod osv;

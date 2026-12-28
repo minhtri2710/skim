@@ -159,6 +159,54 @@ fn not_a_credential(value: &str) -> bool {
             .test(value)
 }
 
+/// Whether a value is unlike any word, path or address, so that it is known wherever it stands.
+pub fn distinct(value: &str) -> bool {
+    js::utf16_len(value) >= 16 && entropy(value) >= MIN_ENTROPY && !not_a_credential(value)
+}
+
+/// The byte range of every value of an env file, with its quotes: also of a commented-out one, and each further line of
+/// a value over several lines.
+pub fn env_values(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<char> = None;
+    let mut start = 0;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim();
+        let at = start + (raw.len() - raw.trim_start().len());
+        start += raw.len();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(q) = open {
+            out.push(at..at + line.len());
+            if line.contains(q) {
+                open = None;
+            }
+            continue;
+        }
+        let re = if line.starts_with('#') {
+            skim_core::re!(r"^#[#\s]*(?:export\s+)?[\w.-]+\s*=\s*")
+        } else {
+            skim_core::re!(r"^(?:export\s+)?[\w.-]+\s*[=:]\s*")
+        };
+        let key = re.exec(line).map(|m| m.get(0).unwrap_or_default().len());
+        let from = match key {
+            Some(n) => n,
+            None if line.starts_with('#') => continue,
+            None => 0,
+        };
+        let value = &line[from..];
+        if value.is_empty() {
+            continue;
+        }
+        out.push(at + from..at + line.len());
+        open = value.chars().next().filter(|q| {
+            matches!(q, '"' | '\'') && !line.starts_with('#') && !value[1..].contains(*q)
+        });
+    }
+    out
+}
+
 pub fn is_env_file(file: &str) -> bool {
     let name = basename(file);
     skim_core::re!(r"^\.env(\..+)?$").test(name)

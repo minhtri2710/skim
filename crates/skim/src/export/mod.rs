@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::error::Result;
 use crate::ops::Session;
+use crate::scan::conceal::Concealer;
 use scip::{
     Document, Index, Occurrence, ROLE_DEFINITION, ROLE_IMPORT, ROLE_READ, ROLE_WRITE, Relationship,
     SymbolInformation,
@@ -148,6 +149,7 @@ pub fn scip_index(session: &Session) -> Result<Vec<u8>> {
         })
         .collect();
 
+    let concealer = Concealer::new(session)?;
     let mut relationships: HashMap<&str, Vec<Relationship>> = HashMap::new();
     let overrides = store.list_edges(Some("overrides"))?;
     for e in &overrides {
@@ -168,7 +170,10 @@ pub fn scip_index(session: &Session) -> Result<Vec<u8>> {
         };
         let symbol = named[s.id.as_str()].clone();
         let mut documentation = vec![s.kind.clone()];
-        documentation.extend(s.decorators.iter().cloned());
+        let file = [s.file.clone()].into();
+        for d in &s.decorators {
+            documentation.push(concealer.text(d, &file)?);
+        }
         let mut rels = relationships.remove(s.id.as_str()).unwrap_or_default();
         rels.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let enclosing_symbol = match s.id[s.file.len() + 1..].rfind('.') {
@@ -184,7 +189,7 @@ pub fn scip_index(session: &Session) -> Result<Vec<u8>> {
             relationships: rels,
             kind: information_kind(&s.kind),
             display_name: s.name.clone(),
-            signature: s.signature.clone(),
+            signature: concealer.text(&s.signature, &file)?,
             language: doc.language.clone(),
             enclosing_symbol,
         });

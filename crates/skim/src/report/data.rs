@@ -10,6 +10,7 @@ use crate::nav::overview::overview;
 use crate::ops::{CheckOptions, Session, check, resolve_base};
 use crate::review::change::analyze_change;
 use crate::rules::rule::rule_family;
+use crate::scan::conceal::Concealer;
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::target::{display_target, line_target};
 use skim_core::js::{self, Value, cmp_utf16};
@@ -101,6 +102,65 @@ fn s(v: &str) -> Value {
 }
 
 impl ReportData {
+    /// Every text of the page that can quote source, without the secrets of the files it names.
+    pub fn conceal(&mut self, c: &Concealer) -> Result<()> {
+        let hide = |place: &str, s: &mut String| -> Result<()> {
+            *s = c.beside(place, s)?;
+            Ok(())
+        };
+        for l in &mut self.links {
+            hide(&l.from, &mut l.detail)?;
+        }
+        for f in &mut self.findings {
+            hide(&f.at, &mut f.message)?;
+        }
+        for e in &mut self.entry_points {
+            hide(&e.target, &mut e.detail)?;
+            for x in &mut e.effects {
+                hide(&e.target, &mut x.target)?;
+            }
+        }
+        if let Some(b) = &mut self.blast {
+            c.also_at(&b.base, &b.changed_files)?;
+            for l in &mut b.links {
+                hide(&l.subject.clone(), &mut l.reason)?;
+            }
+            for e in &mut b.entry_points {
+                hide(&e.target, &mut e.detail)?;
+            }
+            for s in &mut b.symbols {
+                let before = s.signature.0.iter_mut();
+                for t in s.reasons.iter_mut().chain(before).chain(&mut s.signature.1) {
+                    hide(&s.target, t)?;
+                }
+                for e in &mut s.entry_points {
+                    hide(&e.target, &mut e.detail)?;
+                }
+                for e in s
+                    .effects_added
+                    .iter_mut()
+                    .chain(&mut s.effects_removed)
+                    .chain(&mut s.effects_transitive)
+                {
+                    hide(&s.target, &mut e.target)?;
+                }
+            }
+            for e in b
+                .lost
+                .entries
+                .iter_mut()
+                .chain(&mut b.lost.still)
+                .chain(&mut b.lost.moved_entries)
+            {
+                hide(&e.at, &mut e.detail)?;
+            }
+            for e in b.lost.effects.iter_mut().chain(&mut b.lost.moved_effects) {
+                hide(&e.at, &mut e.effect)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The JSON embedded in the page for the in-page filters.
     pub fn to_js(&self) -> Value {
         let arr = |v: Vec<Value>| Value::Array(v);
