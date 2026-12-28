@@ -704,8 +704,8 @@ jobs:
 - A damaged `.skim/skim.db` is rebuilt the same way by the command or `skim mcp` that meets the damage, as long as its
   list of tables can still be read whole and names only skim's. Otherwise it is left as it is, and the error says what
   to move away. The rebuild needs free disk space of about three times the index. Damage is what SQLite can detect: it
-  keeps no checksums, so a changed letter goes unnoticed. A damaged `vectors.db` is never replaced, since its vectors
-  may have cost money.
+  keeps no checksums, so a changed letter goes unnoticed or makes commands fail until \`.skim/skim.db\` is moved away.
+  A damaged `vectors.db` is never replaced, since its vectors may have cost money.
 - Another program that shortens `.skim/skim.db` at the moment a command reads it ends that command with SIGBUS, as the
   file is mapped into memory. The next command treats the file as damaged.
 - Two commands that index one project at once: the second waits up to 30 s for the first (120 s for one that rebuilds

@@ -87,6 +87,16 @@ pub enum StoreError {
          hangs, then run this again"
     )]
     Busy,
+    /// Damage that SQLite tells in other words, such as "vtable constructor failed": the words
+    /// reports_damage knows go first, as they are what is left of the error once it is text.
+    #[error("database disk image is malformed ({0})")]
+    Damaged(rusqlite::Error),
+    /// A stored value that is not of the type skim writes: changed bytes that leave the structure of the file valid.
+    #[error(
+        "an index under .skim holds a value that skim did not write ({0}): move .skim/skim.db away together with \
+         skim.db-wal, skim.db-shm and any base-*.db and head-*.db there, then run skim index"
+    )]
+    Garbled(rusqlite::Error),
     #[error("{0}")]
     Sqlite(rusqlite::Error),
     #[error("{0}")]
@@ -96,9 +106,31 @@ pub enum StoreError {
     Failed(String),
 }
 
+/// SQLite's own words for SQLITE_CORRUPT.
+const MALFORMED: &str = "database disk image is malformed";
+
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
+        if matches!(
+            e,
+            FromSqlConversionFailure(..) | InvalidColumnType(..) | Utf8Error(..)
+        ) {
+            return StoreError::Garbled(e);
+        }
         match e.sqlite_error() {
+            Some(f)
+                if f.code == ErrorCode::DatabaseCorrupt && !e.to_string().contains(MALFORMED) =>
+            {
+                StoreError::Damaged(e)
+            }
+            // a search index that lost its settings: FTS5 gives it no code of its own
+            Some(f)
+                if f.code == ErrorCode::Unknown
+                    && e.to_string().starts_with("invalid fts5 file format") =>
+            {
+                StoreError::Damaged(e)
+            }
             // a snapshot that a later commit made stale is no lock: waiting would not help
             Some(f)
                 if f.code == ErrorCode::DatabaseBusy
@@ -1957,12 +1989,11 @@ pub fn open(root: &str) -> Result<Store> {
     open_database(&npath::join(&[&dir, "skim.db"]))
 }
 
-/// Whether a failure is SQLite's report of a damaged index (SQLITE_CORRUPT, SQLITE_NOTADB). Read from the message, as
-/// most errors reach the command as text; it only starts a check of the file. Messages about the vectors name their
-/// database: skim never replaces that one.
+/// Whether a failure is SQLite's report of a damaged index (SQLITE_CORRUPT, SQLITE_NOTADB). StoreError decides that by
+/// the error code and puts it into words, which are read here, as most errors reach the command as text. It only
+/// starts a check of the file. Messages about the vectors name their database: skim never replaces that one.
 pub fn reports_damage(message: &str) -> bool {
-    (message.contains("database disk image is malformed")
-        || message.contains("file is not a database"))
+    (message.contains(MALFORMED) || message.contains("file is not a database"))
         && !message.contains(crate::embed::VECTORS_DB)
 }
 
@@ -1970,15 +2001,10 @@ pub fn reports_damage(message: &str) -> bool {
 fn damaged(db: &Connection) -> Result<bool> {
     match db.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0)) {
         Ok(found) => Ok(found != "ok"),
-        Err(e)
-            if matches!(
-                e.sqlite_error_code(),
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-            ) =>
-        {
-            Ok(true)
-        }
-        Err(e) => Err(e.into()),
+        Err(e) => match StoreError::from(e) {
+            e if reports_damage(&e.to_string()) => Ok(true),
+            e => Err(e),
+        },
     }
 }
 
@@ -1986,6 +2012,27 @@ impl Store {
     pub fn is_damaged(&self) -> Result<bool> {
         damaged(&self.db)
     }
+}
+
+/// Whether every entry of the list of tables of a damaged database is still what SQLite once accepted: they make the
+/// same tables in an empty database. SQLite leaves out an entry it cannot read, so without this a changed list would
+/// pass for the index of another build.
+fn list_is_whole(db: &Connection) -> Result<bool> {
+    let empty = Connection::open_in_memory()?;
+    let mut st =
+        db.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (Ok(name), Ok(sql)) = (r.get::<_, String>(0), r.get::<_, String>(1)) else {
+            return Ok(false);
+        };
+        // the tables a search index keeps its data in come with it
+        let made = empty.table_exists(None, name.as_str())?;
+        if !made && empty.execute_batch(&sql).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The right to replace the damaged index of a workspace, held by one process at a time: a lock on the .skim directory
@@ -2051,7 +2098,8 @@ impl Repair {
         // lets SQLite read what is left of a file that is shorter than its header says
         db.execute_batch("PRAGMA writable_schema = ON")?;
         match schema_of(&db) {
-            Ok(Schema::Current | Schema::OtherBuild) => Ok(true),
+            Ok(Schema::Current) => Ok(true),
+            Ok(Schema::OtherBuild) if list_is_whole(&db)? => Ok(true),
             Err(e) if !reports_damage(&e.to_string()) => Err(e),
             _ => Err(StoreError::NotOurs(format!(
                 "{} is damaged and cannot be recognised as a skim index, so it is left as it is: move it away together \

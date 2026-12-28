@@ -857,6 +857,18 @@ fn a_damaged_file_that_may_not_be_ours_is_refused_and_unchanged() {
     let header = |f: &Path| overwrite(f, 0, &[0xa5; 100]);
     let tables = |f: &Path| overwrite(f, 100, &[0xa5; 3000]);
     let short = |f: &Path| cut(f, 8 * 4096);
+    // every copy of the entry, as the page that was split keeps an unused one
+    let list = |f: &Path| {
+        let bytes = std::fs::read(f).unwrap();
+        let entry = b"CREATE TABLE check_cache (";
+        for (at, _) in bytes
+            .windows(entry.len())
+            .enumerate()
+            .filter(|(_, w)| w == entry)
+        {
+            overwrite(f, at as u64 + 25, b"%");
+        }
+    };
     type Harm<'a> = &'a dyn Fn(&Path);
     for (name, ddl, harm) in [
         ("foreign", meta, &damage_rows as Harm),
@@ -865,6 +877,7 @@ fn a_damaged_file_that_may_not_be_ours_is_refused_and_unchanged() {
         ("no-header", DDL, &header as Harm),
         ("no-table-list", DDL, &tables as Harm),
         ("cut-short", DDL, &short as Harm),
+        ("changed-list", DDL, &list as Harm),
     ] {
         let (root, file) = workspace_index(&dir, name, ddl);
         harm(&file);
@@ -893,6 +906,20 @@ fn only_reports_of_a_damaged_index_start_a_check() {
         assert!(!reports_damage(message), "{message}");
     }
     assert!(reports_damage("database disk image is malformed"));
+    let told = |code, words: &str| {
+        let e = rusqlite::Error::SqliteFailure(ffi::Error::new(code), Some(words.into()));
+        reports_damage(&StoreError::from(e).to_string())
+    };
+    assert!(told(
+        ffi::SQLITE_CORRUPT,
+        "vtable constructor failed: symbol_text"
+    ));
+    assert!(told(ffi::SQLITE_CORRUPT_VTAB, "fts5: corruption found"));
+    assert!(!told(
+        ffi::SQLITE_ERROR,
+        "vtable constructor failed: symbol_text"
+    ));
+    assert!(!told(ffi::SQLITE_FULL, "database or disk is full"));
     for name in [
         "skim.db",
         "skim.db-wal",

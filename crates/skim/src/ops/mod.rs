@@ -32,6 +32,7 @@ use crate::git::{repo_of, try_git};
 use crate::index::frontend::Native;
 use crate::index::{IndexReport, index_workspace};
 use crate::nav::context::ast;
+use crate::npath;
 use crate::review::change::ChangeContext;
 use crate::slice::query::search_symbols;
 use crate::slice::stmt::IntraSlice;
@@ -68,6 +69,18 @@ fn mend(root: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Damage that is reported again after mend: SQLite's own check finds the file sound, or it was damaged once more.
+fn still_damaged(root: &str, e: Error) -> Error {
+    if !store::reports_damage(&e.to_string()) {
+        return e;
+    }
+    let path = npath::join(&[root, store::SKIM_DIR, "skim.db"]);
+    Error::Other(format!(
+        "{e}: {path} is left as it is, since SQLite's own check finds no damage in it or the damage came back at once: \
+         move it away together with skim.db-wal and skim.db-shm, if they are there, and run skim index"
+    ))
+}
+
 pub type ChangedRanges = Arc<HashMap<String, Vec<LineRange>>>;
 
 /// Facts of one workspace, refreshed incrementally before every read. Every refresh reloads the workspace file and
@@ -90,7 +103,8 @@ impl Session {
         match store::open(root) {
             Err(e) if store::reports_damage(&e.to_string()) => {
                 mend(root)?;
-                let mut session = Session::new(root, store::open(root)?)?;
+                let store = store::open(root).map_err(|e| still_damaged(root, e.into()))?;
+                let mut session = Session::new(root, store)?;
                 session.mended = true;
                 Ok(session)
             }
@@ -163,9 +177,9 @@ impl Session {
         let replaced = mend(&self.root)?;
         self.store = store::open(&self.root)?;
         *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.refresh()?;
+        self.refresh().map_err(|e| still_damaged(&self.root, e))?;
         if may_repeat() {
-            f(self)
+            f(self).map_err(|e| still_damaged(&self.root, e))
         } else if replaced {
             Err(Error::Other(
                 "the index was damaged and is rebuilt now: run the command again (it is not repeated by itself, as it \

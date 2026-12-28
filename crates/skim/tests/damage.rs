@@ -107,6 +107,56 @@ fn a_damaged_index_is_rebuilt_by_the_command_that_meets_it() {
     }
 }
 
+/// The tables SQLite keeps a search index in: damage there is told in words of its own ("vtable constructor failed").
+const SEARCH_TABLES: [&str; 5] = ["_config", "_data", "_idx", "_content", "_docsize"];
+
+#[test]
+fn damage_in_a_search_index_is_repaired_before_and_after_an_edit() {
+    let fx = Fixture::new("app");
+    let probe = fx.root.join("src/probe.ts");
+    for index in ["symbol_search", "symbol_text"] {
+        for (round, end) in SEARCH_TABLES.iter().enumerate() {
+            for edit in [false, true] {
+                let table = format!("{index}{end}");
+                skim(&fx.root, &["index"]);
+                damage_table(&index_of(&fx.root), &table);
+                if edit {
+                    std::fs::write(&probe, format!("export function probe{round}() {{}}\n"))
+                        .unwrap();
+                }
+                let r = skim(&fx.root, &["discover", "order"]);
+                let again = skim(&fx.root, &["index"]);
+                assert_eq!(again.code, 0, "{table}: {}", again.stderr);
+                let lines = format!("{}{}", r.stderr, again.stderr);
+                if *end == "_config" || edit {
+                    assert_eq!(lines.matches(REBUILT).count(), 1, "{table} {edit}: {lines}");
+                    sound(&fx.root);
+                }
+                let _ = std::fs::remove_dir_all(fx.root.join(".skim"));
+                same(&table, &r, &skim(&fx.root, &["discover", "order"]));
+            }
+        }
+    }
+}
+
+/// Changed bytes that leave the structure of the file valid are no damage to SQLite.
+#[test]
+fn a_changed_text_that_cannot_be_read_names_what_to_move_away() {
+    let fx = Fixture::new("app");
+    skim(&fx.root, &["index"]);
+    let db = rusqlite::Connection::open(index_of(&fx.root)).unwrap();
+    db.execute_batch(
+        "UPDATE files SET path = CAST(x'ff' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM files)",
+    )
+    .unwrap();
+    drop(db);
+    let r = skim(&fx.root, &["overview"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("move .skim/skim.db away"), "{}", r.stderr);
+    std::fs::remove_dir_all(fx.root.join(".skim")).unwrap();
+    assert_eq!(skim(&fx.root, &["overview"]).code, 0);
+}
+
 #[test]
 fn a_file_that_may_not_be_ours_is_named_and_unchanged() {
     let fx = Fixture::new("app");
@@ -124,8 +174,22 @@ fn a_file_that_may_not_be_ours_is_named_and_unchanged() {
         damage_table(&file, "files");
     };
     let outside = fx.root.join("elsewhere.db");
+    // an index of skim's whose list of tables holds a changed byte
+    let changed_list = || {
+        std::fs::remove_dir_all(fx.root.join(".skim")).unwrap();
+        skim(&fx.root, &["index"]);
+        let entry = b"CREATE TABLE check_cache (";
+        let mut bytes = std::fs::read(&file).unwrap();
+        for at in 0..bytes.len() - entry.len() {
+            if bytes[at..].starts_with(entry) {
+                bytes[at + 25] = b'%';
+            }
+        }
+        std::fs::write(&file, bytes).unwrap();
+    };
     type Make<'a> = &'a dyn Fn();
-    let cases: [(&str, Make); 4] = [
+    let cases: [(&str, Make); 5] = [
+        ("changed list of tables", &changed_list),
         ("text", &|| {
             std::fs::write(&file, "notes, not a database\n".repeat(400)).unwrap()
         }),
@@ -165,7 +229,7 @@ fn a_running_server_rebuilds_an_index_damaged_under_it() {
     let mut mcp = Mcp::start(&fx.root);
     mcp.initialize();
     let ask = |mcp: &mut Mcp| {
-        let a = mcp.call("skim_discover", json!({"query": "a"}));
+        let a = mcp.call("skim_discover", json!({"query": "order"}));
         assert!(!Mcp::is_error(&a), "{a}");
         Mcp::text(&a)
     };
@@ -185,6 +249,51 @@ fn a_running_server_rebuilds_an_index_damaged_under_it() {
         sound(&fx.root);
     }
     assert_eq!(mcp.finish(), 0);
+}
+
+/// A running server keeps the settings of a search index in memory: it answers right without meeting the damage, before
+/// and after another process repairs it. A new server meets it.
+#[test]
+fn servers_get_over_lost_settings_of_a_search_index() {
+    let fx = Fixture::new("app");
+    let ask = |mcp: &mut Mcp| {
+        let a = mcp.call("skim_discover", json!({"query": "order"}));
+        assert!(!Mcp::is_error(&a), "{a}");
+        Mcp::text(&a)
+    };
+    let mut running = Mcp::start(&fx.root);
+    running.initialize();
+    let probe = fx.root.join("src/probe.ts");
+    for (round, table) in ["symbol_text_config", "symbol_search_config"]
+        .iter()
+        .enumerate()
+    {
+        for edit in [false, true] {
+            ask(&mut running);
+            damage_table(&index_of(&fx.root), table);
+            if edit {
+                std::fs::write(&probe, format!("export function probe{round}() {{}}\n")).unwrap();
+            }
+            let first = ask(&mut running);
+            let mut new = Mcp::start(&fx.root);
+            new.initialize();
+            let got = ask(&mut new);
+            assert_eq!(new.finish(), 0);
+            sound(&fx.root);
+            assert_eq!(first, got, "{table} {edit}");
+            assert_eq!(ask(&mut running), got, "{table} {edit}");
+            // as on an index made from nothing
+            let fresh = Fixture::new("app");
+            if edit || round > 0 {
+                std::fs::copy(&probe, fresh.root.join("src/probe.ts")).unwrap();
+            }
+            let mut other = Mcp::start(&fresh.root);
+            other.initialize();
+            assert_eq!(ask(&mut other), got, "{table} {edit}");
+            assert_eq!(other.finish(), 0);
+        }
+    }
+    assert_eq!(running.finish(), 0);
 }
 
 #[test]
