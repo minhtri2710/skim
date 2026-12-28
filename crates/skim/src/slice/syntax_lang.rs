@@ -189,10 +189,16 @@ pub fn is_function(lang: &str, n: Node) -> bool {
             && elixir_head(n).is_some())
 }
 
-/// A named function declaration without a body (a Rust extern or trait signature): an indexed symbol that has no
-/// statement unit.
+/// A named function declaration without a body (a Rust extern or trait signature, a Go interface, Scala trait or Swift
+/// protocol method): an indexed symbol that has no statement unit.
 pub fn is_bodiless(lang: &str, n: Node) -> bool {
-    lang == "rust" && n.kind() == "function_signature_item"
+    matches!(
+        (lang, n.kind()),
+        ("rust", "function_signature_item")
+            | ("go", "method_elem")
+            | ("scala", "function_declaration")
+            | ("swift", "protocol_function_declaration")
+    )
 }
 
 /// Node-level test of a class: a vocabulary kind or an Elixir module.

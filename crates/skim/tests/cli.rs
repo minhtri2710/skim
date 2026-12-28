@@ -739,6 +739,64 @@ fn outputs_are_replaced_whole_and_a_failed_one_leaves_no_trace() {
     }
 }
 
+/// A member declared without a body (an interface, trait or protocol method, an abstract method, a field, an enum member) is
+/// shown with its callers.
+#[test]
+fn interface_members_are_shown_with_their_callers() {
+    let root = skim::tmpdir::TmpDir::canonical("cli-interface-members");
+    std::fs::create_dir_all(&*root).unwrap();
+    let go = "package p\n\ntype C interface {\n\tRate() int\n}\n\nfunc Use(c C) int { return c.Rate() }\n";
+    for (file, text) in [
+        ("go.mod", "module example.com/c\n\ngo 1.22\n"),
+        ("a.go", go),
+        (
+            "s.scala",
+            "trait J {\n  def rate(): Int\n}\nabstract class K {\n  def r(a: Int): Int\n}\nobject O {\n  def use(j: J, k: K): Int = j.rate() + k.r(1)\n}\n",
+        ),
+        (
+            "s.swift",
+            "protocol J {\n  func rate() -> Int\n}\nfunc use(j: J) -> Int {\n  return j.rate()\n}\n",
+        ),
+        (
+            "t.ts",
+            "export interface Hook {\n  read(path: string): string;\n  size: number;\n}\nexport abstract class Base {\n  abstract run(x: string): string;\n  label?: string;\n}\nexport enum Color {\n  Red,\n}\nexport let later: string;\nexport function use(h: Hook, b: Base) {\n  return h.read(\"p\") + b.run(\"x\");\n}\n",
+        ),
+    ] {
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    assert_eq!(skim(&root, &["index"]).code, 0);
+    for (target, declared, caller) in [
+        ("a.go:C.Rate", "Rate() int", "a.go:Use"),
+        ("s.scala:J.rate", "def rate(): Int", "s.scala:O.use"),
+        ("s.scala:K.r", "def r(a: Int): Int", "s.scala:O.use"),
+        ("s.swift:J.rate", "func rate() -> Int", "s.swift:use"),
+        ("t.ts:Hook.read", "read(path: string): string;", "t.ts:use"),
+        (
+            "t.ts:Base.run",
+            "abstract run(x: string): string;",
+            "t.ts:use",
+        ),
+        ("t.ts:Hook.size", "size: number;", ""),
+        ("t.ts:Base.label", "label?: string;", ""),
+        ("t.ts:Color.Red", "Red,", ""),
+        ("t.ts:later", "export let later: string;", ""),
+    ] {
+        for args in [
+            vec!["context", target],
+            vec!["context", target, "--brief"],
+            vec!["explore", target],
+        ] {
+            let r = skim(&root, &args);
+            assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
+            assert!(
+                r.stdout.contains(declared) && r.stdout.contains(caller),
+                "{args:?}: {}",
+                r.stdout
+            );
+        }
+    }
+}
+
 /// A Rust function declared without a body (extern, trait signature) and called from project code: check
 /// run to the end, the call passes its argument's taint through as an external call does (no safety claimed), and
 /// navigation keeps the declaration and its caller.

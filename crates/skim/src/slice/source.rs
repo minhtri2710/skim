@@ -216,7 +216,7 @@ impl<'w> SourceView<'w> {
     }
 
     /// The statement unit of a symbol; None for languages without statement analysis and for a function declared
-    /// without a body (a Rust extern or trait signature).
+    /// without a body (a Rust extern or trait signature, an interface method).
     /// The statement unit is built from the text the index holds: a file changed since is stale.
     pub fn unit(&self, symbol: &SymbolFact) -> Result<Option<Rc<Unit>>> {
         if let Some(u) = self.units.borrow().get(&symbol.id) {
@@ -239,7 +239,10 @@ impl<'w> SourceView<'w> {
                 return Err(stale(&symbol.file, "changed since it was indexed"));
             }
             let mut checker = project.checker(&symbol.file)?;
-            ts_unit(sf, symbol, Some(&mut checker))?
+            match ts_unit(sf, symbol, Some(&mut checker))? {
+                Some(u) => u,
+                None => return Ok(None),
+            }
         } else if let Some(name) = l.filter(|n| is_statement_language(Some(n))) {
             let tree = self.tree_of(name, symbol)?;
             match syntax_unit(name, tree.root(), symbol)? {
@@ -290,7 +293,9 @@ impl<'w> SourceView<'w> {
         }
         let (_, sf, region) = last.as_ref().expect("parsed above");
         let _scratch = region.enter_scratch();
-        let unit = Rc::new(ts_unit(*sf, symbol, None)?);
+        let Some(unit) = ts_unit(*sf, symbol, None)?.map(Rc::new) else {
+            return Ok(None);
+        };
         self.outlines
             .borrow_mut()
             .insert(symbol.id.clone(), unit.clone());
@@ -749,7 +754,14 @@ mod tests {
                         }
                         continue;
                     }
-                    Ok(u) => u.unwrap(),
+                    Ok(Some(u)) => u,
+                    // declared without a body or value
+                    Ok(None) => {
+                        if !matches!(o.get("unit"), Some(Value::Null)) {
+                            failures.push(format!("{tag}: no unit"));
+                        }
+                        continue;
+                    }
                 };
                 if let Some(want) = o.get("error") {
                     failures.push(format!("{tag}: no error, want {}", want.to_json()));
