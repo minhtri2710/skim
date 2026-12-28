@@ -183,6 +183,7 @@ fn dispatch_follows_overrides_edges_transitively_in_both_directions() {
                 content_hash: "c".into(),
                 merkle_hash: "m".into(),
                 secrets: false,
+                concealed: false,
             })?;
             for id in &ids {
                 store.upsert_symbols(&[(
@@ -348,6 +349,7 @@ fn the_search_index_follows_symbol_updates_and_file_deletion() {
             content_hash: "c".into(),
             merkle_hash: "m".into(),
             secrets: false,
+            concealed: false,
         })
         .unwrap();
     store.upsert_symbols(&[(&sym("Alpha"), "")]).unwrap();

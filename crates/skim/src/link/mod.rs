@@ -816,6 +816,7 @@ mod tests {
                             content_hash: "c".into(),
                             merkle_hash: "m".into(),
                             secrets: false,
+                            concealed: false,
                         })?;
                     }
                     let symbols: Vec<(&SymbolFact, &str)> = syms.iter().map(|s| (s, "")).collect();

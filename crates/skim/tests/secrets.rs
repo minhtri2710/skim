@@ -431,6 +431,16 @@ fn unstored(fx: &Fixture, values: &[&str], when: &str) {
                 "{when}: {} holds {v}",
                 f.display()
             );
+            // the words the search index keeps apart from the text; their ends are stemmed
+            for w in skim::store::search::words(v) {
+                if w.len() >= 8 {
+                    assert!(
+                        !text.contains(&w[..w.len() - 3]),
+                        "{when}: {} holds a word of {v}",
+                        f.display()
+                    );
+                }
+            }
         }
     }
 }
@@ -682,6 +692,8 @@ fn revision_indexes_of_another_build_are_removed_but_nothing_else() {
         format!("base-{key}.db.{}-0.partial", std::process::id()),
         "notes.db".into(),
         format!("base-{key}.txt"),
+        "base-notes.db".into(),
+        "head-of-line.db".into(),
     ];
     for f in gone.iter().chain(&kept) {
         std::fs::write(dir.join(f), LOCAL).unwrap();
@@ -784,4 +796,337 @@ fn an_answer_with_stored_redactions_says_so() {
         assert_eq!(told(&r.to_string()) > 0, shown, "{r}");
     }
     mcp.finish();
+}
+
+/// A value with a word that is found in the search index.
+const WORDY: &str = "Q7wzxkvjqphgt4Rm8Wd3Kz5";
+const WORDY2: &str = "Q7jqvxkzwpfhd4Rm8Wd3Kz5";
+
+fn indexed(fx: &Fixture) -> support::Run {
+    let r = skim(&fx.root, &["index"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    r
+}
+
+/// The facts and the search text of the index, without the findings, which only check writes.
+fn facts(fx: &Fixture) -> (String, Vec<String>) {
+    let path = fx.root.join(".skim/skim.db");
+    let store = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let mut st = store
+        .db
+        .prepare("SELECT s.id || '|' || t.name || '|' || t.scope || '|' || t.signature || '|' || t.doc FROM symbols s JOIN symbol_text t ON t.rowid = s.rowid ORDER BY s.id")
+        .unwrap();
+    let text = st.query_map([], |r| r.get(0)).unwrap();
+    let text = text.collect::<Result<_, _>>().unwrap();
+    let mut dump: Value = serde_json::from_str(&store.dump().unwrap().to_json()).unwrap();
+    dump.as_object_mut().unwrap().remove("findings");
+    (dump.to_string(), text)
+}
+
+/// The index equals one made anew of a copy of the same files.
+fn as_fresh(fx: &Fixture, when: &str) {
+    let copy = Fixture::new("app");
+    std::fs::remove_dir_all(&copy.root).unwrap();
+    let cp = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&fx.root, &copy.root])
+        .status()
+        .unwrap();
+    assert!(cp.success());
+    std::fs::remove_dir_all(copy.root.join(".skim")).unwrap();
+    indexed(&copy);
+    let (now, fresh) = (facts(fx), facts(&copy));
+    assert!(now == fresh, "{when}:\n{now:#?}\nfresh:\n{fresh:#?}");
+}
+
+/// A route, a call of it, a decorator, a comment and a constant with this value; none declares a secret.
+fn quoted(fx: &Fixture, value: &str) {
+    let w = |f: &str, t: String| write_file(&fx.root, f, &t);
+    w(
+        "package.json",
+        "{\"name\":\"p\",\"dependencies\":{\"express\":\"4\"}}\n".into(),
+    );
+    w(
+        "src/srv.ts",
+        format!(
+            "import express from \"express\";\nconst app = express();\nexport function hook(q: any, r: any) {{ r.json(1); }}\napp.get(\"/hooks/{value}/x\", hook);\n"
+        ),
+    );
+    w(
+        "src/quote.ts",
+        format!(
+            "/** Like {value} here. */\nexport const quote = \"{value}\";\nexport async function call() {{ return fetch(\"/hooks/{value}/x\"); }}\n"
+        ),
+    );
+    w(
+        "src/deco.py",
+        format!(
+            "import reg\n@reg.on(\"{value}\")\ndef handler():\n    \"\"\"Of {value}.\"\"\"\n    return 1\n"
+        ),
+    );
+}
+
+#[test]
+fn a_revision_still_built_when_a_value_becomes_a_secret_is_removed_later() {
+    let fx = project();
+    quoted(&fx, WORDY);
+    fx.commit_all();
+    skim(&fx.root, &["blast", "--base", "HEAD"]);
+    let dir = fx.root.join(".skim");
+    let built = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("base-")
+        })
+        .unwrap();
+    // as if this process still built it
+    let partial = std::path::PathBuf::from(format!(
+        "{}.{}-0.partial",
+        built.display(),
+        std::process::id()
+    ));
+    std::fs::rename(&built, &partial).unwrap();
+    write_file(
+        &fx.root,
+        "src/dec.ts",
+        &format!("export const apiToken = \"{WORDY}\";\n"),
+    );
+    indexed(&fx);
+    assert!(partial.exists(), "a running build is left");
+    std::fs::rename(&partial, &built).unwrap();
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "after the build has ended");
+}
+
+#[test]
+fn a_change_of_policy_leaves_neither_a_value_nor_its_words() {
+    let rules = [
+        // an allowance goes
+        (
+            format!("secrets:\n  allow: [\"^{WORDY}$\"]\n"),
+            String::new(),
+            "apiToken",
+        ),
+        // a rule that redacts comes
+        (
+            String::new(),
+            "patterns:\n  - id: marked\n    language: typescript\n    pattern: 'mark($V)'\n    message: marked\n    redact: [V]\n".to_string(),
+            "plain",
+        ),
+    ];
+    for (before, after, name) in &rules {
+        for more in [0, 3, 20] {
+            let fx = project();
+            quoted(&fx, WORDY);
+            write_file(
+                &fx.root,
+                "src/dec.ts",
+                &format!(
+                    "export const {name} = mark(\"{WORDY}\");\nexport const apiToken = {};\n",
+                    if *name == "apiToken" {
+                        format!("\"{WORDY}\"")
+                    } else {
+                        "1".into()
+                    }
+                )
+                .replacen("apiToken = mark", "marked = mark", 1),
+            );
+            for i in 0..more {
+                write_file(
+                    &fx.root,
+                    &format!("src/m{i}.ts"),
+                    &format!("/** Number {i}. */\nexport const m{i} = {i};\n"),
+                );
+            }
+            write_file(&fx.root, ".skim-rules.yaml", before);
+            indexed(&fx);
+            assert!(
+                symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY),
+                "{name}: not stored before"
+            );
+            let mut mcp = Mcp::start(&fx.root);
+            mcp.initialize();
+            mcp.call("skim_explore", json!({"query": "hook"}));
+            write_file(&fx.root, ".skim-rules.yaml", after);
+            indexed(&fx);
+            unstored(&fx, &[WORDY], &format!("{name}, {more} more files"));
+            mcp.finish();
+        }
+    }
+}
+
+#[test]
+fn facts_equal_a_fresh_index_when_a_secret_is_none_again() {
+    let fx = project();
+    quoted(&fx, WORDY);
+    let dec = fx.root.join("src/dec.ts");
+    let text = format!("export const apiToken = \"{WORDY}\";\n");
+    write_file(&fx.root, "src/dec.ts", &text);
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "declared");
+    std::fs::remove_file(&dec).unwrap();
+    indexed(&fx);
+    assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY));
+    as_fresh(&fx, "after the declaration is gone");
+}
+
+/// A value that only a file outside the index declares is concealed in what is stored, and an edit of that file alone
+/// takes effect with the next command.
+#[test]
+fn a_secret_of_a_file_that_is_not_indexed_is_not_stored() {
+    let fx = project();
+    quoted(&fx, WORDY);
+    write_file(
+        &fx.root,
+        "src/other.ts",
+        &format!("export const other = \"{WORDY2}\";\n"),
+    );
+    fx.commit_all();
+    // the ignore file of who runs the test may name .env
+    fx.git(&["config", "core.excludesFile", "/dev/null"]);
+    skim(&fx.root, &["blast", "--base", "HEAD"]);
+    let shown = |id: &str, v: &str| symbol(&fx, id).signature.contains(v);
+    let (quote, other) = ("src/quote.ts#quote", "src/other.ts#other");
+    assert!(shown(quote, WORDY) && shown(other, WORDY2));
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let mut explore = |query: &str| {
+        let a = mcp.call("skim_explore", json!({"query": query}));
+        assert!(!Mcp::is_error(&a), "{a}");
+        Mcp::text(&a).to_string()
+    };
+    explore("quote");
+    for (file, text) in [
+        (".env", format!("API_TOKEN={WORDY}\n")),
+        ("more.json", format!("{{\"apiToken\": \"{WORDY}\"}}\n")),
+        ("more.yaml", format!("db:\n  api_token: \"{WORDY}\"\n")),
+        ("app.properties", format!("api.token={WORDY}\n")),
+    ] {
+        write_file(&fx.root, ".env", "");
+        write_file(&fx.root, file, &text);
+        assert!(!explore("quote").contains(WORDY), "{file}");
+        unstored(&fx, &[WORDY], file);
+        as_fresh(&fx, file);
+        // the same size, at once
+        write_file(&fx.root, file, &text.replace(WORDY, WORDY2));
+        assert!(!explore("other").contains(WORDY2), "{file}");
+        assert!(shown(quote, WORDY) && !shown(other, WORDY2), "{file}");
+        as_fresh(&fx, file);
+        let moved = format!("moved/{file}");
+        std::fs::create_dir_all(fx.root.join("moved")).unwrap();
+        std::fs::rename(fx.root.join(file), fx.root.join(&moved)).unwrap();
+        indexed(&fx);
+        unstored(&fx, &[WORDY2], &moved);
+        std::fs::remove_file(fx.root.join(&moved)).unwrap();
+        indexed(&fx);
+        assert!(shown(other, WORDY2), "{file} is gone");
+        as_fresh(&fx, "gone");
+    }
+    write_file(
+        &fx.root,
+        "conf/local.yaml",
+        &format!("api_token: \"{WORDY}\"\n"),
+    );
+    skim(&fx.root, &["blast", "--base", "HEAD"]);
+    unstored(&fx, &[WORDY], "a revision beside another file");
+    write_file(&fx.root, ".gitignore", "conf/\n.skim/\n");
+    indexed(&fx);
+    assert!(shown(quote, WORDY), "an ignored file is not scanned");
+    as_fresh(&fx, "ignored");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = project();
+    quoted(&fx, WORDY);
+    write_file(&fx.root, "local.yaml", &format!("api_token: \"{WORDY}\"\n"));
+    indexed(&fx);
+    let mode = |m| {
+        let p = std::fs::Permissions::from_mode(m);
+        std::fs::set_permissions(fx.root.join("local.yaml"), p).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read(fx.root.join("local.yaml")).is_ok() {
+        return; // root reads it all the same
+    }
+    for args in [&["index"][..], &["explore", "quote"], &["check"]] {
+        let r = skim(&fx.root, args);
+        assert!(!r.stderr.contains("skim: "), "{args:?}: {}", r.stderr);
+        if args[0] != "check" {
+            let said = format!("{}{}", r.stdout, r.stderr);
+            assert!(
+                said.contains("cannot be read: local.yaml"),
+                "{args:?}: {said}"
+            );
+        }
+    }
+    unstored(&fx, &[WORDY], "what was concealed stays so");
+    // another secret goes meanwhile
+    write_file(&fx.root, "conf.yaml", "db: 1\n");
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "also when another secret is gone");
+    // what is written now cannot know the value: it goes once the file is read again
+    let quote = std::fs::read_to_string(fx.root.join("src/quote.ts")).unwrap();
+    write_file(
+        &fx.root,
+        "src/quote.ts",
+        &format!("{quote}export const n = 1;\n"),
+    );
+    indexed(&fx);
+    mode(0o644);
+    let r = indexed(&fx);
+    assert!(!format!("{}{}", r.stdout, r.stderr).contains("cannot be read"));
+    unstored(&fx, &[WORDY], "readable again");
+    as_fresh(&fx, "readable again");
+}
+
+#[test]
+fn a_line_is_cut_after_its_secret_is_concealed() {
+    let fx = project();
+    write_file(
+        &fx.root,
+        "src/dec.ts",
+        &format!("export const apiToken = \"{WORDY}\";\n"),
+    );
+    for cut in [2, 5, 10, 16] {
+        let start = "export const link = \"http://h/";
+        let pad = "a/".repeat(200)[..200 - start.len() - cut].to_string();
+        write_file(
+            &fx.root,
+            "src/long.ts",
+            &format!("{start}{pad}{WORDY}/tail\";\n"),
+        );
+        let r = skim(&fx.root, &["discover", "http", "--in", "strings"]);
+        assert!(r.stdout.contains("src/long.ts"), "{}", r.stdout);
+        assert!(!r.stdout.contains(&WORDY[..5]), "{cut}: {}", r.stdout);
+    }
+}
+
+/// A new rule also counts for files outside the index that did not change.
+#[test]
+fn a_change_of_policy_reads_the_files_that_are_not_indexed_again() {
+    let fx = project();
+    quoted(&fx, WORDY);
+    write_file(&fx.root, "local.yaml", &format!("api_token: \"{WORDY}\"\n"));
+    let rules = |t: &str| write_file(&fx.root, ".skim-rules.yaml", t);
+    rules(&format!("secrets:\n  allow: [\"^{WORDY}$\"]\n"));
+    indexed(&fx);
+    // so that the file is trusted by its stat
+    std::thread::sleep(std::time::Duration::from_millis(
+        skim::index::RACY_MS as u64 + 500,
+    ));
+    indexed(&fx);
+    assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY));
+    rules("");
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "the allowance is gone");
+    as_fresh(&fx, "the allowance is gone");
 }

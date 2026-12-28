@@ -7,7 +7,7 @@ use super::iac::{
 };
 use super::secrets::{SecretOptions, env_file_hit, is_env_file, scan_secrets};
 use super::{ScanHit, hit_to_finding};
-use crate::nav::files::{read_text, workspace_files};
+use crate::nav::files::{not_indexed, read_text, workspace_files};
 use crate::rules::cache::{CheckCache, PhaseFindings};
 use crate::store::Store;
 use crate::workspace::Workspace;
@@ -147,7 +147,7 @@ pub fn scan_findings(ws: &Workspace, store: &Store) -> Result<PhaseFindings<Find
         allow: &allow,
     };
     // the files the index does not record are hashed on several threads (a changed one is read again below)
-    let unindexed: Vec<&String> = files.iter().filter(|f| !indexed.contains_key(*f)).collect();
+    let unindexed = not_indexed(&files, |f| indexed.contains_key(f));
     let hashed: std::collections::HashMap<&String, String> = unindexed
         .iter()
         .copied()

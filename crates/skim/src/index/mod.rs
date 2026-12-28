@@ -12,9 +12,10 @@ use crate::lang::{
 };
 use crate::link::{Links, build_links, links_inputs_key};
 use crate::manifests::ManifestIndex;
-use crate::scan::conceal::{Concealer, Files, Learnt, policy};
+use crate::nav::files::not_indexed;
+use crate::scan::conceal::{Concealer, Files, Learnt, policy, unread};
 use crate::store::search::doc_comment;
-use crate::store::{FileStat, SCHEMA_VERSION, Store, StoreError, open_readonly};
+use crate::store::{FileStat, OtherFile, SCHEMA_VERSION, Store, StoreError};
 use crate::workspace::{Workspace, WorkspaceProject, discover_files};
 use crate::{fsx, lsp, npath};
 use skim_core::js::{self, Value};
@@ -253,6 +254,103 @@ struct Plan<'a> {
     stored: HashMap<String, FileStat>,
     /// The stored content hash of every file, and whether that text holds a secret.
     rows: HashMap<String, (String, bool)>,
+    others: Others,
+}
+
+/// The files check scans for secrets that are not indexed, against what the store holds of them.
+#[derive(Default)]
+struct Others {
+    /// Those read for this plan, as they are now: new, changed, edited just before they were last read, or readable
+    /// again.
+    read: Vec<OtherFile>,
+    /// Those known to hold a value that is concealed in every file.
+    holding: Vec<OtherFile>,
+    gone: Vec<String>,
+    /// What those read hold.
+    learnt: Learnt,
+    /// Whether the store has to learn of it. One that is only read again, as it was edited just now, is not written.
+    dirty: bool,
+    /// Whether one that was read or is gone held such a value.
+    held: bool,
+    /// Whether one that could not be read at the last run can be now: what was stored meanwhile may hold its values.
+    seen_again: bool,
+    /// Whether one that held such a value cannot be read: what is concealed may be a value of it, so it stays.
+    blind: bool,
+}
+
+impl Others {
+    fn of(ws: &Workspace, store: &Store, files: Vec<&String>) -> Result<Others, String> {
+        let rows = store.list_other_files().map_err(se)?;
+        // under another policy each may hold other secrets
+        let same = store.meta("concealing").map_err(se)?.as_deref() == Some(policy(ws).as_str());
+        let mut stored: HashMap<String, OtherFile> =
+            rows.into_iter().map(|f| (f.path.clone(), f)).collect();
+        let mut out = Others::default();
+        let mut before = Vec::new();
+        for path in files {
+            let checked_ms = now_ms();
+            let abs = ws.abs_path(path)?;
+            let mut now = OtherFile {
+                path: path.clone(),
+                size: 0.0,
+                mtime_ms: 0.0,
+                ctime_ms: 0.0,
+                ino: 0,
+                checked_ms,
+                secrets: false,
+                unread: false,
+            };
+            match std::fs::metadata(&abs) {
+                Ok(st) => {
+                    now.size = st.len() as f64;
+                    now.mtime_ms = fsx::mtime_ms(&st);
+                    now.ctime_ms = fsx::ctime_ms(&st);
+                    now.ino = std::os::unix::fs::MetadataExt::ino(&st) as i64;
+                }
+                // deleted, or a link to nothing
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {}
+            }
+            let prev = stored.remove(path);
+            if let Some(p) = &prev
+                && same
+                && p.size == now.size
+                && p.mtime_ms == now.mtime_ms
+                && p.ctime_ms == now.ctime_ms
+                && p.ino == now.ino
+                && p.mtime_ms + RACY_MS <= p.checked_ms
+                && (!p.unread || std::fs::File::open(&abs).is_err())
+            {
+                out.blind |= p.unread && p.secrets;
+                if p.secrets && !p.unread {
+                    out.holding.push(p.clone());
+                }
+                continue;
+            }
+            out.read.push(now);
+            before.push(prev);
+        }
+        let paths: Vec<&str> = out.read.iter().map(|f| f.path.as_str()).collect();
+        let found = out.learnt.read_others(ws, &paths)?;
+        for ((now, prev), secrets) in out.read.iter_mut().zip(before).zip(found) {
+            let (held, unread) = prev.map_or((false, false), |p| (p.secrets, p.unread));
+            now.unread = secrets.is_none();
+            now.secrets = secrets.unwrap_or(held);
+            out.blind |= now.unread && held;
+            out.held |= held && !now.unread;
+            out.seen_again |= unread && !now.unread;
+            out.dirty |= now.secrets
+                || held
+                || now.unread != unread
+                || now.mtime_ms + RACY_MS <= now.checked_ms;
+        }
+        for (path, f) in stored {
+            out.held |= f.secrets;
+            out.dirty |= f.secrets || f.unread;
+            out.gone.push(path);
+        }
+        Ok(out)
+    }
 }
 
 fn se(e: StoreError) -> String {
@@ -574,6 +672,12 @@ fn plan<'a>(
         .filter(|f| !current.contains(f))
         .collect();
     js::sort_strings(&mut removed);
+    let discovered: Vec<String> = projects.iter().flat_map(|p| p.discovered.clone()).collect();
+    let others = Others::of(
+        ws,
+        store,
+        not_indexed(&discovered, |f| current.contains(&f.to_string())),
+    )?;
     let plan = Plan {
         projects,
         removed,
@@ -582,6 +686,7 @@ fn plan<'a>(
             .into_iter()
             .map(|f| (f.path, (f.content_hash, f.secrets)))
             .collect(),
+        others,
     };
     Ok((plan, frontends))
 }
@@ -682,6 +787,7 @@ struct StagedFile {
     content_hash: String,
     merkle_hash: String,
     secrets: bool,
+    concealed: bool,
     facts: FileFacts,
     docs: Vec<String>,
 }
@@ -811,9 +917,10 @@ fn report_of(
     warnings: Vec<String>,
     relinked: bool,
     generation: u64,
-    caveats: Vec<String>,
+    mut caveats: Vec<String>,
     lsp_requests: i64,
 ) -> Result<IndexReport, String> {
+    caveats.extend(unread(&store.list_other_files().map_err(se)?));
     let counts: HashMap<&str, i64> = store.counts().map_err(se)?.into_iter().collect();
     let mut read: Vec<String> = p
         .projects
@@ -909,6 +1016,7 @@ fn plan_changes<'a>(
                 .iter()
                 .any(|pp| !pp.changed.is_empty() || !pp.moved.is_empty())
                 || !p.removed.is_empty()
+                || p.others.dirty
                 || !same_projects(ws, store)?
                 || store.meta("concealing")?.as_deref() != Some(policy(ws).as_str())
                 || !stats_to_write(&mut p).is_empty();
@@ -969,16 +1077,11 @@ pub fn index_workspace(
     fe: &dyn Frontends,
 ) -> Result<IndexReport, String> {
     // what an earlier run had to leave
-    store.remove_old_pages().map_err(se)?;
+    store.remove_old_pages();
     for _ in 0..PLAN_ATTEMPTS {
         match plan_changes(ws, store, fe)? {
             Planned::Clean(report) => {
-                // an index built elsewhere and put in place, or a revision that was still built at the last run
-                if store.meta("revisions").map_err(se)?.as_deref() != Some(policy(ws).as_str())
-                    && forget_revisions(ws, store, &[])?
-                {
-                    store.set_meta("revisions", &policy(ws)).map_err(se)?;
-                }
+                look_at_revisions(ws, store, None)?;
                 return Ok(report);
             }
             Planned::Dirty(p, frontends, version) => {
@@ -996,16 +1099,22 @@ pub fn index_workspace(
 /// What a run knows of the secrets of the files it plans.
 struct Secrets {
     learnt: Learnt,
+    /// Whether the index was made under the same policy. Else every file is extracted.
+    same: bool,
     /// Values of the files whose text changed that a stored fact or result may hold from when they were none.
     fresh: Vec<String>,
-    /// Files to extract again though nothing they depend on changed: they hold a fresh value, or the mark of one that
-    /// may be gone. Found once per plan.
+    /// Whether a file that held a secret has another text or is gone: what was concealed may be none by now.
+    lost: bool,
+    /// Files to extract again though nothing they depend on changed: they hold a fresh value, or a value was concealed
+    /// in them that may be none. Found once per plan.
     again: BTreeSet<String>,
+    /// See conceal::digest.
+    digest: String,
 }
 
 impl Secrets {
     /// Reads the files whose text is new and those that hold a secret; None when one no longer has the planned text.
-    fn of_plan(ws: &Workspace, store: &Store, p: &Plan) -> Result<Option<Secrets>, String> {
+    fn of_plan(ws: &Workspace, store: &Store, p: &mut Plan) -> Result<Option<Secrets>, String> {
         let same = store.meta("concealing").map_err(se)?.as_deref() == Some(policy(ws).as_str());
         let of = || p.projects.iter().flat_map(|pp| &pp.content_hashes);
         let edited = |f: &str, hash: &str| p.rows.get(f).is_none_or(|(h, _)| h != hash);
@@ -1013,32 +1122,54 @@ impl Secrets {
             .filter(|(f, hash)| !same || edited(f, hash) || p.rows[*f].1)
             .map(|(f, hash)| (f.clone(), hash.clone()))
             .collect();
-        let Some(learnt) = Learnt::read(ws, &read)? else {
+        let Some(mut learnt) = Learnt::read(ws, &read)? else {
             return Ok(None);
         };
-        let mut out = Secrets {
-            learnt,
-            fresh: Vec::new(),
-            again: BTreeSet::new(),
-        };
-        // else every file is extracted
-        if same && !p.rows.is_empty() {
-            let now: HashMap<&String, &String> = of().collect();
-            let lost = p
-                .rows
-                .iter()
-                .any(|(f, (hash, secrets))| *secrets && now.get(f) != Some(&hash));
+        let holding: Vec<&str> = p.others.holding.iter().map(|f| f.path.as_str()).collect();
+        let found = learnt.read_others(ws, &holding)?;
+        if found.iter().any(|s| *s != Some(true)) {
+            // changed since the plan
+            return Ok(None);
+        }
+        learnt.extend(std::mem::take(&mut p.others.learnt));
+        let now: HashMap<&String, &String> = of().collect();
+        // the same values as at the last run: a file was only read again
+        let digest = learnt.digest(ws);
+        let known = !p.others.seen_again
+            && store.meta("secrets").map_err(se)?.as_deref() == Some(digest.as_str());
+        let lost = !known
+            && !p.others.blind
+            && (p.others.held
+                || p.rows
+                    .iter()
+                    .any(|(f, (hash, secrets))| *secrets && now.get(f) != Some(&hash)));
+        let mut fresh = Vec::new();
+        if !p.rows.is_empty() && !known {
             let names = Concealer::over(ws, store)?;
-            for (f, _) in read.iter().filter(|(f, hash)| edited(f, hash)) {
-                for v in out.learnt.values(f) {
-                    if !out.fresh.contains(v) && !names.is_name(v)? {
-                        out.fresh.push(v.clone());
-                    }
+            let texts = read.iter().filter(|(f, hash)| !same || edited(f, hash));
+            let changed = texts
+                .map(|(f, _)| f)
+                .chain(p.others.read.iter().map(|f| &f.path));
+            let mut seen = HashSet::new();
+            for v in changed.flat_map(|f| learnt.values(f)) {
+                if seen.insert(v) && !names.is_name(v)? {
+                    fresh.push(v.clone());
                 }
             }
-            out.again = store.files_holding(&out.fresh, lost).map_err(se)?;
         }
-        Ok(Some(out))
+        let again = if same {
+            store.files_holding(&fresh, lost).map_err(se)?
+        } else {
+            BTreeSet::new()
+        };
+        Ok(Some(Secrets {
+            learnt,
+            same,
+            fresh,
+            lost,
+            again,
+            digest,
+        }))
     }
 }
 
@@ -1072,6 +1203,7 @@ fn conceal_facts(
     seen: &mut HashMap<String, Option<String>>,
 ) -> Result<(), String> {
     let own = Files::from([f.file.clone()]);
+    let mut concealed = false;
     let mut hide = |s: &mut String| -> Result<bool, String> {
         if s.is_empty() {
             return Ok(false);
@@ -1086,6 +1218,7 @@ fn conceal_facts(
             t
         };
         let hidden = shown.is_some();
+        concealed |= hidden;
         if let Some(t) = shown {
             *s = t;
         }
@@ -1124,32 +1257,36 @@ fn conceal_facts(
         hide(&mut e.detail)?;
         hide(&mut e.provenance.detail)?;
     }
+    f.concealed = concealed;
     Ok(())
 }
 
-/// Removes the revision indexes beside the live index that may hold a secret: all of them when they were made under
-/// another policy, else those with one of these values. True when none is left of another policy.
-fn forget_revisions(ws: &Workspace, store: &Store, values: &[String]) -> Result<bool, String> {
+/// Removes the revision indexes beside the live index that were made for other secrets than it conceals, if that is not
+/// yet noted as done since the secrets last changed. It runs after the commit that raised the count of changes, so a
+/// build that asked the live index for its secrets before is seen here: the note then lacks, and the next run looks
+/// again. c is what this run conceals, when it knows.
+fn look_at_revisions(ws: &Workspace, store: &Store, c: Option<&Concealer>) -> Result<(), String> {
+    let Some(changes) = store.meta("secret_changes").map_err(se)? else {
+        return Ok(());
+    };
+    if store.meta("revisions").map_err(se)?.as_ref() == Some(&changes) {
+        return Ok(());
+    }
     let live = store.db.path().map(Path::new);
     let Some(dir) = live
         .filter(|p| p.file_name().is_some_and(|n| n == "skim.db"))
         .and_then(Path::parent)
     else {
-        return Ok(false);
+        return Ok(());
     };
-    if store.meta("revisions").map_err(se)?.as_deref() != Some(policy(ws).as_str()) {
-        return Ok(remove_revisions(dir, |_| true));
+    let digest = match c {
+        Some(c) => c.digest()?,
+        None => Concealer::over(ws, store)?.digest()?,
+    };
+    if remove_revisions(dir, &digest) {
+        store.note_done("revisions", &changes);
     }
-    if !values.is_empty() {
-        remove_revisions(dir, |path| {
-            let holding = open_readonly(&path.to_string_lossy())
-                .ok()
-                .flatten()
-                .and_then(|s| s.holds(values).ok());
-            holding != Some(false)
-        });
-    }
-    Ok(true)
+    Ok(())
 }
 
 /// Writes a plan made at the given version of the index file; None when another connection committed since, or when
@@ -1186,7 +1323,7 @@ fn write_plan(
     if store.data_version().map_err(se)? != version {
         return Ok(None);
     }
-    let Some(secrets) = Secrets::of_plan(ws, store, &p)? else {
+    let Some(secrets) = Secrets::of_plan(ws, store, &mut p)? else {
         return Ok(None);
     };
     for pp in &mut p.projects {
@@ -1230,9 +1367,10 @@ fn write_plan(
             pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
         }
     }
-    let renewed = secrets.fresh;
+    // the index is of other secrets than before
+    let changed = !secrets.same || secrets.lost || !secrets.fresh.is_empty();
+    let first = p.rows.is_empty();
     let concealer = conceal_staged(ws, store, &p, secrets.learnt, &mut staged_files)?;
-    let old_revisions = forget_revisions(ws, store, &renewed)?;
     let stats = stats_to_write(&mut p);
     let discovered = discovered_files(&p);
     let inputs_key = links_inputs_key(ws, &discovered)?;
@@ -1303,11 +1441,23 @@ fn write_plan(
         store.set_meta("links", &key)?;
         store.set_meta("links_inputs", &inputs_key)?;
         store.set_meta("concealing", &policy(ws))?;
-        if old_revisions {
-            store.set_meta("revisions", &policy(ws))?;
+        for f in &p.others.read {
+            store.upsert_other_file(f)?;
         }
-        if !renewed.is_empty() {
-            store.forget_results(&renewed)?;
+        for f in &p.others.gone {
+            store.delete_other_file(f)?;
+        }
+        store.set_meta("secrets", &secrets.digest)?;
+        if changed {
+            let n = store.meta("secret_changes")?.and_then(|n| n.parse().ok());
+            let n = (n.unwrap_or(0u64) + 1).to_string();
+            store.set_meta("secret_changes", &n)?;
+        }
+        store.forget_results(&secrets.fresh)?;
+        if !secrets.same || secrets.lost {
+            store.forget_redacted_results()?;
+        }
+        if !first && (!secrets.same || !secrets.fresh.is_empty()) {
             store.merge_search()?;
             store.note_old_pages()?;
         }
@@ -1315,9 +1465,11 @@ fn write_plan(
         let facts_changed = !p.removed.is_empty()
             || relinked
             || p.projects.iter().any(|pp| !pp.extracted.is_empty());
-        generation = generation_of(store)? + u64::from(facts_changed);
+        generation = generation_of(store)? + u64::from(facts_changed || changed);
         if facts_changed {
             store.rank_symbols()?;
+        }
+        if facts_changed || changed {
             store.set_meta("generation", &generation.to_string())?;
         }
         links = Some(l);
@@ -1327,7 +1479,8 @@ fn write_plan(
         return Ok(None);
     }
     written.map_err(se)?;
-    store.remove_old_pages().map_err(se)?;
+    store.remove_old_pages();
+    look_at_revisions(ws, store, Some(&concealer))?;
     let links = links.unwrap();
     Ok(Some(report_of(
         store,
@@ -1396,6 +1549,7 @@ impl PlanView<'_> {
             content_hash: self.content_hashes[file].clone(),
             merkle_hash: self.merkle[file].clone(),
             secrets: self.learnt.holds(file),
+            concealed: false,
             facts: ff,
             docs,
         }))
@@ -1410,6 +1564,7 @@ fn write_staged(store: &Store, s: &StagedFile) -> Result<(), StoreError> {
         content_hash: s.content_hash.clone(),
         merkle_hash: s.merkle_hash.clone(),
         secrets: s.secrets,
+        concealed: s.concealed,
     })?;
     let symbols: Vec<(&SymbolFact, &str)> = s
         .facts

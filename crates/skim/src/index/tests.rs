@@ -453,3 +453,58 @@ fn changing_one_language_lsp_server_only_invalidates_that_language() {
         "only Go files should be re-extracted when Go's LSP server changes"
     );
 }
+
+/// A revision index whose build starts while a run that learns a secret has not committed: it may have asked the live
+/// index before, so it is noted and looked at again.
+#[test]
+fn a_revision_begun_before_the_commit_is_looked_at_again() {
+    struct Building(std::path::PathBuf);
+    impl Frontends for Building {
+        fn project<'a>(
+            &'a self,
+            ws: &'a Workspace,
+            wp: &'a WorkspaceProject,
+            files: &[String],
+        ) -> Result<Box<dyn ProjectFrontend + 'a>, String> {
+            std::fs::write(&self.0, "").unwrap();
+            NoCode.project(ws, wp, files)
+        }
+        fn resolve_lsp(
+            &self,
+            ws: &Workspace,
+            store: &Store,
+            wp: &WorkspaceProject,
+            cx: &LspContext,
+            sites: &[lsp::LspSite],
+        ) -> Result<LspOutcome, String> {
+            NoCode.resolve_lsp(ws, store, wp, cx, sites)
+        }
+    }
+    let root = TmpDir::canonical("idx-building");
+    let dir = root.join(".skim");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(root.join("a.css"), "a{}").unwrap();
+    let store = crate::store::open_database(&dir.join("skim.db").to_string_lossy()).unwrap();
+    let ws = || load_workspace(&root.to_string_lossy()).unwrap();
+    index_workspace(&ws(), &store, &NoCode).unwrap();
+    std::fs::write(root.join(".env"), "API_TOKEN=Tb6Yq1Rm8Wd3Kz5Hs9Lf\n").unwrap();
+    let finished = dir.join(format!("base-{}.db", "a".repeat(40)));
+    let partial = dir.join(format!(
+        "base-{}.db.{}-0.partial",
+        "a".repeat(40),
+        std::process::id()
+    ));
+    index_workspace(&ws(), &store, &Building(partial.clone())).unwrap();
+    assert!(partial.exists(), "a running build is left");
+    assert_ne!(
+        store.meta("revisions").unwrap(),
+        store.meta("secret_changes").unwrap()
+    );
+    std::fs::rename(&partial, &finished).unwrap();
+    index_workspace(&ws(), &store, &NoCode).unwrap();
+    assert!(!finished.exists());
+    assert_eq!(
+        store.meta("revisions").unwrap(),
+        store.meta("secret_changes").unwrap()
+    );
+}
