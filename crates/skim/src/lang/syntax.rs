@@ -173,11 +173,20 @@ struct ParsedFile {
     /// Calls of what an element or another call gives: xs[0](), make()().
     computed: Vec<Computed>,
     scopes: FileScopes,
-    locals_by_name: IndexMap<String, Vec<Local>>,
+    /// The positions in scopes.locals of the locals of each name.
+    locals_by_name: IndexMap<String, Vec<usize>>,
     bindings: HashMap<String, Binding>,
     module_table: Option<String>,
     /// A Go file's package clause: it names the unaliased imports of its package in other files.
     package: Option<String>,
+}
+
+impl ParsedFile {
+    /// The locals named name, in the order of scopes.locals.
+    fn locals_named(&self, name: &str) -> impl Iterator<Item = &Local> {
+        let at = self.locals_by_name.get(name).map_or(&[][..], Vec::as_slice);
+        at.iter().map(|&i| &self.scopes.locals[i])
+    }
 }
 
 /// The innermost definition a node is in.
@@ -1212,11 +1221,7 @@ impl SyntaxProject {
         files.iter().any(|f| {
             self.exists(f)
                 && lang_of(f).and_then(try_spec).is_some()
-                && self
-                    .file(f)
-                    .locals_by_name
-                    .get(name)
-                    .is_some_and(|ls| ls.iter().any(|l| l.global))
+                && self.file(f).locals_named(name).any(|l| l.global)
         })
     }
 
@@ -1513,12 +1518,9 @@ impl SyntaxProject {
         let (mut defs, nodes) = self.definitions(file, lang, spec, root);
         let scopes = analyze_scopes(lang, root, &mut defs, &nodes, spec.self_names);
         let fields = self.field_defs(lang, spec, root, &defs);
-        let mut locals_by_name: IndexMap<String, Vec<Local>> = IndexMap::new();
-        for l in &scopes.locals {
-            locals_by_name
-                .entry(l.name.clone())
-                .or_default()
-                .push(l.clone());
+        let mut locals_by_name: IndexMap<String, Vec<usize>> = IndexMap::new();
+        for (i, l) in scopes.locals.iter().enumerate() {
+            locals_by_name.entry(l.name.clone()).or_default().push(i);
         }
         let imports = self.imports(file, lang, spec, root);
         let mut bindings = HashMap::new();
@@ -3504,8 +3506,8 @@ impl SyntaxProject {
                     .or_default()
                     .push(r);
             }
-            for (name, locals) in &q.locals_by_name {
-                if locals.iter().any(|l| l.global) {
+            for name in q.locals_by_name.keys() {
+                if q.locals_named(name).any(|l| l.global) {
                     idx.globals.entry(name.clone()).or_default().push(f.clone());
                 }
             }
@@ -3600,12 +3602,7 @@ impl SyntaxProject {
     /// The binding visible at pos with the latest declaration.
     fn local_at<'p>(&self, p: &'p ParsedFile, name: &str, pos: usize) -> Option<&'p Local> {
         let mut best: Option<&Local> = None;
-        for l in p
-            .locals_by_name
-            .get(name)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
-        {
+        for l in p.locals_named(name) {
             if l.start <= pos
                 && pos < l.end
                 && best.is_none_or(|b| l.start > b.start || (l.start == b.start && l.pos > b.pos))
@@ -3892,11 +3889,7 @@ impl SyntaxProject {
                 continue;
             }
             let q = self.file(f);
-            if let Some(g) = q
-                .locals_by_name
-                .get(name)
-                .and_then(|ls| ls.iter().find(|l| l.global))
-            {
+            if let Some(g) = q.locals_named(name).find(|l| l.global) {
                 return self.local_val(&q, g, depth + 1);
             }
         }
