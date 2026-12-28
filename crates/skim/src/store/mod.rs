@@ -142,7 +142,10 @@ const SYMBOL_ORDER: &str = "ORDER BY file, start_line, start_col, id";
 const EDGE_ORDER: &str = "ORDER BY from_id, to_id, kind, prov_start_line";
 const REF_ORDER: &str = "ORDER BY prov_file, start_line, start_col, to_id";
 const EFFECT_ORDER: &str = "ORDER BY symbol_id, start_line, start_col, kind, target, operation";
-const ENTRY_ORDER: &str = "ORDER BY symbol_id, kind, detail";
+const ENTRY_ORDER: &str = "ORDER BY symbol_id, kind, detail, prov_file";
+/// Each entry point once: of the files that register it, the one with the last path.
+const ENTRY_ONCE: &str = "NOT EXISTS (SELECT 1 FROM entry_points later WHERE later.symbol_id = entry_points.symbol_id
+    AND later.kind = entry_points.kind AND later.detail = entry_points.detail AND later.prov_file > entry_points.prov_file)";
 const ROUTE_ORDER: &str = "ORDER BY service, method, path, prov_file, prov_start_line";
 const EDGE_KIND_SLOTS: usize = 5;
 
@@ -1089,15 +1092,13 @@ impl Store {
         Ok(())
     }
 
-    /// Of two files that register the same entry point the later path is kept, whatever order they are written in.
     pub fn upsert_entry_point(&self, e: &EntryPointFact) -> Result<()> {
         let p = &e.provenance;
         self.db
             .prepare_cached(&format!(
                 "INSERT INTO entry_points (symbol_id, kind, retryable, detail, {PROV_COLS})
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT (symbol_id, kind, detail) DO UPDATE SET retryable = excluded.retryable, {PROV_SET}
-           WHERE excluded.prov_file >= entry_points.prov_file"
+         ON CONFLICT (symbol_id, kind, detail, prov_file) DO UPDATE SET retryable = excluded.retryable, {PROV_SET}"
             ))?
             .execute(params![e.symbol_id, e.kind, i64::from(e.retryable), e.detail, p.source, p.file, p.start_line, p.end_line, p.confidence, p.detail])?;
         Ok(())
@@ -1583,16 +1584,16 @@ impl Store {
 
     pub fn entry_points_of(&self, symbol_id: &str) -> Result<Vec<EntryPointFact>> {
         let mut st = self.db.prepare_cached(&format!(
-            "SELECT * FROM entry_points WHERE symbol_id = ?1 {ENTRY_ORDER}"
+            "SELECT * FROM entry_points WHERE symbol_id = ?1 AND {ENTRY_ONCE} {ENTRY_ORDER}"
         ))?;
         let rows = st.query_map([symbol_id], to_entry)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn list_entry_points(&self) -> Result<Vec<EntryPointFact>> {
-        let mut st = self
-            .db
-            .prepare_cached(&format!("SELECT * FROM entry_points {ENTRY_ORDER}"))?;
+        let mut st = self.db.prepare_cached(&format!(
+            "SELECT * FROM entry_points WHERE {ENTRY_ONCE} {ENTRY_ORDER}"
+        ))?;
         let rows = st.query_map([], to_entry)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

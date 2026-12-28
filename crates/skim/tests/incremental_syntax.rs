@@ -561,6 +561,48 @@ fn a_handler_two_files_register_keeps_the_same_registration_after_any_edit() {
 }
 
 #[test]
+fn an_entry_point_two_files_register_stays_until_both_drop_it() {
+    let again = GO_ROUTES.replace("main()", "again()");
+    for (one, two, handlers) in [("a.go", "b.go", "z.go"), ("y.go", "z.go", "a.go")] {
+        for (dropping, by_delete, left) in [
+            (&[one][..], false, 2),
+            (&[two], false, 2),
+            (&[one], true, 2),
+            (&[two], true, 2),
+            (&[one, two], false, 1),
+        ] {
+            let root = TmpDir::new("handler-drop");
+            for (path, text) in [
+                GO[0],
+                (one, GO_ROUTES),
+                (two, &again),
+                (handlers, GO_HANDLERS),
+            ] {
+                write(&root, path, text);
+            }
+            let store = open_database(":memory:").unwrap();
+            assert_eq!(index(&root, &store).entry_points, 2, "each is counted once");
+            for file in dropping {
+                if by_delete {
+                    std::fs::remove_file(root.join(file)).unwrap();
+                } else {
+                    replace(&root, file, "\thttp.HandleFunc(\"/a\", onA)\n", "");
+                }
+                index(&root, &store);
+                assert_eq!(
+                    store.dump().unwrap().to_json(),
+                    fresh_dump(&root),
+                    "{file} of {dropping:?} dropped, deleted: {by_delete}"
+                );
+            }
+            let listed = store.list_entry_points().unwrap();
+            assert_eq!(listed.len(), left, "{dropping:?} dropped: {listed:?}");
+            assert_eq!(index(&root, &store).entry_points, left as i64);
+        }
+    }
+}
+
+#[test]
 fn an_edit_of_the_routes_and_the_handlers_matches_a_fresh_index() {
     after_routes("handler-both", |root, routes, handlers| {
         replace(root, routes, "\"/a\"", "\"/c\"");

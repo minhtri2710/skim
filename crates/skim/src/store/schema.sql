@@ -165,7 +165,8 @@ CREATE TABLE entry_points (
   prov_end_line INTEGER NOT NULL,
   prov_confidence REAL NOT NULL CHECK (prov_confidence BETWEEN 0 AND 1),
   prov_detail TEXT NOT NULL,
-  PRIMARY KEY (symbol_id, kind, detail)
+  -- a row per registering file, so that one file dropping it leaves the other's
+  PRIMARY KEY (symbol_id, kind, detail, prov_file)
 ) STRICT;
 
 -- Services and routes are rebuilt for the whole workspace on every index, with the link edges.

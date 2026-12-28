@@ -811,7 +811,7 @@ fn report_of(
         symbols: counts["symbols"],
         edges: counts["edges"],
         effects: counts["effects"],
-        entry_points: counts["entry_points"],
+        entry_points: store.list_entry_points().map_err(se)?.len() as i64,
         services: counts["services"],
         routes: counts["routes"],
         links: link_count,
