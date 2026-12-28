@@ -705,6 +705,8 @@ jobs:
   share the directory. A value found in a dependency that is not indexed is not known to it. A finding file of
   `reproduce` made before the index held its text this way answers "with other evidence" where the finding quotes a
   secret, though the code is the same: write it again.
+  While another process reads the index during an upgrade, or as a value becomes a secret, the old text stays in
+  `.skim/skim.db` until that read has ended and skim has indexed once more.
 - A damaged `.skim/skim.db` is rebuilt the same way by the command or `skim mcp` that meets the damage, as long as its
   list of tables can still be read whole and names only skim's. Otherwise it is left as it is, and the error says
   what to move away. The rebuild needs free disk space of about three times the index. Damage is what SQLite can detect: it keeps no checksums, so a changed letter goes unnoticed. A
