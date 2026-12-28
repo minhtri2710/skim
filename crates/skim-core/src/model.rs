@@ -38,6 +38,8 @@ pub struct FileFact {
     pub language: String,
     pub content_hash: String,
     pub merkle_hash: String,
+    /// Whether its text holds a value that answers conceal; never which.
+    pub secrets: bool,
 }
 
 pub const MODULE_NAME: &str = "<module>";
@@ -53,6 +55,10 @@ pub struct SymbolFact {
     pub signature: String,
     pub body_hash: String,
     pub decorators: Vec<String>,
+    /// Set by the index where a secret was concealed in the signature: a hash of the signature before that and its
+    /// length ("<12 hex digits>:<UTF-16 units>"), so that another secret is another signature. Only compared, never
+    /// shown. A weak secret can be guessed from it, as from the hashes of its file.
+    pub concealed: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +249,47 @@ impl Range {
 }
 
 impl SymbolFact {
+    /// What tells a signature from others, before a secret was concealed in it.
+    pub fn signature_mark(signature: &str) -> String {
+        let hash = sha256(&format!("skim signature\0{signature}"));
+        format!("{}:{}", &hash[..12], js::utf16_len(signature))
+    }
+
+    /// The mark of this symbol's signature as its source has it.
+    pub fn mark(&self) -> String {
+        if self.concealed.is_empty() {
+            Self::signature_mark(&self.signature)
+        } else {
+            self.concealed.clone()
+        }
+    }
+
+    /// The length of the signature as its source has it, in UTF-16 units.
+    pub fn signature_len(&self) -> usize {
+        self.concealed
+            .split_once(':')
+            .and_then(|(_, n)| n.parse().ok())
+            .unwrap_or_else(|| js::utf16_len(&self.signature))
+    }
+
+    /// Whether a text of the source is this symbol's signature.
+    pub fn signed(&self, text: &str) -> bool {
+        if self.concealed.is_empty() {
+            self.signature == text
+        } else {
+            self.concealed == Self::signature_mark(text)
+        }
+    }
+
+    /// Whether two symbols have one signature in their sources.
+    pub fn same_signature(&self, other: &SymbolFact) -> bool {
+        if self.concealed.is_empty() && other.concealed.is_empty() {
+            self.signature == other.signature
+        } else {
+            self.mark() == other.mark()
+        }
+    }
+
     pub fn to_js(&self) -> js::Value {
         obj(vec![
             ("id", s(&self.id)),
@@ -457,6 +504,7 @@ pub mod from_js {
             signature: st(v, "signature"),
             body_hash: st(v, "bodyHash"),
             decorators: list(v, "decorators"),
+            concealed: String::new(),
         }
     }
     pub fn effect(v: &Value) -> EffectFact {

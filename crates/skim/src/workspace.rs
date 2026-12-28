@@ -50,7 +50,16 @@ pub struct Workspace {
     pub config: RulesConfig,
     /// Hosts by service name from skim.workspace.yaml, in the file's key order.
     pub service_hosts: Vec<(String, Vec<String>)>,
+    /// For a revision of another workspace: what that one conceals, in place of what this one would.
+    pub concealing: Option<Concealing>,
     discovered: DiscoveredFiles,
+}
+
+/// What a workspace conceals: by its settings, and the values its own files hold.
+#[derive(Clone, Debug)]
+pub struct Concealing {
+    pub config: RulesConfig,
+    pub values: Vec<String>,
 }
 
 /// The files each project had when the index last discovered them, so one command lists them once. A clone starts
@@ -198,6 +207,7 @@ fn read_workspace(root_dir: &str) -> Result<Workspace, String> {
         projects,
         config,
         service_hosts,
+        concealing: None,
         discovered: DiscoveredFiles::default(),
     })
 }

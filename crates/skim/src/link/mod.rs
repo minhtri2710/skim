@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use indexmap::IndexMap;
 
 use crate::fsx;
+use crate::scan::conceal::{Concealer, Files};
 use crate::store::Store;
 use crate::workspace::Workspace;
 use skim_core::js;
@@ -54,6 +55,49 @@ pub struct Links {
 }
 
 impl Links {
+    fn conceal(&mut self, c: &Concealer) -> Result<()> {
+        // what a file of the index says was concealed with its facts
+        let mut documents: HashMap<String, Files> = HashMap::new();
+        let mut hide = |s: &mut String, file: &str| -> Result<()> {
+            if !documents.contains_key(file) {
+                let mut own = Files::new();
+                if c.store.get_file(file).map_err(se)?.is_none() {
+                    own.insert(file.to_string());
+                }
+                documents.insert(file.to_string(), own);
+            }
+            *s = c.text(s, &documents[file])?;
+            Ok(())
+        };
+        for r in &mut self.routes {
+            for s in [&mut r.path, &mut r.api, &mut r.provenance.detail] {
+                hide(s, &r.provenance.file)?;
+            }
+        }
+        for k in self
+            .services
+            .iter_mut()
+            .filter_map(|s| s.component.as_mut())
+        {
+            let own = [&mut k.owner, &mut k.system, &mut k.lifecycle];
+            for s in own
+                .into_iter()
+                .chain([&mut k.provenance.detail])
+                .chain(&mut k.provides_apis)
+                .chain(&mut k.consumes_apis)
+            {
+                hide(s, &k.provenance.file)?;
+            }
+        }
+        for e in &mut self.edges {
+            hide(&mut e.provenance.detail, &e.provenance.file)?;
+        }
+        for w in &mut self.warnings {
+            *w = c.message(w)?;
+        }
+        Ok(())
+    }
+
     /// A digest of everything replace_links stores, to tell whether the stored links are these.
     pub fn key(&self) -> String {
         let part = |v: Vec<js::Value>| js::Value::Array(v).to_json();
@@ -599,7 +643,13 @@ pub fn links_inputs_key(ws: &Workspace, files: &[String]) -> Result<String> {
 }
 
 /// Services, routes (code and OpenAPI) and the edges linking them.
-pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Links> {
+/// The documents routes and components are declared in are no facts of the store, so what they hold is concealed here.
+pub fn build_links(
+    ws: &Workspace,
+    store: &Store,
+    files: &[String],
+    concealer: &Concealer,
+) -> Result<Links> {
     let catalog = read_catalog(ws, files)?;
     let mut warnings = catalog.warnings.clone();
     let services = {
@@ -688,12 +738,14 @@ pub fn build_links(ws: &Workspace, store: &Store, files: &[String]) -> Result<Li
             }
         }
     }
-    Ok(Links {
+    let mut links = Links {
         services,
         routes,
         edges,
         warnings,
-    })
+    };
+    links.conceal(concealer)?;
+    Ok(links)
 }
 
 #[cfg(test)]
@@ -763,6 +815,7 @@ mod tests {
                             language: "x".into(),
                             content_hash: "c".into(),
                             merkle_hash: "m".into(),
+                            secrets: false,
                         })?;
                     }
                     let symbols: Vec<(&SymbolFact, &str)> = syms.iter().map(|s| (s, "")).collect();
@@ -779,7 +832,7 @@ mod tests {
                     Ok(())
                 })
                 .map_err(se)?;
-            let l = build_links(&ws, &store, &names)?;
+            let l = build_links(&ws, &store, &names, &Concealer::over(&ws, &store)?)?;
             let mut r = js::Object::new();
             r.insert(
                 "services".into(),

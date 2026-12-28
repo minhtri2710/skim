@@ -701,6 +701,10 @@ jobs:
 - The index schema is version 1 and changes in place before the first release. After an upgrade that changes it,
   the next command or `skim mcp` rebuilds `.skim/skim.db` from the sources and says so on stderr; only cached
   `--system1` verdicts are lost. A file there that is not only a skim index is refused and left as it is.
+- `.skim` holds no secret value that `check` recognizes, only hashes from which a weak one can be guessed, so do not
+  share the directory. A value found in a dependency that is not indexed is not known to it. A finding file of
+  `reproduce` made before the index held its text this way answers "with other evidence" where the finding quotes a
+  secret, though the code is the same: write it again.
 - A damaged `.skim/skim.db` is rebuilt the same way by the command or `skim mcp` that meets the damage, as long as its
   list of tables can still be read whole and names only skim's. Otherwise it is left as it is, and the error says
   what to move away. The rebuild needs free disk space of about three times the index. Damage is what SQLite can detect: it keeps no checksums, so a changed letter goes unnoticed. A

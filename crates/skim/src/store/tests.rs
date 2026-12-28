@@ -40,6 +40,7 @@ fn sym(
         signature: sig.into(),
         body_hash: h.into(),
         decorators: dec.iter().map(|s| s.to_string()).collect(),
+        concealed: String::new(),
     }
 }
 
@@ -61,6 +62,7 @@ fn write_facts(store: &Store) {
                     language: "typescript".into(),
                     content_hash: c.into(),
                     merkle_hash: m.into(),
+                    secrets: false,
                 })?;
             }
             store.upsert_symbols(&[(
@@ -297,8 +299,8 @@ fn older_index(path: &str) {
         .unwrap();
     db.execute_batch(&ddl).unwrap();
     db.execute_batch(
-        "INSERT INTO projects VALUES ('', '.'); INSERT INTO files VALUES ('a.go', '', 'go', 'c', 'm');
-         INSERT INTO symbols VALUES ('a.go#A', 'function', 'A', 'a.go', 1, 0, 1, 1, 1, '', '', '');
+        "INSERT INTO projects VALUES ('', '.'); INSERT INTO files VALUES ('a.go', '', 'go', 'c', 'm', 0);
+         INSERT INTO symbols VALUES ('a.go#A', 'function', 'A', 'a.go', 1, 0, 1, 1, 1, 'OldFactOfAnotherBuild', '', '', '');
          INSERT INTO entry_points VALUES ('a.go#A', 'http', 0, '/a', 'syntax', 'a.go', 1, 1, 1, '');
          INSERT INTO meta VALUES ('generation', '7'), ('links', 'old');",
     )
@@ -346,6 +348,14 @@ fn an_index_of_another_build_is_emptied_for_this_one() {
         );
         let store = open_database(&path).unwrap();
         is_new_and_empty(&store);
+        // not even in free pages or the log, which an open index keeps
+        for file in [path.clone(), format!("{path}-wal")] {
+            let bytes = std::fs::read(&file).unwrap_or_default();
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains("OldFactOfAnotherBuild"),
+                "{name}: {file}"
+            );
+        }
         // the counter goes on: a process that still holds answers of the old index never meets its number again
         let generation = store.meta("generation").unwrap();
         assert_eq!(
@@ -432,6 +442,7 @@ fn dump_and_reads_match_reference() {
                     language: "typescript".into(),
                     content_hash: c.into(),
                     merkle_hash: m.into(),
+                    secrets: false,
                 })?;
             }
             store.upsert_symbols(&[(

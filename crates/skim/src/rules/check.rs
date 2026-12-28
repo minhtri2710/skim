@@ -11,6 +11,7 @@ use super::taint::taint_findings;
 use super::unused::unused_findings;
 use crate::rules::rule::rule_family;
 use crate::scan::audit::vuln_findings;
+use crate::scan::conceal::Concealer;
 use crate::scan::run::scan_findings;
 use crate::slice::graph::CallGraph;
 use crate::slice::source::SourceView;
@@ -182,6 +183,12 @@ pub fn run_check_phases(
     findings.extend(scan);
     findings.extend(vuln);
     findings.extend(services);
+    if !findings.is_empty() {
+        let concealer = Concealer::over(ws, store)?;
+        for f in &mut findings {
+            concealer.finding(f)?;
+        }
+    }
     Ok(findings)
 }
 

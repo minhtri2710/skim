@@ -341,6 +341,7 @@ fn a_symbol_text_is_redacted_then_cut() {
         signature: String::new(),
         body_hash: String::new(),
         decorators: vec![],
+        concealed: String::new(),
     };
     let t = symbol_text(&s, &lines, "typescript");
     assert_eq!(js::utf16_len(&t), MAX_INPUT);

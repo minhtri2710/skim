@@ -518,7 +518,7 @@ impl<'a> Cx<'a> {
                 Twin::Absent => added.push(h.clone()),
                 Twin::Is(b) => {
                     let b = old[b.as_str()];
-                    if b.body_hash != h.body_hash || b.signature != h.signature {
+                    if b.body_hash != h.body_hash || !b.same_signature(h) {
                         modified.push((b.clone(), h.clone()));
                     }
                 }
@@ -1971,6 +1971,7 @@ mod tests {
             signature: String::new(),
             body_hash: hash.into(),
             decorators: vec![],
+            concealed: String::new(),
         }
     }
 

@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::scan::conceal::{Concealer, policy};
 use crate::store::{CheckCacheRow, Store};
+use crate::workspace::Workspace;
 use skim_core::js::{self, Value};
 use skim_core::model::sha256;
 
@@ -36,6 +38,7 @@ fn digest<'a>(
 }
 
 pub struct CheckCache<'s> {
+    ws: &'s Workspace,
     store: &'s Store,
     phase: &'static str,
     key: String,
@@ -43,15 +46,25 @@ pub struct CheckCache<'s> {
     /// Row files in the store's order (by file).
     order: Vec<String>,
     visited: HashSet<String>,
-    fresh: Vec<(String, String, String)>,
+    /// File, input hash, the header of its row and its results.
+    fresh: Vec<(String, String, String, Vec<Value>)>,
     /// Files whose results were computed this run, in visiting order.
     pub analyzed: Vec<String>,
 }
 
 impl<'s> CheckCache<'s> {
     /// settings: the JSON value of the phase's settings (JSON.stringify([version, settings]) keys the cache).
-    pub fn new(store: &'s Store, phase: &'static str, settings: &Value) -> Result<Self, String> {
-        let key = sha256(&format!("[{CHECK_CACHE_VERSION},{}]", settings.to_json()));
+    pub fn new(
+        ws: &'s Workspace,
+        store: &'s Store,
+        phase: &'static str,
+        settings: &Value,
+    ) -> Result<Self, String> {
+        let key = sha256(&format!(
+            "[{CHECK_CACHE_VERSION},{},{}]",
+            settings.to_json(),
+            js::quote(&policy(ws))
+        ));
         let mut rows = HashMap::new();
         let mut order = Vec::new();
         for r in store.list_check_cache(phase).map_err(|e| e.to_string())? {
@@ -59,6 +72,7 @@ impl<'s> CheckCache<'s> {
             rows.insert(r.file, (r.input_hash, r.results));
         }
         Ok(CheckCache {
+            ws,
             store,
             phase,
             key,
@@ -128,22 +142,33 @@ impl<'s> CheckCache<'s> {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\t");
-        let row = format!("{digest}\n{read}\n{}", Value::Array(results).to_json());
-        self.fresh.push((file.to_string(), hash, row));
+        let header = format!("{digest}\n{read}\n");
+        self.fresh.push((file.to_string(), hash, header, results));
     }
 
+    /// Writes what was computed, without the value of any secret.
     pub fn save(&self) -> Result<(), String> {
+        let mut rows = Vec::with_capacity(self.fresh.len());
+        let mut concealer = None;
+        for (file, input_hash, header, results) in &self.fresh {
+            let mut results = Value::Array(results.clone());
+            if results.as_array().is_some_and(|r| !r.is_empty()) {
+                if concealer.is_none() {
+                    concealer = Some(Concealer::over(self.ws, self.store)?);
+                }
+                let c = concealer.as_ref().expect("made above");
+                results = c.stored(file, &results)?;
+            }
+            rows.push(CheckCacheRow {
+                file: file.clone(),
+                input_hash: input_hash.clone(),
+                results: format!("{header}{}", results.to_json()),
+            });
+        }
         self.store
             .transaction(|| -> Result<(), crate::store::StoreError> {
-                for (file, input_hash, results) in &self.fresh {
-                    self.store.upsert_check_cache(
-                        self.phase,
-                        &CheckCacheRow {
-                            file: file.clone(),
-                            input_hash: input_hash.clone(),
-                            results: results.clone(),
-                        },
-                    )?;
+                for row in &rows {
+                    self.store.upsert_check_cache(self.phase, row)?;
                 }
                 for file in &self.order {
                     if !self.visited.contains(file) {

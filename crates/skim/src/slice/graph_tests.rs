@@ -182,6 +182,7 @@ fn dispatch_follows_overrides_edges_transitively_in_both_directions() {
                 language: "typescript".into(),
                 content_hash: "c".into(),
                 merkle_hash: "m".into(),
+                secrets: false,
             })?;
             for id in &ids {
                 store.upsert_symbols(&[(
@@ -195,6 +196,7 @@ fn dispatch_follows_overrides_edges_transitively_in_both_directions() {
                         signature: String::new(),
                         body_hash: String::new(),
                         decorators: vec![],
+                        concealed: String::new(),
                     },
                     "",
                 )])?;
@@ -330,6 +332,7 @@ fn the_search_index_follows_symbol_updates_and_file_deletion() {
         signature: String::new(),
         body_hash: String::new(),
         decorators: vec![],
+        concealed: String::new(),
     };
     store
         .upsert_project(&ProjectFact {
@@ -344,6 +347,7 @@ fn the_search_index_follows_symbol_updates_and_file_deletion() {
             language: "typescript".into(),
             content_hash: "c".into(),
             merkle_hash: "m".into(),
+            secrets: false,
         })
         .unwrap();
     store.upsert_symbols(&[(&sym("Alpha"), "")]).unwrap();

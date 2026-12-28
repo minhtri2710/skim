@@ -16,7 +16,7 @@ pub fn file_of(id: &str) -> &str {
 
 /// Whether two symbols have one text and signature.
 pub fn equal(a: &SymbolFact, b: &SymbolFact) -> bool {
-    !a.body_hash.is_empty() && a.body_hash == b.body_hash && a.signature == b.signature
+    !a.body_hash.is_empty() && a.body_hash == b.body_hash && a.same_signature(b)
 }
 
 /// What a symbol of one revision is in the other.
@@ -163,6 +163,15 @@ pub fn indexed(s: &SymbolFact) -> &str {
     bare(&s.signature, &s.file).unwrap_or(&s.signature)
 }
 
+/// What tells the signature of a symbol from others, without annotations where no secret was concealed in it.
+fn told(s: &SymbolFact) -> &str {
+    if s.concealed.is_empty() {
+        indexed(s)
+    } else {
+        &s.concealed
+    }
+}
+
 /// Positions (in base, in head) of what one key holds on both sides.
 type Sides<'s, K> = BTreeMap<K, (Vec<usize>, Vec<usize>)>;
 
@@ -205,9 +214,7 @@ fn same_name(heads: &Heads, base: &[&SymbolFact], head: &[&SymbolFact]) -> Vec<(
         }
     }
     // equal text: in order, when none was added or removed
-    for ((_, _, hash), (b, h)) in
-        sides(base, head, |_, s| Some((&s.kind, indexed(s), &s.body_hash)))
-    {
+    for ((_, _, hash), (b, h)) in sides(base, head, |_, s| Some((&s.kind, told(s), &s.body_hash))) {
         if !hash.is_empty() && b.len() == h.len() {
             b.into_iter().zip(h).for_each(|(b, h)| pair(b, h));
         }
@@ -246,7 +253,7 @@ fn same_callback(
             (alone.0[*b], alone.1[*h]) = (Some(*h), Some(*b));
         }
     }
-    let text = |s: &SymbolFact| (s.kind.clone(), s.signature.clone(), s.body_hash.clone());
+    let text = |s: &SymbolFact| (s.kind.clone(), s.mark(), s.body_hash.clone());
     let mut out: Vec<(usize, usize)> = Vec::new();
     // matched, or refused as text and registration disagree
     let mut settled = (vec![false; base.len()], vec![false; head.len()]);
@@ -312,14 +319,21 @@ fn nested<'s>(
     s: &SymbolFact,
     all: &'s [SymbolFact],
     paths: &'s HashMap<String, String>,
-) -> Vec<[&'s str; 4]> {
+) -> Vec<(&'s str, &'s str, String, &'s str)> {
     let prefix = format!("{}.", paths[&s.id]);
-    let mut out: Vec<[&str; 4]> = all
+    let mut out: Vec<_> = all
         .iter()
         .filter(|o| o.file == s.file && o.name != MODULE_NAME)
         .filter(|o| span(o).0 >= span(s).0 && span(o).1 <= span(s).1)
         .filter(|o| paths[&o.id].starts_with(&prefix))
-        .map(|o| [paths[&o.id].as_str(), &o.kind, &o.signature, &o.body_hash])
+        .map(|o| {
+            (
+                paths[&o.id].as_str(),
+                o.kind.as_str(),
+                o.mark(),
+                o.body_hash.as_str(),
+            )
+        })
         .collect();
     out.sort_unstable();
     out
@@ -594,7 +608,7 @@ impl Pairs {
                 .and_then(|b| old.get(b))
                 .is_some_and(|b| {
                     b.body_hash == h.body_hash
-                        && b.signature == h.signature
+                        && b.same_signature(h)
                         && b.decorators == h.decorators
                 });
             if !same {
@@ -733,6 +747,7 @@ mod tests {
             signature: String::new(),
             body_hash: hash.into(),
             decorators: vec![],
+            concealed: String::new(),
         }
     }
 

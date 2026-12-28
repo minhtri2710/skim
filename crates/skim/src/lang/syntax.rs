@@ -948,6 +948,7 @@ impl SyntaxProject {
             signature: String::new(),
             body_hash: String::new(),
             decorators: vec![],
+            concealed: String::new(),
         }];
         for d in &p.defs {
             symbols.push(SymbolFact {
@@ -960,6 +961,7 @@ impl SyntaxProject {
                 signature: d.signature.clone(),
                 body_hash: d.body_hash.clone(),
                 decorators: d.decorators.iter().map(|x| x.name.clone()).collect(),
+                concealed: String::new(),
             });
         }
         for f in &p.fields {
@@ -973,6 +975,7 @@ impl SyntaxProject {
                 signature: f.signature.clone(),
                 body_hash: f.body_hash.clone(),
                 decorators: f.decorators.clone(),
+                concealed: String::new(),
             });
         }
         let edges: RefCell<IndexMap<String, EdgeFact>> = RefCell::new(IndexMap::new());

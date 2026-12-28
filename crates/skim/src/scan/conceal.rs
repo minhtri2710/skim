@@ -1,5 +1,6 @@
-//! What an answer shows of a hard-coded secret: the text check shows, never the value. Every surface passes its answers
-//! through here before a budget or a reuse store sees them. A value is recognized by check's own scanners, whether or not
+//! What an answer shows and the index stores of a hard-coded secret: the text check shows, never the value. Every surface
+//! passes its answers through here before a budget or a reuse store sees them, and every fact, finding and cached result
+//! passes before it is written. A value is recognized by check's own scanners, whether or not
 //! their rules are on; only secrets.allow lets one through.
 
 use std::cell::{OnceCell, RefCell};
@@ -7,21 +8,23 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use super::secrets::{SecretOptions, distinct, env_values, is_env_file, scan_secrets};
 use super::{ScanHit, iac, redact};
 use crate::blast::git::{Revision, Texts, path_map, revision_label};
 use crate::cite::{lines_of, stale};
+use crate::config::RulesConfig;
 use crate::error::{Error, Result};
 use crate::git::repo_of;
 use crate::nav::files::workspace_files;
 use crate::ops::Session;
-use crate::rules::pattern::{CompiledRule, redacting_rules, redacting_spans};
+use crate::rules::pattern::{CompiledRule, redacting_rules, redacting_spans, redacts};
 use crate::store::Store;
 use crate::workspace::Workspace;
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
-use skim_core::model::sha256;
+use skim_core::model::{FindingFact, sha256};
 use skim_core::output::packet::{Basis, Packet, Section};
 
 const CAVEAT: &str = "recognized secret values are redacted: at most their first 4 characters and their length are shown";
@@ -151,6 +154,8 @@ struct Known {
     /// The lines holding one, by number: the text and what is shown of it.
     lines: HashMap<usize, (String, String)>,
     secrets: Vec<Secret>,
+    /// Those concealed wherever they stand, in any file.
+    values: Vec<String>,
 }
 
 fn tail(s: &str, n: usize) -> String {
@@ -347,50 +352,63 @@ fn anywhere(mut s: String, value: &str) -> String {
     s
 }
 
-/// Conceals the secrets of one session's answers.
-pub struct Concealer<'a> {
-    pub ws: &'a Workspace,
-    pub store: &'a Store,
-    files: HashSet<String>,
+/// What a workspace counts as a secret.
+struct Eye {
     allow: Vec<JsRegex>,
-    rules: OnceCell<Vec<CompiledRule>>,
-    known: RefCell<HashMap<String, Rc<Vec<Known>>>>,
-    /// The distinct values of the indexed files: a constant's value is shown where it is used, in any file.
-    values: OnceCell<(Vec<String>, Option<Error>)>,
+    config: RulesConfig,
+    rules: OnceLock<std::result::Result<Vec<CompiledRule>, String>>,
 }
 
-pub type Files = BTreeSet<String>;
+fn setting(config: &RulesConfig) -> Value {
+    let of = config.get("secrets").as_object();
+    of.and_then(|o| o.get("allow"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
 
-impl<'a> Concealer<'a> {
-    pub fn new(session: &'a Session) -> Result<Concealer<'a>> {
-        Self::over(&session.workspace, &session.store)
-    }
+/// A digest of the settings that decide what is concealed: what was stored under others is stored again.
+pub fn policy(ws: &Workspace) -> String {
+    let config = ws.concealing.as_ref().map_or(&ws.config, |c| &c.config);
+    sha256(&format!(
+        "[{},{},{}]",
+        crate::index::EXTRACTOR_VERSION,
+        setting(config).to_json(),
+        Value::Array(
+            config
+                .get("patterns")
+                .as_array()
+                .unwrap_or_default()
+                .iter()
+                .filter(|p| redacts(p))
+                .cloned()
+                .collect()
+        )
+        .to_json()
+    ))
+}
 
-    pub fn over(ws: &'a Workspace, store: &'a Store) -> Result<Concealer<'a>> {
-        let allow = ws
-            .config
-            .get("secrets")
-            .as_object()
-            .and_then(|o| o.get("allow"))
-            .and_then(Value::as_array)
+impl Eye {
+    fn of(ws: &Workspace) -> Result<Eye> {
+        let config = ws.concealing.as_ref().map_or(&ws.config, |c| &c.config);
+        let allow = setting(config)
+            .as_array()
             .unwrap_or_default()
             .iter()
             .filter_map(Value::as_str)
             .map(|r| JsRegex::new(r, ""))
             .collect::<std::result::Result<_, String>>()?;
-        Ok(Concealer {
-            ws,
-            store,
-            files: workspace_files(ws)?.into_iter().collect(),
+        Ok(Eye {
             allow,
-            rules: OnceCell::new(),
-            known: RefCell::default(),
-            values: OnceCell::new(),
+            config: config.clone(),
+            rules: OnceLock::new(),
         })
     }
 
     fn know(&self, file: &str, text: &str) -> Result<Known> {
         let mut spans = scanned(text, file, &self.allow);
+        let mut values: Vec<String> = spans.iter().map(|s| text[s.at.clone()].into()).collect();
+        // the short last line of a key names nothing elsewhere
+        values.retain(|v| js::utf16_len(v) >= 16);
         let allowed = |v: &str| self.allow.iter().any(|re| re.test(v));
         if is_env_file(file) {
             spans.extend(env_values(text).into_iter().filter_map(|at| {
@@ -404,10 +422,11 @@ impl<'a> Concealer<'a> {
         if iac::is_dockerfile(file) {
             spans.extend(iac::dockerfile_secrets(text, &allowed));
         }
-        if self.rules.get().is_none() {
-            let _ = self.rules.set(redacting_rules(&self.ws.config)?);
-        }
-        let rules = self.rules.get().expect("set above");
+        let rules = self
+            .rules
+            .get_or_init(|| redacting_rules(&self.config))
+            .as_ref()
+            .map_err(|e| Error::Other(e.clone()))?;
         spans.extend(
             redacting_spans(rules, file, text)?
                 .into_iter()
@@ -417,7 +436,116 @@ impl<'a> Concealer<'a> {
                     at,
                 }),
         );
-        Ok(Known::new(file, text, spans))
+        let mut known = Known::new(file, text, spans);
+        let distinct = known.secrets.iter().filter(|s| s.distinct);
+        values.extend(distinct.map(|s| s.value.clone()));
+        known.values = values;
+        Ok(known)
+    }
+}
+
+/// Longest first, each once.
+fn ordered(mut values: Vec<String>) -> Vec<String> {
+    values.sort_by_key(|v| (std::cmp::Reverse(v.len()), v.clone()));
+    values.dedup();
+    values
+}
+
+/// The secrets of the files of an index run, by file; one that is not in it holds none.
+#[derive(Default)]
+pub struct Learnt(HashMap<String, Known>);
+
+impl Learnt {
+    /// Reads files, each with the content hash it must have; None when one has another text by now.
+    pub fn read(ws: &Workspace, files: &[(String, String)]) -> Result<Option<Learnt>> {
+        let eye = Eye::of(ws)?;
+        let found = crate::par::map(files, |(file, hash)| -> Result<Option<Known>> {
+            let abs = ws.abs_path(file)?;
+            match crate::fsx::read_utf8(Path::new(&abs)) {
+                Ok(text) if sha256(&text) == *hash => eye.know(file, &text).map(Some),
+                _ => Ok(None),
+            }
+        });
+        let mut out = HashMap::new();
+        for ((file, _), known) in files.iter().zip(found) {
+            let Some(known) = known? else {
+                return Ok(None);
+            };
+            if !known.secrets.is_empty() {
+                out.insert(file.clone(), known);
+            }
+        }
+        Ok(Some(Learnt(out)))
+    }
+
+    pub fn holds(&self, file: &str) -> bool {
+        self.0.contains_key(file)
+    }
+
+    /// The values of a file that are concealed wherever they stand.
+    pub fn values(&self, file: &str) -> &[String] {
+        self.0.get(file).map_or(&[], |k| &k.values)
+    }
+
+    /// What is shown of a line of a file, by its number.
+    pub fn line<'s>(&'s self, file: &str, n: usize, line: &'s str) -> &'s str {
+        self.0
+            .get(file)
+            .and_then(|k| k.lines.get(&n))
+            .filter(|(text, _)| text == line)
+            .map_or(line, |(_, shown)| shown)
+    }
+}
+
+/// Conceals the secrets of one session's answers.
+pub struct Concealer<'a> {
+    pub ws: &'a Workspace,
+    pub store: &'a Store,
+    files: HashSet<String>,
+    eye: Eye,
+    /// Names of symbols the store does not hold yet.
+    pub names: HashSet<String>,
+    known: RefCell<HashMap<String, Rc<Vec<Known>>>>,
+    /// The distinct values of the indexed files: a constant's value is shown where it is used, in any file.
+    values: OnceCell<(Vec<String>, Option<Error>)>,
+}
+
+pub type Files = BTreeSet<String>;
+
+impl<'a> Concealer<'a> {
+    pub fn new(session: &'a Session) -> Result<Concealer<'a>> {
+        Self::over(&session.workspace, &session.store)
+    }
+
+    pub fn over(ws: &'a Workspace, store: &'a Store) -> Result<Concealer<'a>> {
+        Ok(Concealer {
+            ws,
+            store,
+            files: workspace_files(ws)?.into_iter().collect(),
+            eye: Eye::of(ws)?,
+            names: HashSet::new(),
+            known: RefCell::default(),
+            values: OnceCell::new(),
+        })
+    }
+
+    /// For what an index run stores of these files: their secrets are learnt, and the store may hold older ones.
+    pub fn storing<'f>(
+        ws: &'a Workspace,
+        store: &'a Store,
+        files: impl Iterator<Item = &'f String>,
+        learnt: Learnt,
+    ) -> Result<Concealer<'a>> {
+        let c = Self::over(ws, store)?;
+        let mut values: Vec<String> = learnt.0.values().flat_map(|k| k.values.clone()).collect();
+        values.extend(ws.concealing.iter().flat_map(|c| c.values.clone()));
+        let _ = c.values.set((ordered(values), None));
+        {
+            let mut known = c.known.borrow_mut();
+            known.extend(files.map(|f| (f.clone(), Rc::default())));
+            known.extend(learnt.0.into_iter().map(|(f, k)| (f, Rc::new(vec![k]))));
+        }
+        Ok(c)
     }
 
     /// The secrets of a workspace file as the index holds it; none for one that does not exist.
@@ -431,10 +559,16 @@ impl<'a> Concealer<'a> {
         if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
             let text = crate::fsx::read_utf8(Path::new(&abs))
                 .map_err(|_| stale(file, "cannot be read"))?;
-            if indexed.is_some_and(|f| f.content_hash != sha256(&text)) {
+            if indexed
+                .as_ref()
+                .is_some_and(|f| f.content_hash != sha256(&text))
+            {
                 return Err(stale(file, "changed since it was indexed"));
             }
-            out.push(self.know(file, &text)?);
+            // the index says which of its files hold one
+            if indexed.is_none_or(|f| f.secrets) {
+                out.push(self.eye.know(file, &text)?);
+            }
         }
         let out = Rc::new(out);
         self.known
@@ -462,7 +596,7 @@ impl<'a> Concealer<'a> {
             for f in files {
                 if let Some(text) = texts.peek(f) {
                     let had = self.of(f)?;
-                    let mut all = vec![self.know(f, &text)?];
+                    let mut all = vec![self.eye.know(f, &text)?];
                     // lines are cited of the current text only
                     all[0].lines.clear();
                     let mut known = self.known.borrow_mut();
@@ -483,37 +617,32 @@ impl<'a> Concealer<'a> {
         )
     }
 
-    /// With them, why they may lack one the index still holds: a file is not as it was indexed.
+    /// With them, why they may lack one: a file that holds some is not as it was indexed. What the index stores of the
+    /// others was concealed when it was written.
     fn values(&self) -> Result<&(Vec<String>, Option<Error>)> {
         if let Some(v) = self.values.get() {
             return Ok(v);
         }
         let files = self.store.files()?;
-        let (ws, allow) = (self.ws, &self.allow);
-        let found = crate::par::map(&files, |f| -> Result<Vec<String>> {
-            let text = ws
-                .abs_path(&f.path)
-                .and_then(|abs| crate::fsx::read_utf8(Path::new(&abs)))
-                .map_err(|_| stale(&f.path, "cannot be read"))?;
-            // the index may hold a value this text no longer has
-            if f.content_hash != sha256(&text) {
-                return Err(stale(&f.path, "changed since it was indexed"));
-            }
-            Ok(scanned(&text, &f.path, allow)
-                .into_iter()
-                .map(|s| text[s.at].to_string())
-                .collect())
-        });
         let (mut all, mut lacking) = (Vec::new(), None);
-        for values in found {
-            match values {
-                Ok(v) => all.extend(v),
-                Err(e) => lacking = lacking.or(Some(e)),
+        for f in files.iter().filter(|f| f.secrets) {
+            match self.of(&f.path) {
+                // a file that is gone is as little the one that was indexed as a changed one
+                Ok(known) if known.is_empty() => {
+                    lacking = lacking.or(Some(stale(&f.path, "cannot be read")));
+                }
+                Ok(known) => all.extend(known.iter().flat_map(|k| k.values.clone())),
+                Err(e @ Error::Stale(_)) => lacking = lacking.or(Some(e)),
+                Err(e) => return Err(e),
             }
         }
-        all.sort_by_key(|v| (std::cmp::Reverse(v.len()), v.clone()));
-        all.dedup();
-        Ok(self.values.get_or_init(|| (all, lacking)))
+        all.extend(self.ws.concealing.iter().flat_map(|c| c.values.clone()));
+        Ok(self.values.get_or_init(|| (ordered(all), lacking)))
+    }
+
+    /// The values that are concealed in every text of this workspace.
+    pub fn every_value(&self) -> Result<Vec<String>> {
+        Ok(self.values()?.0.clone())
     }
 
     /// The workspace files a text names, alone or with a line or symbol after them.
@@ -545,8 +674,9 @@ impl<'a> Concealer<'a> {
     }
 
     /// Whether a value is also a name of the workspace, which is never changed where only the name may be meant.
-    fn is_name(&self, value: &str) -> Result<bool> {
-        Ok(self.files.iter().any(|f| f.contains(value))
+    pub fn is_name(&self, value: &str) -> Result<bool> {
+        Ok(self.names.contains(value)
+            || self.files.iter().any(|f| f.contains(value))
             || self.store.symbols_named(value, "", 1)?.1 > 0)
     }
 
@@ -570,6 +700,13 @@ impl<'a> Concealer<'a> {
             }
         }
         for value in distinct.iter().chain(&self.values()?.0) {
+            let head = value
+                .char_indices()
+                .nth(REMNANT)
+                .map_or(value.len(), |x| x.0);
+            if !out.contains(&value[..head]) {
+                continue;
+            }
             let next = anywhere(out.clone(), value);
             if next != out && !self.is_name(value)? {
                 out = next;
@@ -580,13 +717,13 @@ impl<'a> Concealer<'a> {
         }
         // a path or symbol written like a value stays
         let mut names = Vec::new();
-        for s in scanned(&out, "text", &self.allow) {
+        for s in scanned(&out, "text", &self.eye.allow) {
             let value = &out[s.at];
             if self.is_name(value)? {
                 names.push(value.to_string());
             }
         }
-        Ok(redact_but(&out, &self.allow, &names))
+        Ok(redact_but(&out, &self.eye.allow, &names))
     }
 
     /// The secrets of the files a message names, concealed in it.
@@ -618,14 +755,17 @@ impl<'a> Concealer<'a> {
         Ok(out)
     }
 
-    /// The lines of a file's text without its secrets.
+    /// The lines of a file's text without its secrets, also where a value stands again and is not recognized there.
     pub fn source(&self, file: &str, text: &str) -> Result<Vec<String>> {
-        let mut known = self.know(file, text)?;
-        Ok(lines_of(file, text)
+        let mut known = self.eye.know(file, text)?;
+        lines_of(file, text)
             .into_iter()
             .enumerate()
-            .map(|(i, l)| known.lines.remove(&(i + 1)).map_or(l, |(_, shown)| shown))
-            .collect())
+            .map(|(i, l)| {
+                let l = known.lines.remove(&(i + 1)).map_or(l, |(_, shown)| shown);
+                self.text(&l, &Files::new())
+            })
+            .collect()
     }
 
     /// A text shown beside the place it was read from.
@@ -680,6 +820,32 @@ impl<'a> Concealer<'a> {
         self.value(v, &Files::new(), &all)
     }
 
+    /// Results of a check phase for a file.
+    pub fn stored(&self, file: &str, results: &Value) -> Result<Value> {
+        let place = Files::from([file.to_string()]);
+        let mut texts = Vec::new();
+        strings(results, &mut texts);
+        let mut all = place.clone();
+        for t in texts {
+            self.named(t, false, &mut all);
+        }
+        self.value(results, &place, &all)
+    }
+
+    /// A finding as it is stored and answered: without the secrets of its file and of those it names.
+    pub fn finding(&self, f: &mut FindingFact) -> Result<()> {
+        let place = Files::from([f.location.file.clone()]);
+        let mut texts = vec![f.message.as_str()];
+        strings(&f.evidence, &mut texts);
+        let mut all = place.clone();
+        for t in texts {
+            self.named(t, false, &mut all);
+        }
+        f.message = self.text(&f.message, &self.scope(&f.message, &place, &all))?;
+        f.evidence = self.value(&f.evidence, &place, &all)?;
+        Ok(())
+    }
+
     fn section(&self, s: &mut Section, all: &Files) -> Result<()> {
         let mut place = Files::new();
         self.named(&s.title, false, &mut place);
@@ -723,6 +889,17 @@ impl<'a> Concealer<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a debug print holds what is shown of a known secret: a text of the index was concealed when it was stored.
+    fn shows_a_redaction(&self, printed: &str) -> bool {
+        printed.contains("...[")
+            && self.known.borrow().values().any(|all| {
+                all.iter().flat_map(|k| &k.secrets).any(|s| {
+                    let shown = format!("{:?}", s.shown);
+                    s.shown.ends_with(" chars]") && printed.contains(&shown[1..shown.len() - 1])
+                })
+            })
     }
 
     pub fn packet(&self, mut p: Packet) -> Result<Packet> {
@@ -772,8 +949,12 @@ impl<'a> Concealer<'a> {
             }
         }
         p.data = self.value(&p.data, &none, &all)?;
-        if format!("{p:?}") != before {
-            p.caveats.push(CAVEAT.into());
+        let after = format!("{p:?}");
+        if after != before || self.shows_a_redaction(&after) {
+            // check says so itself
+            if !p.caveats.iter().any(|c| CAVEAT.ends_with(c.as_str())) {
+                p.caveats.push(CAVEAT.into());
+            }
         }
         Ok(p)
     }

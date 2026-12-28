@@ -20,9 +20,11 @@ fn session(label: &str) -> (TmpDir, Session) {
     (root, s)
 }
 
-/// The answer names use.ts only and holds the value of keys.ts.
+/// The answer names use.ts only and holds the value of keys.ts, as text read from a source: no fact of the index does.
 fn answer(s: &Session) -> Packet {
-    let p = symbol_search(s, "again", 5).unwrap();
+    let mut p = symbol_search(s, "again", 5).unwrap();
+    assert!(!format!("{p:?}").contains(VALUE));
+    p.sections[0].lines.push(format!("again = \"{VALUE}\""));
     let raw = format!("{p:?}");
     assert!(raw.contains(VALUE) && !raw.contains("keys.ts"), "{raw}");
     p
@@ -64,6 +66,28 @@ fn a_file_removed_or_unreadable_since_the_index_makes_the_answer_stale() {
     is_stale(conceal(&s, p.clone()), "cannot be read");
     std::fs::create_dir(root.join("keys.ts")).unwrap();
     is_stale(conceal(&s, p), "cannot be read");
+}
+
+/// Only what an answer names, and what is known to hold a secret, is compared with the index.
+#[test]
+fn a_file_without_a_secret_that_gains_one_stops_only_answers_about_it() {
+    let (root, s) = session("conceal-gains");
+    let (named, other) = (
+        symbol_search(&s, "again", 5).unwrap(),
+        symbol_search(&s, "apiToken", 5).unwrap(),
+    );
+    let gained = "Hn5Jy8Pw2Xc6Vt9Qs4Md";
+    std::fs::write(
+        root.join("use.ts"),
+        format!("const token = \"{gained}\";\n"),
+    )
+    .unwrap();
+    match conceal(&s, named) {
+        Err(Error::Stale(m)) => assert!(m.contains("use.ts changed") && !m.contains(gained), "{m}"),
+        other => panic!("{:?}", other.map(|p| p.sections)),
+    }
+    let p = format!("{:?}", conceal(&s, other).unwrap());
+    assert!(!p.contains(gained) && !p.contains(VALUE), "{p}");
 }
 
 #[test]

@@ -130,6 +130,7 @@ pub fn scan_findings(ws: &Workspace, store: &Store) -> Result<PhaseFindings<Find
         .map(|f| (f.path.clone(), f.content_hash.clone()))
         .collect();
     let mut cache = CheckCache::new(
+        ws,
         store,
         "scan",
         &Value::Array(vec![secrets.clone(), iac.clone()]),
