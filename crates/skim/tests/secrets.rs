@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{Fixture, Mcp, answer, server, skim, skim_env, write_file};
+use support::{Fixture, Mcp, Server, answer, radar_jobs_ts, server, skim, skim_env, write_file};
 
 const GENERIC: &str = "Zq7Kx2mWp9Tn4Rv8Lb3c";
 const LOCAL: &str = "c3bL8vR4nT9pWm2xK7qZ";
@@ -309,4 +309,95 @@ fn an_error_of_the_configuration_quotes_no_secret() {
     let r = skim(&fx.root, &["show", "src/a.ts"]);
     assert!(r.stderr.contains("Unrecognized key"), "{}", r.stderr);
     clean(&r.stderr, "show");
+}
+
+/// The texts of the requests a radar view sends to a model, which must arrive.
+fn sent(fx: &Fixture, args: &[&str]) -> String {
+    let model: Server = server(answer(0.75));
+    let env = [
+        ("SKIM_SYSTEM1_ENDPOINT", model.url.as_str()),
+        ("SKIM_SYSTEM1_MODEL", "m"),
+    ];
+    let r = skim_env(&fx.root, &[args, &["--system1", "subq"]].concat(), &env);
+    assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
+    clean(&(r.stdout + &r.stderr), &args.join(" "));
+    assert!(model.count() > 0, "{args:?} sends nothing");
+    let bodies = model.bodies();
+    let states: Vec<&str> = bodies.iter().filter_map(|b| b["state"].as_str()).collect();
+    states.join("\n")
+}
+
+#[test]
+fn radar_sends_a_model_the_source_of_an_anomaly_without_its_secrets() {
+    let fx = project();
+    radar_jobs_ts(&fx.root);
+    let path = fx.root.join("src/server.ts");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // in every handler, so that they stay peers
+    let planted = format!(
+        "  const apiToken = \"{LOCAL}\";\n  jwt.sign(apiToken, \"{JWT}\", {{}});\n  const name = "
+    );
+    write_file(
+        &fx.root,
+        "src/server.ts",
+        &text.replace("  const name = ", &planted),
+    );
+    let state = sent(&fx, &["radar", "outliers"]);
+    for shown in [
+        "Source of src/server.ts:noTimeout:",
+        "const apiToken = \"c3bL...[20 chars]\"",
+        "jwt.sign(apiToken, ...[13 chars], {})",
+    ] {
+        assert!(state.contains(shown), "{shown}:\n{state}");
+    }
+    clean(&state, "radar outliers --system1");
+}
+
+#[test]
+fn radar_change_sends_a_model_no_secret_of_either_revision() {
+    let fx = project();
+    let w = |f: &str, t: &str| write_file(&fx.root, f, t);
+    w(
+        "src/load.ts",
+        &format!("export function load(p: string) {{ return jwt.sign(p, \"{WEAK}\", {{}}); }}\n"),
+    );
+    w(
+        "src/schema.ts",
+        &format!("export const SCHEMA_VERSION = 3; const dbToken = \"{OLD}\";\n"),
+    );
+    fx.commit_all();
+    // the values above are in the old revision only
+    w("src/load.ts", "export { load } from \"./new\";\n");
+    w(
+        "src/new.ts",
+        "export function load(p: string) { return p.trim(); }\n",
+    );
+    w("src/schema.ts", "export const SCHEMA_VERSION = 4;\n");
+    w(
+        "src/read.ts",
+        &format!(
+            "export function read(raw: string) {{\n  const apiToken = \"{LOCAL}\";\n  try {{\n    return jwt.sign(raw, \"{JWT}\", {{}});\n  }} catch {{\n    return 0;\n  }}\n}}\n"
+        ),
+    );
+    let check = |state: &str, what: &str| {
+        for shown in [
+            "was src/load.ts:1 export function load(p: string) { return jwt.sign(p, ...[9 chars]",
+            "was src/schema.ts:1 export const SCHEMA_VERSION = 3; const dbToken = \"Hn5J...[20 chars]\"",
+        ] {
+            assert!(state.contains(shown), "{what}: {shown}:\n{state}");
+        }
+        clean(state, what);
+    };
+    let state = sent(&fx, &["radar", "change", "--base", "HEAD"]);
+    check(&state, "the working tree");
+    assert!(
+        state.contains("jwt.sign(raw, ...[13 chars], {})"),
+        "{state}"
+    );
+    fx.commit_all();
+    let state = sent(
+        &fx,
+        &["radar", "change", "--base", "HEAD~1", "--head", "HEAD"],
+    );
+    check(&state, "a commit");
 }
