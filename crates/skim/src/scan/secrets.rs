@@ -146,10 +146,36 @@ fn may_quote_value(line: &str) -> bool {
 
 const MIN_ENTROPY: f64 = 3.5;
 
+/// "/oauth2/v2/token", "//orders/api/items?limit=20", "orders:8080/api/items": a path from the root or after a host with
+/// a port, in which every part is a word (also camelCase, each capital before two small letters) with at most 2 digits
+/// after it, or a number of at most 4. A key of random characters has other parts.
+fn is_url_path(value: &str) -> bool {
+    let rooted = value.starts_with('/')
+        || value.split_once('/').is_some_and(|(host, _)| {
+            host.split_once(':').is_some_and(|(name, port)| {
+                !name.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+    let word = |part: &str| {
+        let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
+        let digits = part.len() - letters.len();
+        let b = letters.as_bytes();
+        let lower = |i: usize| b.get(i).is_some_and(u8::is_ascii_lowercase);
+        digits <= if b.is_empty() { 4 } else { 2 }
+            && b.iter().all(u8::is_ascii_alphabetic)
+            && (0..b.len()).all(|i| lower(i) || lower(i + 1) && lower(i + 2))
+    };
+    rooted
+        && value
+            .split(['/', '?', '&', '=', '.', '-', '_', ':'])
+            .all(word)
+}
+
 /// Values a credential-named key holds that are not credentials: endpoints, addresses, file paths and identifier words.
 fn not_a_credential(value: &str) -> bool {
     skim_core::re!(r"[()[\]{}\\|<>;,\s]|^\$|^%\(").test(value)
         || skim_core::re!(r"^[a-z][a-z0-9+.-]*:\/\/(?![^/@\s]*:[^/@\s]*@)", "i").test(value)
+        || is_url_path(value)
         || skim_core::re!(r"^[^@\s]+@[\w-]+(\.[\w-]+)+$").test(value)
         || skim_core::re!(
             r"^(?:\.{1,2}\/)?(?:[\w@.-]+\/)+[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,5}$"
@@ -445,5 +471,43 @@ mod tests {
             found.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(),
             [(3, 13)]
         );
+    }
+
+    #[test]
+    fn an_endpoint_under_a_credential_key_is_no_credential() {
+        for v in [
+            "/api/orders/latest-items/v2",
+            "/oauth2/v2.0/token/refresh",
+            "/api/orders/7?limit=20&sort=created",
+            "//orders:8080/api/orderItems/list",
+            "orders:8080/api/orders/list",
+        ] {
+            assert!(not_a_credential(v), "{v}");
+        }
+        for v in [
+            "/Zq7Kx2mWp9Tn4Rv8Lb3c",
+            "/api/x?key=Zq7Kx2mWp9Tn4Rv8Lb3c",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "user:pa55/w0rd/Kx2m",
+        ] {
+            assert!(!not_a_credential(v), "{v}");
+        }
+        // keys of random base64: next to none is read as a path
+        const B: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed = 11u64;
+        let paths = (0..1_000_000)
+            .filter(|_| {
+                let key: String = (0..20)
+                    .map(|_| {
+                        seed = seed
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        B[(seed >> 58) as usize] as char
+                    })
+                    .collect();
+                is_url_path(&key)
+            })
+            .count();
+        assert!(paths < 5, "{paths}");
     }
 }
