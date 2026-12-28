@@ -968,6 +968,8 @@ pub fn index_workspace(
     store: &Store,
     fe: &dyn Frontends,
 ) -> Result<IndexReport, String> {
+    // what an earlier run had to leave
+    store.remove_old_pages().map_err(se)?;
     for _ in 0..PLAN_ATTEMPTS {
         match plan_changes(ws, store, fe)? {
             Planned::Clean(report) => {
@@ -1307,6 +1309,7 @@ fn write_plan(
         if !renewed.is_empty() {
             store.forget_results(&renewed)?;
             store.merge_search()?;
+            store.note_old_pages()?;
         }
         store.set_meta("links_warnings", &encode_warnings(&l.warnings))?;
         let facts_changed = !p.removed.is_empty()
@@ -1324,10 +1327,7 @@ fn write_plan(
         return Ok(None);
     }
     written.map_err(se)?;
-    if !renewed.is_empty() {
-        // the log still holds the pages with what is a secret now
-        store.truncate_log().map_err(se)?;
-    }
+    store.remove_old_pages().map_err(se)?;
     let links = links.unwrap();
     Ok(Some(report_of(
         store,

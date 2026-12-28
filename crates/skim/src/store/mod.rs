@@ -1442,9 +1442,14 @@ impl Store {
         Ok(())
     }
 
-    /// Empties the log, which holds pages of older states (see truncate_log).
-    pub fn truncate_log(&self) -> Result<()> {
-        truncate_log(&self.db)
+    /// See note_old_pages.
+    pub fn note_old_pages(&self) -> Result<()> {
+        note_old_pages(&self.db)
+    }
+
+    /// See remove_old_pages.
+    pub fn remove_old_pages(&self) -> Result<()> {
+        remove_old_pages(&self.db)
     }
 
     /// Merges the search index, which keeps the words of deleted rows until then.
@@ -1922,21 +1927,45 @@ fn not_ours(path: &str, schema: &Schema) -> StoreError {
     })
 }
 
-/// Copies the log into the file and empties it. Where another process still reads an older state the log stays: it is
-/// cut when the first writer after that starts it anew (journal_size_limit), or goes with the last process. Over a
-/// connection of its own, which does not wait.
-fn truncate_log(db: &Connection) -> Result<()> {
-    let Some(path) = db.path().filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
-    let own = Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+/// Notes, in the transaction that replaces what may hold a secret, that its old pages are still to be removed.
+fn note_old_pages(db: &Connection) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('old_pages', '1')",
+        [],
     )?;
-    own.busy_timeout(Duration::ZERO)?;
-    let _ = own.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    Ok(())
+}
+
+/// Removes the old pages noted: copies the log into the file, over them, and empties it. While another process reads
+/// an older state, or when no more files can be opened, they stay and the next index run tries again. No error, as
+/// what was committed is sound. Over a connection of its own, which does not wait.
+fn remove_old_pages(db: &Connection) -> Result<()> {
+    let noted: Option<i64> = db
+        .query_row("SELECT 1 FROM meta WHERE key = 'old_pages'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if noted.is_none() {
+        return Ok(());
+    }
+    if let Some(path) = db.path().filter(|p| !p.is_empty()) {
+        let own = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        );
+        let emptied = own.and_then(|own| {
+            own.busy_timeout(Duration::ZERO)?;
+            own.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
+        if !matches!(emptied, Ok(0)) {
+            return Ok(());
+        }
+    }
+    db.execute("DELETE FROM meta WHERE key = 'old_pages'", [])?;
     Ok(())
 }
 
@@ -1972,6 +2001,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
                         [g],
                     )?;
                 }
+                note_old_pages(db)?;
             }
         }
         Ok(schema == Schema::OtherBuild)
@@ -1980,14 +2010,8 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
         Ok(emptied) => {
             db.execute_batch("COMMIT")?;
             if emptied {
-                // the log still holds the old pages
-                truncate_log(db)?;
-                // the log still holds the old pages
-                truncate_log(db)?;
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "skim: the index was made by another skim build and is rebuilt from the sources"
-                );
+                remove_old_pages(db)?;
+                say("the index was made by another skim build and is rebuilt from the sources");
             }
             Ok(())
         }

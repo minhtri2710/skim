@@ -532,6 +532,54 @@ fn a_value_that_becomes_a_secret_leaves_what_was_stored_of_it() {
     unstored(&fx, &[value], "a revision where it was none");
 }
 
+/// The old pages stay while a process reads them, and go with the next run after that, though the process is open.
+#[test]
+fn old_pages_another_process_read_are_removed_by_the_next_run() {
+    let fx = project();
+    let value = "Tb6Yq1Rm8Wd3Kz5Hs9Lf";
+    let declare = |name: &str| {
+        write_file(
+            &fx.root,
+            "src/keys.ts",
+            &format!("export const {name} = \"{value}\";\n"),
+        );
+    };
+    let index = || {
+        let r = skim(&fx.root, &["index"]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    };
+    declare("plain");
+    index();
+    // an open process: else the last one to close the index removes them
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let a = mcp.call("skim_explore", json!({"query": "plain"}));
+    assert!(!Mcp::is_error(&a), "{a}");
+    let path = fx.root.join(".skim/skim.db");
+    let reader = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    reader
+        .transaction(|| {
+            assert!(reader.get_symbol("src/keys.ts#plain")?.is_some());
+            declare("apiToken");
+            index();
+            // a file just edited is noted anew by each run: wait, so that the run after the reader has nothing to write
+            std::thread::sleep(std::time::Duration::from_millis(
+                skim::index::RACY_MS as u64 + 500,
+            ));
+            index();
+            index();
+            assert!(reader.get_symbol("src/keys.ts#plain")?.is_some());
+            Ok::<_, skim::store::StoreError>(())
+        })
+        .unwrap();
+    index();
+    unstored(&fx, &[value], "after the reader");
+    drop(reader);
+    mcp.finish();
+}
+
 #[test]
 fn another_secret_is_another_signature_also_where_it_is_only_carried() {
     let fx = project();
