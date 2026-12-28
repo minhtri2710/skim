@@ -11,6 +11,7 @@ use crate::error::Result;
 use crate::nav::context::ast;
 use crate::nav::files::{in_scope, normalize_scope};
 use crate::review::change::analyze_change;
+use crate::scan::conceal::Concealer;
 use crate::slice::graph::CallGraph;
 use crate::slice::source::SourceView;
 use skim_core::js::{self, Object, Value};
@@ -1168,7 +1169,7 @@ pub fn radar_change(
     system1: Option<&System1>,
 ) -> Result<(Packet, usize)> {
     use crate::blast::git::{commits, revision_label};
-    use crate::decide::ask::{change_id, judge_changes};
+    use crate::decide::ask::{change_files, change_id, judge_changes};
     use crate::review::change_radar::{ChangeCandidate, Check, Inputs, change_radar};
     let ws = &session.workspace;
     let scope = normalize_scope(scope);
@@ -1209,13 +1210,17 @@ pub fn radar_change(
                     format!(": {}", subjects.join("; "))
                 }
             );
+            let concealer = Concealer::new(session)?;
+            concealer.learn(
+                &[Revision::Commit(base.clone()), head.clone()],
+                &change_files(&asked),
+            )?;
             judge_changes(
                 &asked,
                 &described,
                 head == Revision::Worktree,
                 s,
-                &session.store,
-                ws,
+                &concealer,
                 &source,
             )?
         }

@@ -27,6 +27,7 @@ use crate::nav::surface::surface;
 use crate::ops::{self, CheckOptions, ExploreDepth, ExploreOptions, Session, SliceMode};
 use crate::refs::refs::refs;
 use crate::review::review::{ReviewMode, review};
+use crate::scan::conceal::{conceal, conceal_error};
 use crate::slice::graph::Direction;
 use crate::slice::slice::DEFAULT_DEPTH;
 use crate::slice::source::Compiler;
@@ -795,25 +796,7 @@ impl State {
     ) -> Result<CallToolResult> {
         let budget_arg = n(a, "budget");
         let run = || -> Result<(Packet, Option<usize>)> {
-            let indexed = |file: &str| {
-                session
-                    .store
-                    .get_file(file)
-                    .ok()
-                    .flatten()
-                    .map(|f| f.content_hash)
-            };
-            let reuse_budget = |p: Packet, reuse: bool, budget: Option<usize>| {
-                self.sent.lock().unwrap_or_else(|e| e.into_inner()).apply(
-                    &request_of(name, a),
-                    p,
-                    session.generation(),
-                    reuse,
-                    budget,
-                    &indexed,
-                )
-            };
-            Ok(match name {
+            let (packet, budget) = match name {
                 "skim_explore" => {
                     let depth = ExploreDepth::parse(&s(a, "depth").unwrap_or_default())
                         .expect("validated enum");
@@ -828,7 +811,7 @@ impl State {
                             budget,
                         },
                     )?;
-                    (reuse_budget(p, b(a, "reuse"), Some(budget)), Some(budget))
+                    (p, Some(budget))
                 }
                 "skim_discover" => {
                     let within = match s(a, "in").as_deref() {
@@ -864,7 +847,7 @@ impl State {
                     } else {
                         ops::context(session, compiler, &target)?
                     };
-                    (reuse_budget(p, b(a, "reuse"), budget_arg), budget_arg)
+                    (p, budget_arg)
                 }
                 "skim_show" => (
                     session.with_nav(|ctx| show(ctx, &s(a, "targets").unwrap_or_default()))?,
@@ -982,13 +965,34 @@ impl State {
                 }
                 "skim_audit" => (ops::audit(session, b(a, "refresh"))?.packet, budget_arg),
                 other => unreachable!("tool {other} is listed but not handled"),
-            })
+            };
+            // before the reuse store and the budget, so neither holds nor cuts a value
+            let mut packet = conceal(session, packet)?;
+            if matches!(name, "skim_explore" | "skim_context") {
+                let indexed = |file: &str| {
+                    session
+                        .store
+                        .get_file(file)
+                        .ok()
+                        .flatten()
+                        .map(|f| f.content_hash)
+                };
+                packet = self.sent.lock().unwrap_or_else(|e| e.into_inner()).apply(
+                    &request_of(name, a),
+                    packet,
+                    session.generation(),
+                    b(a, "reuse"),
+                    budget,
+                    &indexed,
+                );
+            }
+            Ok((packet, budget))
         };
         match run() {
             Ok((packet, budget)) => Ok(answer(&packet, budget)),
             Err(e @ Error::Stale(_)) => Err(e),
             Err(e) => {
-                let mut message = e.to_string();
+                let mut message = conceal_error(session, e).to_string();
                 if matches!(name, "skim_explore" | "skim_context")
                     && let Some((title, generation)) = self
                         .sent

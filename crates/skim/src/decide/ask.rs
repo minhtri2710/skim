@@ -17,8 +17,9 @@ use crate::error::Error;
 use crate::review::change_radar::{Ask, ChangeCandidate};
 use crate::rules::radar::Candidate;
 use crate::rules::rule::rule_family;
-use crate::scan::secrets::{SecretOptions, is_env_file, scan_secrets};
-use crate::scan::{ScanHit, on_secret};
+use crate::scan::conceal::{Concealer, Files, holds_secret};
+use crate::scan::on_secret;
+use crate::scan::secrets::is_env_file;
 use crate::slice::source::SourceView;
 use crate::slice::target::resolve_target;
 use crate::store::Store;
@@ -67,55 +68,6 @@ impl Request {
 
 fn estimate(body: &str) -> usize {
     js::utf16_len(body).div_ceil(4)
-}
-
-fn secrets_in(text: &str) -> Vec<ScanHit> {
-    scan_secrets(
-        "system1-state",
-        text,
-        &SecretOptions {
-            severity: "error".into(),
-            allow: &[],
-        },
-    )
-}
-
-/// Whether the text holds a value the secret scanner recognizes.
-pub fn holds_secret(text: &str) -> bool {
-    !secrets_in(text).is_empty()
-}
-
-/// The text with every value the secret scanner recognizes replaced by its redaction.
-pub fn redact_secrets(text: &str) -> String {
-    let hits = secrets_in(text);
-    if hits.is_empty() {
-        return text.to_string();
-    }
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let mut spans: Vec<(usize, usize, usize, String)> = hits
-        .iter()
-        .filter_map(|h| {
-            let len = h.evidence.get("length").and_then(Value::as_f64)? as usize;
-            let shown = h
-                .evidence
-                .get("redacted")
-                .and_then(Value::as_str)?
-                .to_string();
-            Some((h.line as usize - 1, h.col as usize - 1, len, shown))
-        })
-        .collect();
-    // right to left, so earlier columns stay valid
-    spans.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-    for (line, col, len, shown) in spans {
-        let l = &lines[line];
-        let n = js::utf16_len(l);
-        lines[line] = format!(
-            "{}{shown}{}",
-            js::slice_utf16(l, 0, col),
-            js::slice_utf16(l, col + len, n)
-        );
-    }
-    lines.join("\n")
 }
 
 /// Fails unless the file may be quoted to a model: not an env file, and its real path (symbolic links resolved) inside
@@ -312,7 +264,7 @@ pub fn target_request(
         s,
         target.to_string(),
         vec![file],
-        &redact_secrets(&state),
+        &Concealer::over(ws, store)?.sent(&state)?,
         questions.to_vec(),
     )
     .map_err(Error::Other)
@@ -340,27 +292,29 @@ pub struct Item {
 
 #[allow(clippy::too_many_arguments)]
 fn item(
-    store: &Store,
-    ws: &Workspace,
+    c: &Concealer,
     s: &System1,
     id: String,
     mut files: Vec<String>,
     section: &str,
     instructions: String,
     options: Vec<String>,
-) -> Result<Item, String> {
+) -> Result<Item, Judgement> {
     files.sort();
     files.dedup();
     for f in &files {
-        quotable(ws, f)?;
+        quotable(c.ws, f)?;
     }
-    let section = redact_secrets(section);
+    unchanged(c.store, c.ws, &files).map_err(Judgement::Failed)?;
+    let section = c
+        .sent(section)
+        .map_err(|e| Judgement::Failed(e.to_string()))?;
     let identity = sha256(&format!(
         "{}\n{}\n{POLICY}\n{instructions}\n{}\n{section}{}",
         s.label(),
         s.url(),
         options.join("\n"),
-        content_hashes(store, &files)?
+        content_hashes(c.store, &files)?
     ));
     Ok(Item {
         id,
@@ -497,13 +451,15 @@ fn sections(
 /// why it is not sent: a secret finding, or a location that may not be quoted.
 pub fn finding_item(
     f: &FindingFact,
-    store: &Store,
-    ws: &Workspace,
+    concealer: &Concealer,
     source: &SourceView,
     s: &System1,
-) -> Result<Item, String> {
+) -> Result<Item, Judgement> {
+    let (store, ws) = (concealer.store, concealer.ws);
     if on_secret(f) {
-        return Err("secret findings are never sent: their source holds the value".into());
+        return Err(Judgement::Skipped(
+            "secret findings are never sent: their source holds the value".into(),
+        ));
     }
     quotable(ws, &f.location.file)?;
     let family = rule_family(&f.rule_id)?;
@@ -527,8 +483,7 @@ pub fn finding_item(
         ));
     }
     item(
-        store,
-        ws,
+        concealer,
         s,
         f.id.clone(),
         files,
@@ -559,11 +514,11 @@ fn candidate_item(
     c: &Candidate,
     id: String,
     instructions: String,
-    store: &Store,
-    ws: &Workspace,
+    concealer: &Concealer,
     source: &SourceView,
     s: &System1,
-) -> Result<Item, String> {
+) -> Result<Item, Judgement> {
+    let (store, ws) = (concealer.store, concealer.ws);
     let mut files: Vec<String> = Vec::new();
     for e in &c.evidence {
         if let Some(f) = evidence_file(e)
@@ -604,7 +559,7 @@ fn candidate_item(
         files.push(file);
         state.push_str(&format!("\n\nSource of {}:\n{code}", c.target));
     }
-    item(store, ws, s, id, files, &state, instructions, vec![])
+    item(concealer, s, id, files, &state, instructions, vec![])
 }
 
 /// The id of a candidate's relevance verdict for a goal: one verdict per candidate and goal.
@@ -722,7 +677,7 @@ pub enum Judgement {
         cached: bool,
     },
     /// Dry run: the request that would carry the item.
-    Planned(Request),
+    Planned(Box<Request>),
     /// Not sent, and why.
     Skipped(String),
     Failed(String),
@@ -785,6 +740,13 @@ impl Judgement {
     }
 }
 
+/// Why an item is not asked, unless it says more.
+impl From<String> for Judgement {
+    fn from(why: String) -> Self {
+        Judgement::Skipped(why)
+    }
+}
+
 fn se(e: crate::store::StoreError) -> Error {
     Error::Other(e.to_string())
 }
@@ -834,7 +796,7 @@ pub fn judge(
     if s.dry_run {
         for (group, r) in &planned {
             for &i in group {
-                out.insert(todo[i].id.clone(), Judgement::Planned(r.clone()));
+                out.insert(todo[i].id.clone(), Judgement::Planned(Box::new(r.clone())));
             }
         }
         return Ok(out);
@@ -889,13 +851,14 @@ pub fn judge_findings(
     ws: &Workspace,
     source: &SourceView,
 ) -> Result<HashMap<String, Judgement>, Error> {
+    let concealer = Concealer::over(ws, store)?;
     let mut skipped = HashMap::new();
     let mut todo = Vec::new();
     for f in findings {
-        match finding_item(f, store, ws, source, s) {
+        match finding_item(f, &concealer, source, s) {
             Ok(it) => todo.push(it),
             Err(why) => {
-                skipped.insert(f.id.clone(), Judgement::Skipped(why));
+                skipped.insert(f.id.clone(), why);
             }
         }
     }
@@ -912,13 +875,14 @@ pub fn judge_candidates(
     ws: &Workspace,
     source: &SourceView,
 ) -> Result<HashMap<String, Judgement>, Error> {
+    let concealer = Concealer::over(ws, store)?;
     let mut skipped = HashMap::new();
     let mut todo = Vec::new();
     for c in candidates {
-        match candidate_item(c, candidate_id(c), ANOMALY.into(), store, ws, source, s) {
+        match candidate_item(c, candidate_id(c), ANOMALY.into(), &concealer, source, s) {
             Ok(it) => todo.push(it),
             Err(why) => {
-                skipped.insert(candidate_id(c), Judgement::Skipped(why));
+                skipped.insert(candidate_id(c), why);
             }
         }
     }
@@ -937,11 +901,12 @@ pub fn judge_relevance(
     ws: &Workspace,
     source: &SourceView,
 ) -> Result<HashMap<String, Judgement>, Error> {
-    if !secrets_in(goal).is_empty() {
+    if holds_secret(goal) {
         return Err(Error::Usage(
             "--goal holds a secret value: nothing is sent".into(),
         ));
     }
+    let concealer = Concealer::over(ws, store)?;
     let mut skipped = HashMap::new();
     let mut todo = Vec::new();
     for c in candidates {
@@ -950,14 +915,13 @@ pub fn judge_relevance(
             c,
             id.clone(),
             relevance_question(goal),
-            store,
-            ws,
+            &concealer,
             source,
             s,
         ) {
             Ok(it) => todo.push(it),
             Err(why) => {
-                skipped.insert(id, Judgement::Skipped(why));
+                skipped.insert(id, why);
             }
         }
     }
@@ -988,16 +952,16 @@ fn change_item(
     c: &ChangeCandidate,
     range: &str,
     live: bool,
-    store: &Store,
-    ws: &Workspace,
+    concealer: &Concealer,
     source: &SourceView,
     s: &System1,
-) -> Result<Item, String> {
+) -> Result<Item, Judgement> {
+    let (store, ws) = (concealer.store, concealer.ws);
     let mut files: Vec<String> = Vec::new();
     for e in &c.evidence {
         if let Some(f) = change_evidence_file(e) {
             if is_env_file(f) {
-                return Err(format!("{f} is an env file: it is never sent"));
+                return Err(format!("{f} is an env file: it is never sent").into());
             }
             if live && store.get_file(f).map_err(|x| x.to_string())?.is_some() {
                 files.push(f.to_string());
@@ -1037,17 +1001,14 @@ fn change_item(
         state.push_str(&format!("\n\nSource of {}:\n{code}", c.target));
     }
     if js::utf16_len(&state) > STATE_CHAR_BUDGET {
-        return Err(format!(
-            "its evidence has more than {STATE_CHAR_BUDGET} characters"
-        ));
+        return Err(format!("its evidence has more than {STATE_CHAR_BUDGET} characters").into());
     }
     let (instructions, options) = match c.check.ask() {
         Ask::Predicate(q) => (q.to_string(), vec![]),
         Ask::Choice(q, o) => (q.to_string(), o.iter().map(|x| x.to_string()).collect()),
     };
     item(
-        store,
-        ws,
+        concealer,
         s,
         change_id(c),
         files,
@@ -1057,28 +1018,37 @@ fn change_item(
     )
 }
 
+/// The files the lines of change candidates come from.
+pub fn change_files(candidates: &[&ChangeCandidate]) -> Files {
+    candidates
+        .iter()
+        .flat_map(|c| &c.evidence)
+        .filter_map(|e| change_evidence_file(e))
+        .map(String::from)
+        .collect()
+}
+
 /// Judges change candidates (radar change --system1), keyed by change_id. live: the head is the working tree, whose
-/// files the session's index holds.
+/// files the session's index holds. The concealer has learned the secrets of both revisions.
 pub fn judge_changes(
     candidates: &[&ChangeCandidate],
     range: &str,
     live: bool,
     s: &System1,
-    store: &Store,
-    ws: &Workspace,
+    concealer: &Concealer,
     source: &SourceView,
 ) -> Result<HashMap<String, Judgement>, Error> {
     let mut skipped = HashMap::new();
     let mut todo = Vec::new();
     for c in candidates {
-        match change_item(c, range, live, store, ws, source, s) {
+        match change_item(c, range, live, concealer, source, s) {
             Ok(it) => todo.push(it),
             Err(why) => {
-                skipped.insert(change_id(c), Judgement::Skipped(why));
+                skipped.insert(change_id(c), why);
             }
         }
     }
-    let mut out = judge(todo, s, store, ws)?;
+    let mut out = judge(todo, s, concealer.store, concealer.ws)?;
     out.extend(skipped);
     Ok(out)
 }

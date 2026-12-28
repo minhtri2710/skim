@@ -1,6 +1,7 @@
 //! Infrastructure-as-code checks (src/scan/iac.ts): Dockerfiles, docker-compose, Kubernetes manifests and Terraform
 //! heuristics. Every check is its own rule id.
 
+use super::conceal::Span;
 use super::{ScanHit, basename, redact};
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
@@ -121,6 +122,8 @@ pub fn is_dockerfile(file: &str) -> bool {
 
 struct Instruction {
     line: i64,
+    /// Its last line.
+    end: i64,
     op: String,
     args: String,
 }
@@ -147,6 +150,7 @@ fn instructions(text: &str) -> Vec<Instruction> {
             if let Some(m) = skim_core::re!(r"^(\w+)\s*(.*)$", "s").exec(&text) {
                 out.push(Instruction {
                     line,
+                    end: i as i64 + 1,
                     op: js::to_upper(&m.get(1).unwrap_or_default()),
                     args: js::trim(&m.get(2).unwrap_or_default()).to_string(),
                 });
@@ -242,7 +246,7 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
             }
             "ENV" => {
                 for (key, value) in env_pairs(&ins.args) {
-                    if secret_name(&key) && !value.is_empty() && !value.starts_with('$') {
+                    if env_secret(&key, &value) {
                         let shown = redact(&value);
                         let extra = vec![
                             ("key", s(&key)),
@@ -270,6 +274,86 @@ pub fn scan_dockerfile(file: &str, text: &str) -> Vec<ScanHit> {
         out.push(hit("docker-user-root", file, line, &detail, vec![]));
     }
     out
+}
+
+/// The values the Dockerfile checks redact, where they stand: each credential of an ENV, and all arguments of a download
+/// that may hold one.
+pub fn dockerfile_secrets(text: &str, allowed: &dyn Fn(&str) -> bool) -> Vec<Span> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    starts.push(text.len());
+    let found = scan_dockerfile("Dockerfile", text);
+    let mut out = Vec::new();
+    for ins in instructions(text) {
+        let from = starts[ins.line as usize - 1];
+        let raw = text[from..starts[ins.end as usize].max(from)].trim_end();
+        let args = raw
+            .char_indices()
+            .skip_while(|(_, c)| c.is_whitespace())
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(raw.len(), |(i, _)| i);
+        let mut at = args + (raw[args..].len() - raw[args..].trim_start().len());
+        let pairs = if ins.op == "ENV" {
+            env_pairs(&ins.args)
+        } else {
+            vec![]
+        };
+        for h in found.iter().filter(|h| h.line == ins.line) {
+            if h.evidence.get("redacted") == Some(&Value::Bool(true)) {
+                out.push(Span {
+                    at: from + at..from + raw.len(),
+                    shown: h
+                        .evidence
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .map(|d| d.strip_prefix("ADD ").unwrap_or(d))
+                        .unwrap_or("...")
+                        .to_string(),
+                });
+            }
+        }
+        for (key, value) in pairs {
+            let Some(k) = raw[at..]
+                .match_indices(key.as_str())
+                .map(|(i, _)| at + i)
+                .find(|i| raw[..*i].ends_with(|c: char| c.is_whitespace()))
+            else {
+                continue;
+            };
+            let after = k + key.len();
+            let gap = raw[after..]
+                .find(|c: char| c != '=' && !c.is_whitespace())
+                .unwrap_or(0);
+            let v = after + gap;
+            let quoted = raw[v..].starts_with(['"', '\'']) && raw[v + 1..].starts_with(&value);
+            let end = if quoted {
+                v + value.len() + 2
+            } else if raw[v..].starts_with(&value) {
+                v + value.len()
+            } else {
+                // its lines were joined: up to the end of the instruction
+                raw.len()
+            };
+            let end = end.min(raw.len());
+            if env_secret(&key, &value) {
+                if !allowed(&value) {
+                    out.push(Span {
+                        at: from + v..from + end,
+                        shown: redact(&value),
+                    });
+                }
+                at = end;
+            } else {
+                at = if end == raw.len() { after } else { end };
+            }
+        }
+    }
+    out
+}
+
+/// Whether an ENV pair bakes a credential into the image.
+fn env_secret(key: &str, value: &str) -> bool {
+    secret_name(key) && !value.is_empty() && !value.starts_with('$')
 }
 
 /// Scheme and host of a URL, the only parts shown: userinfo, path, query and fragment can each hold a credential.

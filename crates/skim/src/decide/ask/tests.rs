@@ -579,8 +579,9 @@ fn change_candidates_quoting_an_env_file_are_never_sent() {
     };
     let env = candidate("was .env:1 SECRET=1");
     let fine = candidate("src/b.ts:1 export const b = 1;");
+    let concealer = Concealer::over(&r.ws, &r.store).unwrap();
     for live in [false, true] {
-        let j = judge_changes(&[&env, &fine], "a..b", live, &s, &r.store, &r.ws, &source).unwrap();
+        let j = judge_changes(&[&env, &fine], "a..b", live, &s, &concealer, &source).unwrap();
         assert_eq!(
             j[&change_id(&env)],
             Judgement::Skipped(".env is an env file: it is never sent".into())
