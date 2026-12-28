@@ -294,6 +294,111 @@ fn a_plan_made_before_another_commit_is_made_again() {
     }
 }
 
+/// A frontend holds the compiler's data of its project: it is gone before the next project is extracted and before
+/// the index is written.
+#[test]
+fn a_frontend_is_dropped_when_its_project_is_extracted() {
+    use std::cell::RefCell;
+    struct Logging<'a> {
+        db: &'a str,
+        log: RefCell<Vec<String>>,
+    }
+    struct Logged<'a> {
+        name: &'a str,
+        by: &'a Logging<'a>,
+    }
+    impl ProjectFrontend for Logged<'_> {
+        fn is_project_file(&self, file: &str) -> bool {
+            NoCodeProject.is_project_file(file)
+        }
+        fn ambient_files(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn outer_files(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn imported_files(
+            &mut self,
+            file: &str,
+            lang: &str,
+            text: &mut Option<String>,
+        ) -> Result<Vec<String>, String> {
+            NoCodeProject.imported_files(file, lang, text)
+        }
+        fn extract(
+            &mut self,
+            changed: &[String],
+            languages: &HashMap<String, Lang>,
+            emit: &mut dyn FnMut(&str, FileFacts) -> Result<(), String>,
+        ) -> Result<(), String> {
+            let mut log = self.by.log.borrow_mut();
+            log.push(format!("extract {}", self.name));
+            NoCodeProject.extract(changed, languages, emit)
+        }
+    }
+    impl Drop for Logged<'_> {
+        fn drop(&mut self) {
+            let written: i64 = rusqlite::Connection::open(self.by.db)
+                .unwrap()
+                .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+                .unwrap();
+            let mut log = self.by.log.borrow_mut();
+            log.push(format!("drop {}, {written} files written", self.name));
+        }
+    }
+    impl Frontends for Logging<'_> {
+        fn project<'a>(
+            &'a self,
+            _: &'a Workspace,
+            wp: &'a WorkspaceProject,
+            _: &[String],
+        ) -> Result<Box<dyn ProjectFrontend + 'a>, String> {
+            Ok(Box::new(Logged {
+                name: &wp.name,
+                by: self,
+            }))
+        }
+        fn resolve_lsp(
+            &self,
+            ws: &Workspace,
+            store: &Store,
+            wp: &WorkspaceProject,
+            cx: &LspContext,
+            sites: &[lsp::LspSite],
+        ) -> Result<LspOutcome, String> {
+            NoCode.resolve_lsp(ws, store, wp, cx, sites)
+        }
+    }
+    let root = TmpDir::canonical("idx-frontends");
+    std::fs::write(
+        root.join("skim.workspace.yaml"),
+        "projects: [{name: one, path: one}, {name: two, path: two}]\n",
+    )
+    .unwrap();
+    for p in ["one", "two"] {
+        std::fs::create_dir(root.join(p)).unwrap();
+        std::fs::write(root.join(p).join("a.css"), "a{}").unwrap();
+    }
+    let db = root.join("skim.db").to_string_lossy().into_owned();
+    let store = crate::store::open_database(&db).unwrap();
+    let ws = load_workspace(root.str()).unwrap();
+    let fe = Logging {
+        db: &db,
+        log: RefCell::default(),
+    };
+    let report = index_workspace(&ws, &store, &fe).unwrap();
+    assert_eq!(report.reextracted, ["one/a.css", "two/a.css"]);
+    assert_eq!(
+        *fe.log.borrow(),
+        [
+            "extract one",
+            "drop one, 0 files written",
+            "extract two",
+            "drop two, 0 files written"
+        ]
+    );
+}
+
 /// Changing the LSP server command for one language (go) invalidates only that language's files, leaving other
 /// languages (python, typescript) untouched.
 #[test]

@@ -175,7 +175,6 @@ pub struct LspContext<'a> {
 
 struct ProjectPlan<'a> {
     wp: &'a WorkspaceProject,
-    frontend: Box<dyn ProjectFrontend + 'a>,
     files: Vec<String>,
     discovered: Vec<String>,
     languages: HashMap<String, Lang>,
@@ -241,6 +240,10 @@ struct Stored {
     content_hashes: HashMap<String, String>,
     stats: HashMap<String, FileStat>,
 }
+
+/// The frontend of each project of a plan, in their order. They hold the compiler's data, so they are kept apart from
+/// the plan, which outlives them.
+type PlanFrontends<'a> = Vec<Box<dyn ProjectFrontend + 'a>>;
 
 struct Plan<'a> {
     projects: Vec<ProjectPlan<'a>>,
@@ -338,7 +341,7 @@ fn plan_project<'a>(
     wp: &'a WorkspaceProject,
     fe: &'a dyn Frontends,
     stored: &Stored,
-) -> Result<ProjectPlan<'a>, String> {
+) -> Result<(ProjectPlan<'a>, Box<dyn ProjectFrontend + 'a>), String> {
     let discovered = discover_files(ws, wp)?;
     let mut frontend = fe.project(ws, wp, &discovered)?;
     let all: Vec<String> = discovered
@@ -513,9 +516,8 @@ fn plan_project<'a>(
         .filter(|f| stored.merkle.get(*f) != merkle.get(*f))
         .cloned()
         .collect();
-    Ok(ProjectPlan {
+    let plan = ProjectPlan {
         wp,
-        frontend,
         files,
         discovered: all,
         languages,
@@ -528,10 +530,15 @@ fn plan_project<'a>(
         read,
         keys,
         facts_key,
-    })
+    };
+    Ok((plan, frontend))
 }
 
-fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<Plan<'a>, String> {
+fn plan<'a>(
+    ws: &'a Workspace,
+    store: &Store,
+    fe: &'a dyn Frontends,
+) -> Result<(Plan<'a>, PlanFrontends<'a>), String> {
     let rows = store.list_files().map_err(se)?;
     let stored = Stored {
         merkle: rows
@@ -549,9 +556,11 @@ fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<P
             .map(|s| (s.path.clone(), s))
             .collect(),
     };
-    let mut projects = Vec::new();
+    let (mut projects, mut frontends) = (Vec::new(), Vec::new());
     for p in &ws.projects {
-        projects.push(plan_project(ws, p, fe, &stored)?);
+        let (project, frontend) = plan_project(ws, p, fe, &stored)?;
+        projects.push(project);
+        frontends.push(frontend);
     }
     let current: HashSet<&String> = projects.iter().flat_map(|p| &p.files).collect();
     let mut removed: Vec<String> = rows
@@ -560,11 +569,12 @@ fn plan<'a>(ws: &'a Workspace, store: &Store, fe: &'a dyn Frontends) -> Result<P
         .filter(|f| !current.contains(f))
         .collect();
     js::sort_strings(&mut removed);
-    Ok(Plan {
+    let plan = Plan {
         projects,
         removed,
         stored: stored.stats,
-    })
+    };
+    Ok((plan, frontends))
 }
 
 fn same_stat(a: &FileStat, b: &FileStat) -> bool {
@@ -684,7 +694,8 @@ fn extract_round(
     ws: &Workspace,
     store: &Store,
     fe: &dyn Frontends,
-    pp: &mut ProjectPlan,
+    pp: &ProjectPlan,
+    frontend: &mut dyn ProjectFrontend,
     round: &[String],
     lsp_enabled: bool,
 ) -> Result<Round, String> {
@@ -699,7 +710,7 @@ fn extract_round(
     let mut staged: Vec<StagedFile> = Vec::new();
     let mut changed: Option<String> = None;
     if !lsp_enabled {
-        let extracted = pp.frontend.extract(round, &languages, &mut |file, ff| {
+        let extracted = frontend.extract(round, &languages, &mut |file, ff| {
             shown.insert(file.to_string(), ff.interface_hash.clone());
             match view.stage(file, ff)? {
                 Some(s) => {
@@ -724,7 +735,7 @@ fn extract_round(
         });
     }
     let mut facts: HashMap<String, FileFacts> = HashMap::new();
-    pp.frontend.extract(round, &languages, &mut |file, ff| {
+    frontend.extract(round, &languages, &mut |file, ff| {
         facts.insert(file.to_string(), ff);
         Ok(())
     })?;
@@ -866,7 +877,7 @@ enum Planned<'a> {
     /// Nothing differs: the report of the index as it is, with no write.
     Clean(IndexReport),
     /// Something differs, planned against this version of the index file.
-    Dirty(Plan<'a>, i64),
+    Dirty(Plan<'a>, PlanFrontends<'a>, i64),
 }
 
 /// Plans in one read snapshot, so every fact the plan compares is of one version of the index file, and finds out
@@ -880,7 +891,7 @@ fn plan_changes<'a>(
     store
         .transaction(|| -> Result<Planned<'a>, StoreError> {
             let version = store.data_version().map_err(se)?;
-            let mut p = plan(ws, store, fe)?;
+            let (mut p, frontends) = plan(ws, store, fe)?;
             let dirty = p
                 .projects
                 .iter()
@@ -889,7 +900,7 @@ fn plan_changes<'a>(
                 || !same_projects(ws, store)?
                 || !stats_to_write(&mut p).is_empty();
             if dirty {
-                return Ok(Planned::Dirty(p, version));
+                return Ok(Planned::Dirty(p, frontends, version));
             }
             let discovered = discovered_files(&p);
             let inputs_key = links_inputs_key(ws, &discovered)?;
@@ -901,7 +912,7 @@ fn plan_changes<'a>(
                 } else {
                     let links = build_links(ws, store, &discovered)?;
                     if store.meta("links").map_err(se)?.as_deref() != Some(links.key().as_str()) {
-                        return Ok(Planned::Dirty(p, version));
+                        return Ok(Planned::Dirty(p, frontends, version));
                     }
                     (links.edges.len(), links.warnings)
                 };
@@ -946,8 +957,8 @@ pub fn index_workspace(
     for _ in 0..PLAN_ATTEMPTS {
         match plan_changes(ws, store, fe)? {
             Planned::Clean(report) => return Ok(report),
-            Planned::Dirty(p, version) => {
-                if let Some(report) = write_plan(ws, store, fe, p, version)? {
+            Planned::Dirty(p, frontends, version) => {
+                if let Some(report) = write_plan(ws, store, fe, p, frontends, version)? {
                     return Ok(report);
                 }
             }
@@ -965,12 +976,14 @@ pub fn index_workspace(
 /// Extraction (TS compiler, tree-sitter, LSP IPC) and doc-comment parsing run outside the SQLite write lock so
 /// concurrent readers and writers are not blocked on long compiler/LSP work. The write transaction (BEGIN IMMEDIATE)
 /// starts only once all facts are staged, checks data_version against the plan's snapshot, and commits the staged
-/// facts, links and symbol ranks atomically.
+/// facts, links and symbol ranks atomically. Each frontend is dropped after the last round of its project, so the
+/// compiler's data of one project is not held while the next is extracted or the facts are written.
 fn write_plan(
     ws: &Workspace,
     store: &Store,
     fe: &dyn Frontends,
     mut p: Plan,
+    frontends: PlanFrontends,
     version: i64,
 ) -> Result<Option<IndexReport>, String> {
     let mut caveats: Vec<String> = Vec::new();
@@ -991,13 +1004,13 @@ fn write_plan(
         return Ok(None);
     }
     let mut staged_files: Vec<StagedFile> = Vec::new();
-    for pp in &mut p.projects {
+    for (pp, mut frontend) in p.projects.iter_mut().zip(frontends) {
         loop {
             let round = std::mem::take(&mut pp.changed);
             if round.is_empty() {
                 break;
             }
-            let r = extract_round(ws, store, fe, pp, &round, lsp_enabled)?;
+            let r = extract_round(ws, store, fe, pp, &mut *frontend, &round, lsp_enabled)?;
             if r.changed.is_some() {
                 return Ok(None);
             }
