@@ -438,6 +438,28 @@ fn a_declaration_without_a_body_has_no_unit_and_its_caller_keeps_its_evidence() 
     }
 }
 
+/// An interface method has no statement unit in Go or TS, and an index whose symbol the text does not hold there is still
+/// an error.
+#[test]
+fn interface_methods_have_no_unit_and_a_stale_index_is_an_error() {
+    for (file, text) in [
+        ("a.go", "package p\n\ntype C interface {\n\tRate() int\n}\n"),
+        ("a.ts", "export interface C {\n  Rate(): number;\n}\n"),
+    ] {
+        let p = program(&format!("interface-unit-{}", &file[2..]), file, text);
+        let view = SourceView::new(&p.ws, &p.store);
+        let method = p.symbol("C.Rate");
+        assert!(view.unit(&method).unwrap().is_none(), "{file}");
+        let mut moved = method;
+        moved.range.start_col += 1;
+        let err = view.unit(&moved).map(|_| ()).unwrap_err();
+        assert!(
+            err.to_string().starts_with("no declaration for "),
+            "{file}: {err}"
+        );
+    }
+}
+
 /// The parameters of an interface method are read however its interface is written, and an index whose symbol the text
 /// does not hold there is still an error.
 #[test]

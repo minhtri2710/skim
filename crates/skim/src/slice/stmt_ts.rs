@@ -49,11 +49,12 @@ fn within(inner: P<Node>, outer: P<Node>) -> bool {
 }
 
 /// The node whose code belongs to a symbol: the function for function-like symbols, the declaration for variables
-/// and classes, and the source file for module symbols.
-fn scope_of(sf: P<SourceFile>, symbol: &SymbolFact) -> Result<P<Node>, String> {
+/// and classes, and the source file for module symbols; None for a declaration without a body or value (an interface or
+/// abstract member, an enum member, a variable without initializer). No such node at the symbol's start is an error.
+fn scope_of(sf: P<SourceFile>, symbol: &SymbolFact) -> Result<Option<P<Node>>, String> {
     let root = sf.as_node();
     if symbol.kind == "module" {
-        return Ok(root);
+        return Ok(Some(root));
     }
     let lines = tsrs_scanner::get_ecma_line_starts(&*sf);
     let offset = tsrs_scanner::compute_position_of_line_and_utf16_character(
@@ -76,16 +77,16 @@ fn scope_of(sf: P<SourceFile>, symbol: &SymbolFact) -> Result<P<Node>, String> {
         }
     }
     visit(root, offset, &mut candidates);
-    for n in candidates {
+    for &n in &candidates {
         if is_function_like(n) && n.body().is_some() {
-            return Ok(n);
+            return Ok(Some(n));
         }
         if matches!(
             n.kind(),
             Kind::VariableDeclaration | Kind::PropertyAssignment | Kind::PropertyDeclaration
         ) && let Some(init) = initializer(n)
         {
-            return Ok(if is_function_like(init) { init } else { n });
+            return Ok(Some(if is_function_like(init) { init } else { n }));
         }
         if is_class_like(n)
             || matches!(
@@ -93,8 +94,21 @@ fn scope_of(sf: P<SourceFile>, symbol: &SymbolFact) -> Result<P<Node>, String> {
                 Kind::InterfaceDeclaration | Kind::TypeAliasDeclaration | Kind::EnumDeclaration
             )
         {
-            return Ok(n);
+            return Ok(Some(n));
         }
+    }
+    if candidates.into_iter().any(|n| {
+        is_function_like(n)
+            || matches!(
+                n.kind(),
+                Kind::MethodSignature
+                    | Kind::PropertySignature
+                    | Kind::PropertyDeclaration
+                    | Kind::VariableDeclaration
+                    | Kind::EnumMember
+            )
+    }) {
+        return Ok(None);
     }
     Err(format!(
         "no declaration for {} at {}:{}:{}; re-run skim index",
@@ -1038,12 +1052,12 @@ impl<'c> Builder<'c> {
 }
 
 /// The statement unit of a TS/JS symbol. Without a checker its statements, calls and control flow are the same, but no
-/// read or write is bound to a symbol: what needs bindings (slices, values) cannot be read from it.
+/// read or write is bound to a symbol: what needs bindings (slices, values) cannot be read from it. None for a
+/// declaration without a body or value.
 pub fn ts_unit(
     sf: P<SourceFile>,
     symbol: &SymbolFact,
     checker: Option<&mut Checker>,
-) -> Result<Unit, String> {
-    let scope = scope_of(sf, symbol)?;
-    Ok(Builder::new(sf, scope, checker).unit())
+) -> Result<Option<Unit>, String> {
+    Ok(scope_of(sf, symbol)?.map(|scope| Builder::new(sf, scope, checker).unit()))
 }
