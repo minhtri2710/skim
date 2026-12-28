@@ -2,6 +2,7 @@
 //! callers rely on in the reference's row order.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -292,6 +293,7 @@ fn to_symbol(r: &Row) -> rusqlite::Result<SymbolFact> {
         signature: r.get(9)?,
         body_hash: r.get(10)?,
         decorators: split_list(r.get(11)?),
+        concealed: r.get(12)?,
     })
 }
 
@@ -374,6 +376,7 @@ fn to_file(r: &Row) -> rusqlite::Result<FileFact> {
         language: r.get(2)?,
         content_hash: r.get(3)?,
         merkle_hash: r.get(4)?,
+        secrets: r.get::<_, i64>(5)? == 1,
     })
 }
 
@@ -472,6 +475,8 @@ impl Store {
         db.busy_handler(Some(patience(WRITE_WAIT)))?;
         // before anything is written: a database that is not ours stays as it is
         let schema = schema_of(&db)?;
+        // what is deleted leaves no bytes in the file: a replaced fact may hold a value that is a secret by now
+        db.execute_batch("PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 0")?;
         if schema == Schema::Foreign {
             return Err(not_ours(path, &schema));
         }
@@ -688,11 +693,11 @@ impl Store {
     pub fn upsert_file(&self, f: &FileFact) -> Result<()> {
         self.db
             .prepare_cached(
-                "INSERT INTO files (path, project, language, content_hash, merkle_hash) VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO files (path, project, language, content_hash, merkle_hash, secrets) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (path) DO UPDATE SET project = excluded.project, language = excluded.language,
-           content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash",
+           content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash, secrets = excluded.secrets",
             )?
-            .execute(params![f.path, f.project, f.language, f.content_hash, f.merkle_hash])?;
+            .execute(params![f.path, f.project, f.language, f.content_hash, f.merkle_hash, i64::from(f.secrets)])?;
         Ok(())
     }
 
@@ -702,12 +707,12 @@ impl Store {
     pub fn upsert_symbols(&self, symbols: &[(&SymbolFact, &str)]) -> Result<()> {
         let mut rowids = Vec::with_capacity(symbols.len());
         let mut st = self.db.prepare_cached(
-            "INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO symbols (id, kind, name, file, start_line, start_col, end_line, end_col, exported, signature, body_hash, decorators, concealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, file = excluded.file,
            start_line = excluded.start_line, start_col = excluded.start_col, end_line = excluded.end_line,
            end_col = excluded.end_col, exported = excluded.exported, signature = excluded.signature,
-           body_hash = excluded.body_hash, decorators = excluded.decorators
+           body_hash = excluded.body_hash, decorators = excluded.decorators, concealed = excluded.concealed
          RETURNING rowid",
         )?;
         for (s, _) in symbols {
@@ -724,7 +729,8 @@ impl Store {
                     i64::from(s.exported),
                     s.signature,
                     s.body_hash,
-                    s.decorators.join(",")
+                    s.decorators.join(","),
+                    s.concealed
                 ],
                 |r| r.get::<_, i64>(0),
             )?);
@@ -1389,6 +1395,104 @@ impl Store {
             .optional()?)
     }
 
+    /// The files whose stored facts hold one of these values, or whose signature had another concealed in it when
+    /// marked is set.
+    pub fn files_holding(&self, values: &[String], marked: bool) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        let mut take = |sql: &str, p: &[&str]| -> Result<()> {
+            let mut st = self.db.prepare_cached(sql)?;
+            let rows = st.query_map(rusqlite::params_from_iter(p), |r| r.get(0))?;
+            for r in rows {
+                out.insert(r?);
+            }
+            Ok(())
+        };
+        if marked {
+            take(
+                "SELECT DISTINCT file FROM symbols WHERE concealed <> ''",
+                &[],
+            )?;
+        }
+        for v in values {
+            for (table, file, columns) in [
+                ("symbols", "file", "signature || ' ' || decorators"),
+                ("edges", "prov_file", "to_id || ' ' || prov_detail"),
+                ("refs", "prov_file", "prov_detail"),
+                (
+                    "effects",
+                    "prov_file",
+                    "target || ' ' || operation || ' ' || columns || ' ' || prov_detail",
+                ),
+                ("entry_points", "prov_file", "detail || ' ' || prov_detail"),
+            ] {
+                take(
+                    &format!("SELECT DISTINCT {file} FROM {table} WHERE instr({columns}, ?1) > 0"),
+                    &[v],
+                )?;
+            }
+            take(
+                "SELECT DISTINCT s.file FROM symbol_text t JOIN symbols s ON s.rowid = t.rowid
+                 WHERE instr(t.signature || ' ' || t.doc, ?1) > 0",
+                &[&search::words(v).join(" ")],
+            )?;
+        }
+        Ok(out)
+    }
+
+    /// Whether a stored fact, finding or check result holds one of these values.
+    pub fn holds(&self, values: &[String]) -> Result<bool> {
+        if !self.files_holding(values, false)?.is_empty() {
+            return Ok(true);
+        }
+        for v in values {
+            let quoted = js::quote(v);
+            let n: i64 = self.db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM check_cache WHERE instr(results, ?1) > 0)
+                     OR EXISTS (SELECT 1 FROM findings WHERE instr(message || ' ' || evidence, ?1) > 0)",
+                [&quoted[1..quoted.len() - 1]],
+                |r| r.get(0),
+            )?;
+            if n > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Removes the findings and cached check results that hold one of these values: they are computed again.
+    pub fn forget_results(&self, values: &[String]) -> Result<()> {
+        for v in values {
+            let quoted = js::quote(v);
+            let v = &quoted[1..quoted.len() - 1];
+            self.db
+                .execute("DELETE FROM check_cache WHERE instr(results, ?1) > 0", [v])?;
+            self.db.execute(
+                "DELETE FROM findings WHERE instr(message || ' ' || evidence, ?1) > 0",
+                [v],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// See note_old_pages.
+    pub fn note_old_pages(&self) -> Result<()> {
+        note_old_pages(&self.db)
+    }
+
+    /// See remove_old_pages.
+    pub fn remove_old_pages(&self) -> Result<()> {
+        remove_old_pages(&self.db)
+    }
+
+    /// Merges the search index, which keeps the words of deleted rows until then.
+    pub fn merge_search(&self) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO symbol_text(symbol_text) VALUES ('optimize')",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn list_files(&self) -> Result<Vec<FileFact>> {
         let mut st = self
             .db
@@ -1744,7 +1848,16 @@ impl Store {
             let rows = st.query_map([], |r| {
                 let mut o = js::Object::new();
                 for (i, n) in names.iter().enumerate() {
-                    o.insert(n.clone(), cell(r.get_ref(i)?));
+                    let v = cell(r.get_ref(i)?);
+                    // what only tells of a secret is left out where there is none
+                    let none = match n.as_str() {
+                        "secrets" => v == Value::Number(0.0),
+                        "concealed" => v == Value::str(""),
+                        _ => false,
+                    };
+                    if !none {
+                        o.insert(n.clone(), v);
+                    }
                 }
                 Ok(Value::Object(o))
             })?;
@@ -1846,6 +1959,48 @@ fn not_ours(path: &str, schema: &Schema) -> StoreError {
     })
 }
 
+/// Notes, in the transaction that replaces what may hold a secret, that its old pages are still to be removed.
+fn note_old_pages(db: &Connection) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('old_pages', '1')",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Removes the old pages noted: copies the log into the file, over them, and empties it. While another process reads
+/// an older state, or when no more files can be opened, they stay and the next index run tries again. No error, as
+/// what was committed is sound. Over a connection of its own, which does not wait.
+fn remove_old_pages(db: &Connection) -> Result<()> {
+    let noted: Option<i64> = db
+        .query_row("SELECT 1 FROM meta WHERE key = 'old_pages'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if noted.is_none() {
+        return Ok(());
+    }
+    if let Some(path) = db.path().filter(|p| !p.is_empty()) {
+        let own = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        );
+        let emptied = own.and_then(|own| {
+            own.busy_timeout(Duration::ZERO)?;
+            own.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
+        if !matches!(emptied, Ok(0)) {
+            return Ok(());
+        }
+    }
+    db.execute("DELETE FROM meta WHERE key = 'old_pages'", [])?;
+    Ok(())
+}
+
 /// Gives an empty database the schema, and empties the index of another build for it: its facts are read from the
 /// sources again. In one transaction, so that another process sees the old index or the new one, and one that waited
 /// for the lock finds the work done.
@@ -1878,6 +2033,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
                         [g],
                     )?;
                 }
+                note_old_pages(db)?;
             }
         }
         Ok(schema == Schema::OtherBuild)
@@ -1886,6 +2042,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
         Ok(emptied) => {
             db.execute_batch("COMMIT")?;
             if emptied {
+                remove_old_pages(db)?;
                 say("the index was made by another skim build and is rebuilt from the sources");
             }
             Ok(())

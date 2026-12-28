@@ -1066,6 +1066,7 @@ pub fn sql_file_facts(file: &str, text: &str) -> SqlFileFacts {
         signature: String::new(),
         body_hash: String::new(),
         decorators: vec![],
+        concealed: String::new(),
     }];
     for Def { def, range, bodies } in defs.into_values() {
         let mut decorators: Vec<String> = Vec::new();
@@ -1094,6 +1095,7 @@ pub fn sql_file_facts(file: &str, text: &str) -> SqlFileFacts {
             ),
             body_hash: sha256(&bodies.join("\n")),
             decorators,
+            concealed: String::new(),
         });
     }
     SqlFileFacts {

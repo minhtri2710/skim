@@ -11,7 +11,9 @@ CREATE TABLE files (
   project TEXT NOT NULL REFERENCES projects(name) ON DELETE CASCADE,
   language TEXT NOT NULL,
   content_hash TEXT NOT NULL,
-  merkle_hash TEXT NOT NULL
+  merkle_hash TEXT NOT NULL,
+  -- whether its text holds a value that answers conceal, never which: only such files are read for their values
+  secrets INTEGER NOT NULL CHECK (secrets IN (0,1))
 ) STRICT;
 CREATE INDEX files_project ON files(project);
 
@@ -60,7 +62,9 @@ CREATE TABLE symbols (
   signature TEXT NOT NULL,
   body_hash TEXT NOT NULL,
   -- comma-separated decorator, annotation or attribute names
-  decorators TEXT NOT NULL
+  decorators TEXT NOT NULL,
+  -- '' or, where a secret was concealed in the signature, SymbolFact::signature_mark of what it was: only compared
+  concealed TEXT NOT NULL
 ) STRICT;
 CREATE INDEX symbols_file ON symbols(file);
 CREATE INDEX symbols_name ON symbols(name);

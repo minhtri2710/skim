@@ -5,14 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::blast::git::remove_revisions;
 use crate::lang::{
     self, Lang,
     layout::{PackageGroup, PackageLayout},
 };
 use crate::link::{Links, build_links, links_inputs_key};
 use crate::manifests::ManifestIndex;
+use crate::scan::conceal::{Concealer, Files, Learnt, policy};
 use crate::store::search::doc_comment;
-use crate::store::{FileStat, SCHEMA_VERSION, Store, StoreError};
+use crate::store::{FileStat, SCHEMA_VERSION, Store, StoreError, open_readonly};
 use crate::workspace::{Workspace, WorkspaceProject, discover_files};
 use crate::{fsx, lsp, npath};
 use skim_core::js::{self, Value};
@@ -23,7 +25,7 @@ use skim_core::model::{
 };
 
 /// Bump when extraction output changes for unchanged input, so every file is re-extracted once.
-pub const EXTRACTOR_VERSION: i64 = 26;
+pub const EXTRACTOR_VERSION: i64 = 27;
 const LOCKFILES: &[&str] = &[
     "package-lock.json",
     "bun.lock",
@@ -249,6 +251,8 @@ struct Plan<'a> {
     projects: Vec<ProjectPlan<'a>>,
     removed: Vec<String>,
     stored: HashMap<String, FileStat>,
+    /// The stored content hash of every file, and whether that text holds a secret.
+    rows: HashMap<String, (String, bool)>,
 }
 
 fn se(e: StoreError) -> String {
@@ -323,10 +327,11 @@ fn global_salt(
     // server binary only invalidates files of that language, while keeping the empty slot in the global salt
     // format identical to the LSP-off baseline.
     let json = format!(
-        "[[{}],{SCHEMA_VERSION},{EXTRACTOR_VERSION},{},{},{},{},{},{},[{}]]",
+        "[[{}],{SCHEMA_VERSION},{EXTRACTOR_VERSION},{},{},{},{},{},{},{},[{}]]",
         outer.join(","),
         js::quote(TS_VERSION),
         js::quote(GRAMMAR_VERSION),
+        js::quote(&policy(ws)),
         ws.config.get("effects").to_json(),
         ws.config.get("entryPoints").to_json(),
         ws.config.get("exoticRequireStrings").to_json(),
@@ -573,6 +578,10 @@ fn plan<'a>(
         projects,
         removed,
         stored: stored.stats,
+        rows: rows
+            .into_iter()
+            .map(|f| (f.path, (f.content_hash, f.secrets)))
+            .collect(),
     };
     Ok((plan, frontends))
 }
@@ -672,6 +681,7 @@ struct StagedFile {
     language: String,
     content_hash: String,
     merkle_hash: String,
+    secrets: bool,
     facts: FileFacts,
     docs: Vec<String>,
 }
@@ -698,6 +708,7 @@ fn extract_round(
     frontend: &mut dyn ProjectFrontend,
     round: &[String],
     lsp_enabled: bool,
+    learnt: &Learnt,
 ) -> Result<Round, String> {
     let languages = pp.languages.clone();
     let view = PlanView {
@@ -705,6 +716,7 @@ fn extract_round(
         languages: &languages,
         content_hashes: &pp.content_hashes,
         merkle: &pp.merkle,
+        learnt,
     };
     let mut shown: HashMap<String, Option<String>> = HashMap::new();
     let mut staged: Vec<StagedFile> = Vec::new();
@@ -898,6 +910,7 @@ fn plan_changes<'a>(
                 .any(|pp| !pp.changed.is_empty() || !pp.moved.is_empty())
                 || !p.removed.is_empty()
                 || !same_projects(ws, store)?
+                || store.meta("concealing")?.as_deref() != Some(policy(ws).as_str())
                 || !stats_to_write(&mut p).is_empty();
             if dirty {
                 return Ok(Planned::Dirty(p, frontends, version));
@@ -910,7 +923,8 @@ fn plan_changes<'a>(
                 if cached_clean && let Some(warnings) = stored_link_warnings(store)? {
                     (stored_link_count(store)?, warnings)
                 } else {
-                    let links = build_links(ws, store, &discovered)?;
+                    let concealer = Concealer::over(ws, store).map_err(|e| e.to_string())?;
+                    let links = build_links(ws, store, &discovered, &concealer)?;
                     if store.meta("links").map_err(se)?.as_deref() != Some(links.key().as_str()) {
                         return Ok(Planned::Dirty(p, frontends, version));
                     }
@@ -954,9 +968,19 @@ pub fn index_workspace(
     store: &Store,
     fe: &dyn Frontends,
 ) -> Result<IndexReport, String> {
+    // what an earlier run had to leave
+    store.remove_old_pages().map_err(se)?;
     for _ in 0..PLAN_ATTEMPTS {
         match plan_changes(ws, store, fe)? {
-            Planned::Clean(report) => return Ok(report),
+            Planned::Clean(report) => {
+                // an index built elsewhere and put in place, or a revision that was still built at the last run
+                if store.meta("revisions").map_err(se)?.as_deref() != Some(policy(ws).as_str())
+                    && forget_revisions(ws, store, &[])?
+                {
+                    store.set_meta("revisions", &policy(ws)).map_err(se)?;
+                }
+                return Ok(report);
+            }
             Planned::Dirty(p, frontends, version) => {
                 if let Some(report) = write_plan(ws, store, fe, p, frontends, version)? {
                     return Ok(report);
@@ -967,6 +991,165 @@ pub fn index_workspace(
     Err(format!(
         "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them"
     ))
+}
+
+/// What a run knows of the secrets of the files it plans.
+struct Secrets {
+    learnt: Learnt,
+    /// Values of the files whose text changed that a stored fact or result may hold from when they were none.
+    fresh: Vec<String>,
+    /// Files to extract again though nothing they depend on changed: they hold a fresh value, or the mark of one that
+    /// may be gone. Found once per plan.
+    again: BTreeSet<String>,
+}
+
+impl Secrets {
+    /// Reads the files whose text is new and those that hold a secret; None when one no longer has the planned text.
+    fn of_plan(ws: &Workspace, store: &Store, p: &Plan) -> Result<Option<Secrets>, String> {
+        let same = store.meta("concealing").map_err(se)?.as_deref() == Some(policy(ws).as_str());
+        let of = || p.projects.iter().flat_map(|pp| &pp.content_hashes);
+        let edited = |f: &str, hash: &str| p.rows.get(f).is_none_or(|(h, _)| h != hash);
+        let read: Vec<(String, String)> = of()
+            .filter(|(f, hash)| !same || edited(f, hash) || p.rows[*f].1)
+            .map(|(f, hash)| (f.clone(), hash.clone()))
+            .collect();
+        let Some(learnt) = Learnt::read(ws, &read)? else {
+            return Ok(None);
+        };
+        let mut out = Secrets {
+            learnt,
+            fresh: Vec::new(),
+            again: BTreeSet::new(),
+        };
+        // else every file is extracted
+        if same && !p.rows.is_empty() {
+            let now: HashMap<&String, &String> = of().collect();
+            let lost = p
+                .rows
+                .iter()
+                .any(|(f, (hash, secrets))| *secrets && now.get(f) != Some(&hash));
+            let names = Concealer::over(ws, store)?;
+            for (f, _) in read.iter().filter(|(f, hash)| edited(f, hash)) {
+                for v in out.learnt.values(f) {
+                    if !out.fresh.contains(v) && !names.is_name(v)? {
+                        out.fresh.push(v.clone());
+                    }
+                }
+            }
+            out.again = store.files_holding(&out.fresh, lost).map_err(se)?;
+        }
+        Ok(Some(out))
+    }
+}
+
+/// Conceals what was extracted, once every name it holds is known.
+fn conceal_staged<'a>(
+    ws: &'a Workspace,
+    store: &'a Store,
+    p: &Plan,
+    learnt: Learnt,
+    staged: &mut [StagedFile],
+) -> Result<Concealer<'a>, String> {
+    let files = p.projects.iter().flat_map(|pp| &pp.files);
+    let mut c = Concealer::storing(ws, store, files, learnt)?;
+    for s in staged.iter().flat_map(|f| &f.facts.symbols) {
+        c.names.insert(s.name.clone());
+        if let Some((_, qualified)) = s.id.split_once('#') {
+            c.names.insert(qualified.to_string());
+        }
+    }
+    // most texts are few and stand in many files
+    let mut seen: HashMap<String, Option<String>> = HashMap::new();
+    for f in staged {
+        conceal_facts(&c, f, &mut seen)?;
+    }
+    Ok(c)
+}
+
+fn conceal_facts(
+    c: &Concealer,
+    f: &mut StagedFile,
+    seen: &mut HashMap<String, Option<String>>,
+) -> Result<(), String> {
+    let own = Files::from([f.file.clone()]);
+    let mut hide = |s: &mut String| -> Result<bool, String> {
+        if s.is_empty() {
+            return Ok(false);
+        }
+        let shown = if f.secrets {
+            Some(c.text(s, &own)?).filter(|t| t != s)
+        } else if let Some(t) = seen.get(s) {
+            t.clone()
+        } else {
+            let t = Some(c.text(s, &own)?).filter(|t| t != s);
+            seen.insert(s.clone(), t.clone());
+            t
+        };
+        let hidden = shown.is_some();
+        if let Some(t) = shown {
+            *s = t;
+        }
+        Ok(hidden)
+    };
+    for s in &mut f.facts.symbols {
+        let mark = SymbolFact::signature_mark(&s.signature);
+        if hide(&mut s.signature)? {
+            s.concealed = mark;
+        }
+        for d in &mut s.decorators {
+            hide(d)?;
+        }
+    }
+    for d in &mut f.docs {
+        hide(d)?;
+    }
+    for e in &mut f.facts.edges {
+        if e.to_id.starts_with("ext:") || e.to_id.starts_with("unresolved:") {
+            hide(&mut e.to_id)?;
+        }
+        hide(&mut e.provenance.detail)?;
+    }
+    for r in &mut f.facts.refs {
+        hide(&mut r.provenance.detail)?;
+    }
+    for e in &mut f.facts.effects {
+        for s in [&mut e.target, &mut e.operation, &mut e.provenance.detail]
+            .into_iter()
+            .chain(&mut e.columns)
+        {
+            hide(s)?;
+        }
+    }
+    for e in &mut f.facts.entry_points {
+        hide(&mut e.detail)?;
+        hide(&mut e.provenance.detail)?;
+    }
+    Ok(())
+}
+
+/// Removes the revision indexes beside the live index that may hold a secret: all of them when they were made under
+/// another policy, else those with one of these values. True when none is left of another policy.
+fn forget_revisions(ws: &Workspace, store: &Store, values: &[String]) -> Result<bool, String> {
+    let live = store.db.path().map(Path::new);
+    let Some(dir) = live
+        .filter(|p| p.file_name().is_some_and(|n| n == "skim.db"))
+        .and_then(Path::parent)
+    else {
+        return Ok(false);
+    };
+    if store.meta("revisions").map_err(se)?.as_deref() != Some(policy(ws).as_str()) {
+        return Ok(remove_revisions(dir, |_| true));
+    }
+    if !values.is_empty() {
+        remove_revisions(dir, |path| {
+            let holding = open_readonly(&path.to_string_lossy())
+                .ok()
+                .flatten()
+                .and_then(|s| s.holds(values).ok());
+            holding != Some(false)
+        });
+    }
+    Ok(true)
 }
 
 /// Writes a plan made at the given version of the index file; None when another connection committed since, or when
@@ -1003,6 +1186,15 @@ fn write_plan(
     if store.data_version().map_err(se)? != version {
         return Ok(None);
     }
+    let Some(secrets) = Secrets::of_plan(ws, store, &p)? else {
+        return Ok(None);
+    };
+    for pp in &mut p.projects {
+        let more = pp.files.iter().filter(|f| secrets.again.contains(*f));
+        let round: BTreeSet<String> = pp.changed.iter().chain(more).cloned().collect();
+        pp.changed = round.into_iter().collect();
+        js::sort_strings(&mut pp.changed);
+    }
     let mut staged_files: Vec<StagedFile> = Vec::new();
     for (pp, mut frontend) in p.projects.iter_mut().zip(frontends) {
         loop {
@@ -1010,7 +1202,16 @@ fn write_plan(
             if round.is_empty() {
                 break;
             }
-            let r = extract_round(ws, store, fe, pp, &mut *frontend, &round, lsp_enabled)?;
+            let r = extract_round(
+                ws,
+                store,
+                fe,
+                pp,
+                &mut *frontend,
+                &round,
+                lsp_enabled,
+                &secrets.learnt,
+            )?;
             if r.changed.is_some() {
                 return Ok(None);
             }
@@ -1029,6 +1230,9 @@ fn write_plan(
             pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
         }
     }
+    let renewed = secrets.fresh;
+    let concealer = conceal_staged(ws, store, &p, secrets.learnt, &mut staged_files)?;
+    let old_revisions = forget_revisions(ws, store, &renewed)?;
     let stats = stats_to_write(&mut p);
     let discovered = discovered_files(&p);
     let inputs_key = links_inputs_key(ws, &discovered)?;
@@ -1092,12 +1296,21 @@ fn write_plan(
         }
         // links span services and re-extracting a file removes the link edges of its symbols: rebuilt from the
         // stored facts whenever anything was written
-        let l = build_links(ws, store, &discovered)?;
+        let l = build_links(ws, store, &discovered, &concealer)?;
         let key = l.key();
         relinked = store.meta("links")?.as_deref() != Some(key.as_str());
         store.replace_links(&l.services, &l.routes, &l.edges)?;
         store.set_meta("links", &key)?;
         store.set_meta("links_inputs", &inputs_key)?;
+        store.set_meta("concealing", &policy(ws))?;
+        if old_revisions {
+            store.set_meta("revisions", &policy(ws))?;
+        }
+        if !renewed.is_empty() {
+            store.forget_results(&renewed)?;
+            store.merge_search()?;
+            store.note_old_pages()?;
+        }
         store.set_meta("links_warnings", &encode_warnings(&l.warnings))?;
         let facts_changed = !p.removed.is_empty()
             || relinked
@@ -1114,6 +1327,7 @@ fn write_plan(
         return Ok(None);
     }
     written.map_err(se)?;
+    store.remove_old_pages().map_err(se)?;
     let links = links.unwrap();
     Ok(Some(report_of(
         store,
@@ -1133,6 +1347,7 @@ struct PlanView<'a> {
     languages: &'a HashMap<String, Lang>,
     content_hashes: &'a HashMap<String, String>,
     merkle: &'a HashMap<String, String>,
+    learnt: &'a Learnt,
 }
 
 impl PlanView<'_> {
@@ -1153,7 +1368,11 @@ impl PlanView<'_> {
             }
             text
         };
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text
+            .lines()
+            .enumerate()
+            .map(|(i, l)| self.learnt.line(file, i + 1, l))
+            .collect();
         let docs: Vec<String> = ff
             .symbols
             .iter()
@@ -1176,6 +1395,7 @@ impl PlanView<'_> {
             language: self.languages[file].to_string(),
             content_hash: self.content_hashes[file].clone(),
             merkle_hash: self.merkle[file].clone(),
+            secrets: self.learnt.holds(file),
             facts: ff,
             docs,
         }))
@@ -1189,6 +1409,7 @@ fn write_staged(store: &Store, s: &StagedFile) -> Result<(), StoreError> {
         language: s.language.clone(),
         content_hash: s.content_hash.clone(),
         merkle_hash: s.merkle_hash.clone(),
+        secrets: s.secrets,
     })?;
     let symbols: Vec<(&SymbolFact, &str)> = s
         .facts

@@ -401,3 +401,387 @@ fn radar_change_sends_a_model_no_secret_of_either_revision() {
     );
     check(&state, "a commit");
 }
+
+/// The words the search index makes of a value.
+fn searched(value: &str) -> String {
+    skim::store::search::words(value).join(" ")
+}
+
+/// Every file under .skim, also the log of an open index, without these values.
+fn unstored(fx: &Fixture, values: &[&str], when: &str) {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out)
+            } else {
+                out.push(p)
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&fx.root.join(".skim"), &mut files);
+    assert!(files.iter().any(|f| f.ends_with("skim.db")), "{when}");
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for v in values {
+            assert!(
+                !text.contains(v) && !text.contains(&searched(v)),
+                "{when}: {} holds {v}",
+                f.display()
+            );
+        }
+    }
+}
+
+fn symbol(fx: &Fixture, id: &str) -> skim_core::model::SymbolFact {
+    let path = fx.root.join(".skim/skim.db");
+    let store = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    store.get_symbol(id).unwrap().unwrap()
+}
+
+/// A constant, files that carry and quote its value, and a comment.
+fn carried(fx: &Fixture, value: &str) {
+    write_file(
+        &fx.root,
+        "src/keys.ts",
+        &format!(
+            "/** Was token = \"{OLD}\" before. */\nexport const apiToken = \"{value}\";\nexport function ask() {{ return fetch(\"https://h/x?k={value}\"); }}\n"
+        ),
+    );
+    write_file(
+        &fx.root,
+        "src/use.ts",
+        "import { apiToken } from \"./keys\";\nexport const again = apiToken;\n",
+    );
+}
+
+#[test]
+fn no_file_of_the_index_holds_a_recognized_secret() {
+    let fx = project();
+    carried(&fx, LOCAL);
+    fx.commit_all();
+    write_file(&fx.root, "src/more.ts", "export const more = 1;\n");
+    let fine = |r: &support::Run, line: &str| {
+        assert!(!r.stderr.contains("skim: "), "{line}: {}", r.stderr)
+    };
+    for line in [
+        "index",
+        "check",
+        "review",
+        "blast --base HEAD",
+        "radar change --base HEAD",
+        "ci --base HEAD",
+    ] {
+        let args: Vec<&str> = line.split(' ').collect();
+        fine(&skim(&fx.root, &args), line);
+        unstored(&fx, &ALL, line);
+    }
+    // while the index is open its log is there
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let mut explore = |query: &str| {
+        let a = mcp.call("skim_explore", json!({"query": query}));
+        assert!(!Mcp::is_error(&a) && !Mcp::text(&a).is_empty(), "{a}");
+    };
+    explore("ask");
+    write_file(
+        &fx.root,
+        "src/old.ts",
+        &format!("export const oldSecret = \"{OLD}\";\n"),
+    );
+    explore("oldSecret");
+    unstored(&fx, &ALL, "an open index");
+}
+
+#[test]
+fn a_value_that_becomes_a_secret_leaves_what_was_stored_of_it() {
+    let fx = project();
+    let value = "Tb6Yq1Rm8Wd3Kz5Hs9Lf";
+    write_file(
+        &fx.root,
+        "src/keys.ts",
+        &format!("export const plain = \"{value}\";\n"),
+    );
+    write_file(
+        &fx.root,
+        "src/quote.ts",
+        &format!("/** Like {value} here. */\nexport const quote = \"{value}\";\n"),
+    );
+    fx.commit_all();
+    skim(&fx.root, &["blast", "--base", "HEAD"]);
+    assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(value));
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let mut explore = |query: &str| {
+        let a = mcp.call("skim_explore", json!({"query": query}));
+        assert!(!Mcp::is_error(&a) && !Mcp::text(&a).is_empty(), "{a}");
+    };
+    explore("quote");
+    write_file(
+        &fx.root,
+        "src/keys.ts",
+        &format!("export const apiToken = \"{value}\";\n"),
+    );
+    explore("quote");
+    unstored(&fx, &[value], "after the rename");
+    skim(&fx.root, &["blast", "--base", "HEAD"]);
+    unstored(&fx, &[value], "a revision where it was none");
+}
+
+/// The old pages stay while a process reads them, and go with the next run after that, though the process is open.
+#[test]
+fn old_pages_another_process_read_are_removed_by_the_next_run() {
+    let fx = project();
+    let value = "Tb6Yq1Rm8Wd3Kz5Hs9Lf";
+    let declare = |name: &str| {
+        write_file(
+            &fx.root,
+            "src/keys.ts",
+            &format!("export const {name} = \"{value}\";\n"),
+        );
+    };
+    let index = || {
+        let r = skim(&fx.root, &["index"]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    };
+    declare("plain");
+    index();
+    // an open process: else the last one to close the index removes them
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let a = mcp.call("skim_explore", json!({"query": "plain"}));
+    assert!(!Mcp::is_error(&a), "{a}");
+    let path = fx.root.join(".skim/skim.db");
+    let reader = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    reader
+        .transaction(|| {
+            assert!(reader.get_symbol("src/keys.ts#plain")?.is_some());
+            declare("apiToken");
+            index();
+            // a file just edited is noted anew by each run: wait, so that the run after the reader has nothing to write
+            std::thread::sleep(std::time::Duration::from_millis(
+                skim::index::RACY_MS as u64 + 500,
+            ));
+            index();
+            index();
+            assert!(reader.get_symbol("src/keys.ts#plain")?.is_some());
+            Ok::<_, skim::store::StoreError>(())
+        })
+        .unwrap();
+    index();
+    unstored(&fx, &[value], "after the reader");
+    drop(reader);
+    mcp.finish();
+}
+
+#[test]
+fn another_secret_is_another_signature_also_where_it_is_only_carried() {
+    let fx = project();
+    carried(&fx, LOCAL);
+    fx.commit_all();
+    // the same first characters and length: both are shown as one text
+    let other = "c3bLWr5yT8kQe4Zn7VdS";
+    carried(&fx, other);
+    let r = skim(&fx.root, &["blast", "--base", "HEAD", "--json"]);
+    clean(&r.stdout, "blast");
+    assert!(!r.stdout.contains(other), "{}", r.stdout);
+    let (b, h) = {
+        let base = std::fs::read_dir(fx.root.join(".skim"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("base-")
+            })
+            .unwrap();
+        let base = skim::store::open_readonly(base.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        (
+            base.get_symbol("src/use.ts#again").unwrap().unwrap(),
+            symbol(&fx, "src/use.ts#again"),
+        )
+    };
+    assert_eq!(b.signature, h.signature);
+    assert!(!b.same_signature(&h) && !b.concealed.is_empty());
+    for (mark, what) in [(&b.concealed, "base"), (&h.concealed, "head")] {
+        for line in [
+            "blast --base HEAD --json",
+            "outline src/use.ts --json",
+            "review --json",
+        ] {
+            let r = skim(&fx.root, &line.split(' ').collect::<Vec<_>>());
+            assert!(
+                !r.stdout.contains(&mark[..12]),
+                "{line} prints the mark of {what}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_mark_outlives_the_file_that_declared_the_value() {
+    let fx = project();
+    carried(&fx, LOCAL);
+    skim(&fx.root, &["index"]);
+    let mark = symbol(&fx, "src/use.ts#again").concealed;
+    assert!(!mark.is_empty());
+    std::fs::remove_file(fx.root.join("src/keys.ts")).unwrap();
+    skim(&fx.root, &["index"]);
+    assert_eq!(symbol(&fx, "src/use.ts#again").concealed, "");
+    unstored(&fx, &[&mark[..12]], "after the file is gone");
+}
+
+#[test]
+fn stored_text_follows_the_allow_list() {
+    let fx = project();
+    carried(&fx, LOCAL);
+    let signature = || {
+        let r = skim(&fx.root, &["index"]);
+        assert!(!r.stderr.contains("skim: "), "{}", r.stderr);
+        symbol(&fx, "src/use.ts#again").signature
+    };
+    assert!(!signature().contains(LOCAL));
+    write_file(
+        &fx.root,
+        ".skim-rules.yaml",
+        &format!("secrets:\n  allow: [\"^{LOCAL}$\"]\n"),
+    );
+    assert!(signature().contains(LOCAL));
+    std::fs::remove_file(fx.root.join(".skim-rules.yaml")).unwrap();
+    assert!(!signature().contains(LOCAL));
+    unstored(&fx, &ALL, "after the allowance is gone");
+}
+
+#[test]
+fn revision_indexes_of_another_build_are_removed_but_nothing_else() {
+    let fx = project();
+    let dir = fx.root.join(".skim");
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = "a".repeat(40);
+    let dead = {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        c.wait().unwrap();
+        c.id()
+    };
+    let gone = [
+        format!("base-{key}.db"),
+        format!("head-{key}.db"),
+        format!("base-{key}.db.{dead}-0.partial"),
+    ];
+    let kept = [
+        format!("base-{key}.db.{}-0.partial", std::process::id()),
+        "notes.db".into(),
+        format!("base-{key}.txt"),
+    ];
+    for f in gone.iter().chain(&kept) {
+        std::fs::write(dir.join(f), LOCAL).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("notes.db"), dir.join("head-link.db")).unwrap();
+    skim(&fx.root, &["index"]);
+    for f in &gone {
+        assert!(!dir.join(f).exists(), "{f}");
+    }
+    for f in kept.iter().map(String::as_str).chain(["head-link.db"]) {
+        assert!(dir.join(f).exists(), "{f}");
+    }
+}
+
+/// A URL under a key that names a credential is an endpoint: its calls keep their host and their route.
+#[test]
+fn an_endpoint_under_a_credential_key_keeps_its_link() {
+    let fx = project();
+    let w = |f: &str, t: &str| write_file(&fx.root, f, t);
+    w(
+        "orders/package.json",
+        "{\"name\":\"orders\",\"dependencies\":{\"express\":\"4\"}}",
+    );
+    w(
+        "orders/src/s.ts",
+        "import express from \"express\";\nconst app = express();\napp.get(\"/api/orders/:id\", (q, r) => r.send(\"x\"));\n",
+    );
+    let urls = [
+        "http://orders:8080/api/orders/7",
+        "https://orders:8443/api/orders/latest",
+        "http://orders.internal/api/orders/list?limit=20&sort=created",
+        "/api/orders/latest-items",
+        "/api/orders/7?limit=20&sort=created",
+    ];
+    let mut text = String::from("import requests\nORDER_TOKEN_URL = \"/api/orders/latest\"\n");
+    for (i, u) in urls.iter().enumerate() {
+        for key in ["authUrl", "tokenEndpoint", "apiKeyUrl"] {
+            text += &format!(
+                "def {key}_{i}():\n    {key} = \"{u}\"\n    return requests.get(\"{u}\", {key}=\"{u}\")\n"
+            );
+        }
+    }
+    text += "def part(id):\n    return requests.get(f\"http://orders:8080/api/orders/{id}\", token_url=\"/api/orders/latest\")\n";
+    w("web/c.py", &text);
+    let r = skim(&fx.root, &["index"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let path = fx.root.join(".skim/skim.db");
+    let store = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let dump = store.dump().unwrap().to_json();
+    let dump: Value = serde_json::from_str(&dump).unwrap();
+    let of = |table: &str, id: &str, key: &str, column: &str| -> Vec<String> {
+        dump[table]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r[key] == id)
+            .map(|r| r[column].as_str().unwrap().to_string())
+            .collect()
+    };
+    let route = "route:orders GET /api/orders/{}".to_string();
+    let linked = |id: &str| of("edges", id, "from_id", "to_id").contains(&route);
+    for (i, u) in urls.iter().enumerate() {
+        for key in ["authUrl", "tokenEndpoint", "apiKeyUrl"] {
+            let id = format!("web/c.py#{key}_{i}");
+            assert_eq!(of("effects", &id, "symbol_id", "target"), [*u], "{id}");
+            assert!(linked(&id), "{id} {u}");
+        }
+    }
+    assert!(linked("web/c.py#part"));
+}
+
+/// An answer that shows what was concealed when it was stored says so, another answer does not.
+#[test]
+fn an_answer_with_stored_redactions_says_so() {
+    let fx = project();
+    carried(&fx, LOCAL);
+    let told = |out: &str| out.matches("secret values are redacted").count();
+    for (line, shown) in [
+        ("outline src/keys.ts", true),
+        ("outline src/use.ts", true),
+        ("surface", true),
+        ("check", true),
+        ("outline src/old.ts", false),
+        ("deps src/use.ts", false),
+    ] {
+        for json in [&[][..], &["--json"]] {
+            let args: Vec<&str> = line.split(' ').chain(json.iter().copied()).collect();
+            let out = skim(&fx.root, &args).stdout;
+            assert_eq!(out.contains(" chars]"), shown, "{args:?} {out}");
+            assert_eq!(told(&out), usize::from(shown), "{args:?} {out}");
+        }
+    }
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    for (file, shown) in [("src/use.ts", true), ("src/old.ts", false)] {
+        let r = mcp.call("skim_explore", json!({ "query": file }));
+        assert!(!Mcp::is_error(&r), "{r}");
+        assert_eq!(told(&r.to_string()) > 0, shown, "{r}");
+    }
+    mcp.finish();
+}

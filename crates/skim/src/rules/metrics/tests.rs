@@ -23,6 +23,7 @@ fn sym(text: &str, id: &str, kind: &str, needle: &str) -> SymbolFact {
         signature: String::new(),
         body_hash: String::new(),
         decorators: vec![],
+        concealed: String::new(),
     }
 }
 

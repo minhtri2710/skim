@@ -1188,7 +1188,7 @@ pub fn pattern_findings(
         Value::str(TS_VERSION),
         Value::str(GRAMMAR_VERSION),
     ]);
-    let mut cache = CheckCache::new(store, "pattern", &settings)?;
+    let mut cache = CheckCache::new(ws, store, "pattern", &settings)?;
     let mut catalog: Option<Rc<Catalog>> = None;
     let mut syntax_projects: HashMap<String, Rc<SyntaxProject>> = HashMap::new();
     let mut out: Vec<FindingFact> = Vec::new();
@@ -1310,16 +1310,19 @@ pub fn pattern_findings(
     })
 }
 
+/// Whether a pattern rule names values that are secrets.
+pub fn redacts(rule: &Value) -> bool {
+    field(rule, "redact")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+}
+
 /// The rules that redact what they match, on or not, without their type conditions: a literal is concealed by its form.
 pub fn redacting_rules(config: &RulesConfig) -> Result<Vec<CompiledRule>, String> {
     builtin_patterns()
         .iter()
         .chain(config.get("patterns").as_array().unwrap_or_default())
-        .filter(|r| {
-            field(r, "redact")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty())
-        })
+        .filter(|r| redacts(r))
         .map(|r| {
             let mut c = compile_pattern_rule(r)?;
             for w in &mut c.wheres {

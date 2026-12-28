@@ -9,7 +9,7 @@ use crate::git::{GitError, Hardened, Repo, git, git_with, try_git};
 use crate::npath;
 use crate::slice::graph::CallGraph;
 use crate::store::{SKIM_DIR, Store, open_database, open_readonly};
-use crate::workspace::{Workspace, load_workspace};
+use crate::workspace::{Concealing, Workspace, load_workspace};
 use skim_core::js;
 use skim_core::model::sha256;
 
@@ -820,8 +820,9 @@ fn inputs_key(ws: &Workspace, repo: &Repo) -> String {
         })
         .collect();
     sha256(&format!(
-        "{}|{}|{}|{}|{}|{exe}|{}",
+        "{}|{}|{}|{}|{}|{}|{exe}|{}",
         env!("CARGO_PKG_VERSION"),
+        crate::scan::conceal::policy(ws),
         crate::store::SCHEMA_VERSION,
         crate::index::EXTRACTOR_VERSION,
         crate::index::TS_VERSION,
@@ -897,6 +898,54 @@ pub fn remove_damaged_revisions(root: &str) -> bool {
         }
     }
     removed
+}
+
+/// The process that builds a partial file, by its name (see fsx::unique_suffix).
+fn builder_of(name: &str) -> Option<i32> {
+    let (_, rest) = name.split_once(".db.")?;
+    rest.split_once('-')?.0.parse().ok()
+}
+
+fn runs(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// Removes the revision indexes in dir that holds says yes to (only regular files of their names) and what a dead
+/// process left of one it built. One that is still built is left: false then. A process that reads a removed file
+/// keeps its open handle; the next request builds the index again.
+pub fn remove_revisions(dir: &Path, holds: impl Fn(&Path) -> bool) -> bool {
+    let mut all = true;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let ours = name.starts_with("base-") || name.starts_with("head-");
+        if is_revision_file(&name) {
+            if holds(&e.path()) && std::fs::remove_file(e.path()).is_err() {
+                all = false;
+            }
+        } else if ours
+            && name.contains(".partial")
+            && let Some(pid) = builder_of(&name)
+            && (runs(pid) || std::fs::remove_file(e.path()).is_err())
+        {
+            all = false;
+        }
+    }
+    all
+}
+
+/// The values the live index conceals; none when there is no such index.
+fn live_values(ws: &Workspace) -> Result<Vec<String>, String> {
+    let path = npath::join(&[&ws.root, SKIM_DIR, "skim.db"]);
+    match open_readonly(&path) {
+        Ok(Some(live)) => Ok(crate::scan::conceal::Concealer::over(ws, &live)?.every_value()?),
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Marks a revision index as just used, so eviction drops the ones unused the longest.
@@ -1012,10 +1061,15 @@ pub fn index_revision(
         let tree = scratch.join("tree").to_string_lossy().into_owned();
         link_dependencies(ws, repo, &tree);
         let store = open_database(&partial).map_err(|e| e.to_string())?;
-        let at = load_workspace(&npath::join(&[
+        let mut at = load_workspace(&npath::join(&[
             &tree,
             &npath::relative(&repo.top, &ws.root),
         ]))?;
+        // what the live workspace conceals, also where the revision says otherwise
+        at.concealing = Some(Concealing {
+            config: ws.config.clone(),
+            values: live_values(ws)?,
+        });
         crate::index::index_workspace(&at, &store, &crate::index::frontend::Native)?;
         if with_findings {
             // the OSV cache of the live workspace: a revision's lockfile is matched against the same records

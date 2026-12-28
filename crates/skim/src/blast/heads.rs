@@ -20,7 +20,7 @@ const SHOWN: usize = 1000;
 
 /// Whether the index may have cut the signature: one that just fits looks the same.
 fn cut(s: &SymbolFact) -> bool {
-    is_syntax_language(language_of(&s.file)) && js::utf16_len(&s.signature) == KEPT
+    is_syntax_language(language_of(&s.file)) && s.signature_len() == KEPT
 }
 
 fn has_head(s: &SymbolFact) -> bool {
@@ -82,7 +82,12 @@ fn held(text: &str, symbols: &[&SymbolFact]) -> bool {
         return true;
     }
     let short = |s: &SymbolFact| {
-        cut(s) || commented(s) || s.signature.contains('!') || !closed(&s.signature)
+        cut(s)
+            || commented(s)
+            || s.signature.contains('!')
+            || !closed(&s.signature)
+            // the text holds what was concealed
+            || !s.concealed.is_empty()
     };
     if left.iter().any(|s| short(s)) {
         return false;
@@ -146,13 +151,13 @@ pub fn wanted<'d>(
     head: &[SymbolFact],
 ) -> (Vec<&'d str>, Vec<&'d str>) {
     let odd = |of: &[SymbolFact], other: &[SymbolFact]| -> HashSet<String> {
-        let there: HashSet<(&str, &str)> = other
+        let there: HashSet<(String, &str)> = other
             .iter()
-            .map(|s| (s.signature.as_str(), s.body_hash.as_str()))
+            .map(|s| (s.mark(), s.body_hash.as_str()))
             .collect();
         of.iter()
             .filter(|s| asks(s))
-            .filter(|s| !there.contains(&(s.signature.as_str(), s.body_hash.as_str())))
+            .filter(|s| !there.contains(&(s.mark(), s.body_hash.as_str())))
             .map(|s| s.file.clone())
             .collect()
     };
@@ -219,7 +224,7 @@ impl Heads {
     pub fn same(&self, b: &SymbolFact, h: &SymbolFact) -> Same {
         let equal = match (self.read_of(true, b), self.read_of(false, h)) {
             (Some(b), Some(h)) => b == h,
-            _ if b.signature != h.signature => false,
+            _ if !b.same_signature(h) => false,
             _ if !open(b) && !open(h) => true,
             _ if !b.body_hash.is_empty() && b.body_hash == h.body_hash => true,
             // the text of a field is its signature
@@ -403,7 +408,7 @@ fn whole(lang: &str, text: &str, symbols: &[&SymbolFact]) -> HashMap<String, Str
         }
     }
     for s in symbols {
-        let mut fit = at[&place(s)].iter().filter(|h| h.0 == s.signature);
+        let mut fit = at[&place(s)].iter().filter(|h| s.signed(&h.0));
         if let (Some((_, Some(h))), None) = (fit.next(), fit.next()) {
             out.insert(s.id.clone(), h.clone());
         }
@@ -432,6 +437,7 @@ mod tests {
             signature: js::slice_utf16(signature, 0, KEPT),
             body_hash: hash.into(),
             decorators: vec![],
+            concealed: String::new(),
         }
     }
 

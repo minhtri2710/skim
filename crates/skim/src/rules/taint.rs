@@ -518,7 +518,7 @@ pub fn taint_findings(
         s(TS_VERSION),
         s(GRAMMAR_VERSION),
     ]);
-    let mut cache = CheckCache::new(store, "taint", &settings)?;
+    let mut cache = CheckCache::new(ws, store, "taint", &settings)?;
     let mut per_file: Vec<Vec<FindingFact>> = Vec::new();
     let files = store.files().map_err(se)?;
     let keys = store.facts_keys().map_err(se)?;

@@ -51,6 +51,7 @@ fn bytes(n: usize) -> usize {
         signature: held[..200].into(),
         body_hash: "1".into(),
         decorators: vec![],
+        concealed: String::new(),
     };
     let symbols = std::slice::from_ref(&symbol);
     let before = BYTES.get();
@@ -84,6 +85,7 @@ fn rust_bytes(note: &str) -> usize {
             signature: format!("fn f{i}( a: i32,{note} ) -> i32"),
             body_hash: "1".into(),
             decorators: vec![],
+            concealed: String::new(),
         });
     }
     let before = BYTES.get();
