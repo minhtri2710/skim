@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -110,6 +111,14 @@ pub enum StoreError {
 /// SQLite's own words for SQLITE_CORRUPT.
 const MALFORMED: &str = "database disk image is malformed";
 
+static DAMAGE_REPORTS: AtomicU64 = AtomicU64::new(0);
+
+/// How often SQLite has reported damage of an index to this process. The words of an error alone do not show that: they
+/// may quote an argument, a file name or a source text.
+pub fn damage_reports() -> u64 {
+    DAMAGE_REPORTS.load(Ordering::Relaxed)
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
@@ -119,19 +128,20 @@ impl From<rusqlite::Error> for StoreError {
         ) {
             return StoreError::Garbled(e);
         }
-        match e.sqlite_error() {
-            Some(f)
-                if f.code == ErrorCode::DatabaseCorrupt && !e.to_string().contains(MALFORMED) =>
-            {
-                StoreError::Damaged(e)
-            }
+        let words = e.to_string();
+        let damage = e.sqlite_error().is_some_and(|f| match f.code {
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => true,
             // a search index that lost its settings: FTS5 gives it no code of its own
-            Some(f)
-                if f.code == ErrorCode::Unknown
-                    && e.to_string().starts_with("invalid fts5 file format") =>
-            {
-                StoreError::Damaged(e)
+            ErrorCode::Unknown => words.starts_with("invalid fts5 file format"),
+            _ => false,
+        });
+        if damage {
+            DAMAGE_REPORTS.fetch_add(1, Ordering::Relaxed);
+            if !reports_damage(&words) {
+                return StoreError::Damaged(e);
             }
+        }
+        match e.sqlite_error() {
             // a snapshot that a later commit made stale is no lock: waiting would not help
             Some(f)
                 if f.code == ErrorCode::DatabaseBusy

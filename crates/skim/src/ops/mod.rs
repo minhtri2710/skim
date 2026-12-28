@@ -69,9 +69,10 @@ fn mend(root: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Damage that is reported again after mend: SQLite's own check finds the file sound, or it was damaged once more.
-fn still_damaged(root: &str, e: Error) -> Error {
-    if !store::reports_damage(&e.to_string()) {
+/// Damage that SQLite reports again after mend, when it had made this many reports: its own check finds the file sound,
+/// or it was damaged once more. Any other error stays as it is, also one that quotes the words of such a report.
+fn still_damaged(root: &str, reports: u64, e: Error) -> Error {
+    if store::damage_reports() == reports || !store::reports_damage(&e.to_string()) {
         return e;
     }
     let path = npath::join(&[root, store::SKIM_DIR, "skim.db"]);
@@ -103,7 +104,9 @@ impl Session {
         match store::open(root) {
             Err(e) if store::reports_damage(&e.to_string()) => {
                 mend(root)?;
-                let store = store::open(root).map_err(|e| still_damaged(root, e.into()))?;
+                let reports = store::damage_reports();
+                let store =
+                    store::open(root).map_err(|e| still_damaged(root, reports, e.into()))?;
                 let mut session = Session::new(root, store)?;
                 session.mended = true;
                 Ok(session)
@@ -175,11 +178,13 @@ impl Session {
         };
         self.mended = true;
         let replaced = mend(&self.root)?;
+        let reports = store::damage_reports();
         self.store = store::open(&self.root)?;
         *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.refresh().map_err(|e| still_damaged(&self.root, e))?;
+        self.refresh()
+            .map_err(|e| still_damaged(&self.root, reports, e))?;
         if may_repeat() {
-            f(self).map_err(|e| still_damaged(&self.root, e))
+            f(self).map_err(|e| still_damaged(&self.root, reports, e))
         } else if replaced {
             Err(Error::Other(
                 "the index was damaged and is rebuilt now: run the command again (it is not repeated by itself, as it \
