@@ -26,6 +26,12 @@ use skim_core::sort::sort_by;
 
 pub struct Native;
 
+#[cfg(test)]
+thread_local! {
+    /// How many syntax projects this thread has built.
+    static SYNTAX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct NativeProject<'a> {
     ws: &'a Workspace,
     wp: &'a WorkspaceProject,
@@ -40,6 +46,8 @@ struct NativeProject<'a> {
 impl NativeProject<'_> {
     fn syntax(&mut self) -> &SyntaxProject {
         if self.syntax.is_none() {
+            #[cfg(test)]
+            SYNTAX_BUILDS.set(SYNTAX_BUILDS.get() + 1);
             let (root, prefix) = (PathBuf::from(&self.wp.root), self.wp.prefix.clone());
             let abs = Box::new(move |f: &str| root.join(&f[prefix.len()..]));
             self.syntax = Some(
@@ -123,6 +131,13 @@ impl ProjectFrontend for NativeProject<'_> {
             }
         };
         let order = sort_by(changed.to_vec(), |f| skim_core::keys![program(f), f]);
+        let is_syntax = |f: &String| lang::is_syntax_language(Some(languages[f]));
+        // when this round has every syntax file, no later round needs the parsed ones: they are dropped after the
+        // last, so they are not held together with the TypeScript programs
+        let last_syntax = (languages.keys().filter(|f| is_syntax(f)).count()
+            == order.iter().filter(|f| is_syntax(f)).count())
+        .then(|| order.iter().rposition(is_syntax))
+        .flatten();
         for (i, file) in order.iter().enumerate() {
             let l = languages[file];
             if lang::is_syntax_language(Some(l)) {
@@ -141,6 +156,9 @@ impl ProjectFrontend for NativeProject<'_> {
                         interface_hash: Some(syntax.interface_hash(file)),
                     },
                 )?;
+                if Some(i) == last_syntax {
+                    self.syntax = None;
+                }
                 continue;
             }
             if l == "sql" {
@@ -398,6 +416,83 @@ mod tests {
                 .collect(),
             "printer deltas"
         );
+    }
+
+    /// The parsed syntax files are gone when the TypeScript files are extracted, unless a later round may need them.
+    #[test]
+    fn syntax_files_are_dropped_before_the_typescript_programs() {
+        let tmp = TmpDir::canonical("idx-syntax-drop");
+        for (file, text) in [
+            ("tsconfig.json", r#"{"compilerOptions":{"types":[]}}"#),
+            ("a.py", "def a():\n    return 1\n"),
+            ("b.py", "def b():\n    return 2\n"),
+            ("c.ts", "export const c = 1;\n"),
+        ] {
+            std::fs::write(tmp.join(file), text).unwrap();
+        }
+        let ws = load_workspace(tmp.str()).unwrap();
+        let wp = &ws.projects[0];
+        let files = ["a.py", "b.py", "c.ts"].map(String::from);
+        let languages: HashMap<String, Lang> = files
+            .iter()
+            .map(|f| (f.clone(), lang::language_of(f).unwrap()))
+            .collect();
+        // whether the syntax project, which shares the catalog, is alive when each file's facts are given
+        let alive = |round: &[String]| {
+            let catalog = Rc::new(compile_catalog(&ws.config));
+            let mut project = NativeProject {
+                ws: &ws,
+                wp,
+                project: Project::load(wp, &files).unwrap(),
+                manifests: ManifestIndex::new(&ws),
+                catalog: Rc::clone(&catalog),
+                all: files.to_vec(),
+                syntax: None,
+            };
+            let mut seen = Vec::new();
+            project
+                .extract(round, &languages, &mut |file, _| {
+                    seen.push((file.to_string(), Rc::strong_count(&catalog) > 2));
+                    Ok(())
+                })
+                .unwrap();
+            seen
+        };
+        let of = |seen: &[(&str, bool)]| -> Vec<(String, bool)> {
+            seen.iter().map(|(f, a)| (f.to_string(), *a)).collect()
+        };
+        assert_eq!(
+            alive(&files),
+            of(&[("a.py", true), ("b.py", true), ("c.ts", false)])
+        );
+        assert_eq!(
+            alive(&[files[0].clone(), files[2].clone()]),
+            of(&[("a.py", true), ("c.ts", true)])
+        );
+    }
+
+    /// Dropping the syntax project early never makes a run parse twice: one is built by a full index and one by a run
+    /// that extracts in two rounds, the second for the importer of a changed file.
+    #[test]
+    fn an_index_run_builds_one_syntax_project() {
+        let tmp = TmpDir::canonical("idx-syntax-builds");
+        let write = |file: &str, text: &str| std::fs::write(tmp.join(file), text).unwrap();
+        write("tsconfig.json", r#"{"compilerOptions":{"types":[]}}"#);
+        write("a.py", "def a():\n    return 1\n");
+        write("b.py", "from a import a\n\ndef b():\n    return a()\n");
+        write("c.ts", "export const c = 1;\n");
+        let store = crate::store::open_database(":memory:").unwrap();
+        let run = || {
+            SYNTAX_BUILDS.set(0);
+            let ws = load_workspace(tmp.str()).unwrap();
+            let report = index_workspace(&ws, &store, &Native).unwrap();
+            (report.reextracted, SYNTAX_BUILDS.get())
+        };
+        let all = ["a.py", "b.py", "c.ts"].map(String::from).to_vec();
+        assert_eq!(run(), (all.clone(), 1));
+        write("a.py", "def a(x=1):\n    return x\n");
+        write("c.ts", "export const c = 2;\n");
+        assert_eq!(run(), (all, 1));
     }
 
     /// The opt-in LSP pass against the reference (tests/fixtures/lsp-index.json from $S/yp/lspref.ts, the scenario of
