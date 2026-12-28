@@ -337,6 +337,77 @@ fn go_variables_of_external_types_may_hold_values_of_the_project() {
 }
 
 #[test]
+fn go_types_declared_in_a_function_are_seen_only_in_their_block() {
+    let package_type = "\ntype A struct{}\n\nfunc (a *A) Go() {}\n\ntype Holder struct{ a A }\n";
+    let users = "package app\n\nimport \"example.com/app/src/bag\"\n\ntype B struct{}\n\nfunc (b *B) Go() {}\n\ntype C struct{}\n\nfunc (c *C) Go() {}\n\ntype Goer interface{ Go() }\n\nvar _ bag.Bag\n\nfunc pair() (int, A) { return 0, A{} }\n\nfunc own() {\n\ttype A struct{ B }\n\tvar a A\n\ta.Go()\n}\n\nfunc second() {\n\ttype A struct{ C }\n\ta := A{}\n\ta.Go()\n}\n\nfunc inner() {\n\ttype A struct{ B }\n\t{\n\t\ttype A struct{ C }\n\t\tvar a A\n\t\ta.Go()\n\t}\n\t_ = A{}\n}\n\nfunc outer() {\n\ttype A struct{ B }\n\t{\n\t\ttype A struct{ C }\n\t\t_ = A{}\n\t}\n\tvar a A\n\ta.Go()\n}\n\nfunc itself() {\n\ttype A struct {\n\t\tB\n\t\tnext *A\n\t}\n\tvar a A\n\ta.next.Go()\n}\n\nfunc converted() {\n\ttype A struct{ B }\n\tx := struct{ B }{}\n\ta := A(x)\n\ta.Go()\n}\n\nfunc imported() {\n\ttype bag struct{ B }\n\tb := bag{}\n\tb.Go()\n}\n\nvar literal = func() {\n\ttype A struct{ B }\n\tvar a A\n\ta.Go()\n}\n\nfunc early() {\n\tvar a A\n\ta.Go()\n\ttype A struct{ B }\n\t_ = A{}\n}\n\nfunc param(a A) { a.Go() }\n\nfunc variable() {\n\tvar a A\n\ta.Go()\n}\n\nfunc named() (a A) {\n\ta.Go()\n\treturn\n}\n\nfunc later() {\n\t_, a := pair()\n\ta.Go()\n}\n\nfunc composite() {\n\ta := A{}\n\ta.Go()\n}\n\nfunc conversion() {\n\tx := struct{}{}\n\ta := A(x)\n\ta.Go()\n}\n\nfunc field(h Holder) { h.a.Go() }\n\nfunc alias() {\n\ttype A = C\n\tvar a A\n\ta.Go()\n}\n\nfunc generic[A Goer](a A) { a.Go() }\n\ntype Box[A Goer] struct{ v A }\n\nfunc (b *Box[A]) run(a A) { a.Go() }\n";
+    let bag = "package bag\n\ntype Bag struct{}\n";
+    let beside = format!("package app\n{package_type}");
+    let together = format!("{users}{package_type}");
+    for (name, a, main) in [
+        ("go-local-two", beside.as_str(), users),
+        ("go-local-one", "package app\n", together.as_str()),
+    ] {
+        let root = project(
+            name,
+            &[
+                ("go.mod", "module example.com/app\ngo 1.21\n"),
+                ("src/a.go", a),
+                ("src/main.go", main),
+                ("src/bag/bag.go", bag),
+            ],
+        );
+        let reached = |f: &str| {
+            let mut out = listed(&root, "callees", &format!("src/main.go:{f}"));
+            out.retain(|c| c.ends_with(".Go"));
+            out.iter()
+                .map(|c| c.rsplit(':').next().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        for f in ["own", "outer", "itself", "converted", "imported"] {
+            assert_eq!(reached(f), ["B.Go"], "{name} {f}");
+        }
+        for f in ["second", "inner"] {
+            assert_eq!(reached(f), ["C.Go"], "{name} {f}");
+        }
+        for f in [
+            "early",
+            "param",
+            "variable",
+            "named",
+            "later",
+            "composite",
+            "conversion",
+            "field",
+        ] {
+            assert_eq!(reached(f), ["A.Go"], "{name} {f}");
+        }
+        let mut callers = listed(&root, "callers", "src/main.go:B.Go");
+        callers.sort();
+        assert_eq!(
+            callers,
+            [
+                "<module>",
+                "converted",
+                "imported",
+                "itself",
+                "outer",
+                "own"
+            ]
+            .map(|f| format!("src/main.go:{f}")),
+            "{name}"
+        );
+        // what the name of an alias or a type parameter stands for is not known
+        for f in ["alias", "generic", "Box.run"] {
+            let open = open_calls(&root, &format!("src/main.go:{f}"));
+            assert!(
+                open.iter().any(|l| l.starts_with("call Go at line")),
+                "{name} {f}: {open:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     let root = project(
         "py-open",

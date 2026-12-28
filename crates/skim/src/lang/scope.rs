@@ -106,6 +106,8 @@ pub struct DefScope {
     /// The last parameter takes any number of arguments (a Java varargs parameter).
     pub variadic: bool,
     pub cls: Option<ClassInfo>,
+    /// A Go type declared inside a function, or a method of one: LocalType says where its name means it.
+    pub local: bool,
 }
 
 /// The part of a definition scope analysis reads.
@@ -184,9 +186,19 @@ pub struct TraitImpl {
     pub end: usize,
 }
 
+/// Where the name of a type declared inside a Go function, or of a type parameter, hides the one of the package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalType {
+    pub name: String,
+    /// Start of the definition too, when the type has one.
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileScopes {
     pub locals: Vec<Local>,
+    pub local_types: Vec<LocalType>,
     pub trait_impls: Vec<TraitImpl>,
 }
 
@@ -263,6 +275,18 @@ fn go_block<'t>(n: Node<'t>) -> Option<Node<'t>> {
         }
     }
     None
+}
+
+/// Whether a Go declaration stands inside a function.
+fn go_in_function(n: Node) -> bool {
+    go_block(n).is_some_and(|b| b.kind() != "source_file")
+}
+
+/// Where a Go type begins: at its declaration, which also starts its definition, unless it is a later one of a group.
+fn go_type_start(spec: Node) -> usize {
+    spec.parent()
+        .filter(|d| named(Some(*d)).first().is_some_and(|f| f.id() == spec.id()))
+        .map_or(spec.start(), |d| d.start())
 }
 
 /// The results of a Go function that lists them, with or without names.
@@ -1209,6 +1233,7 @@ struct Analyzer<'a, D: DefView> {
     class_by_qualified: HashMap<String, usize>,
     self_names: &'a [&'a str],
     locals: Vec<Local>,
+    local_types: Vec<LocalType>,
     trait_impls: Vec<TraitImpl>,
 }
 
@@ -1721,6 +1746,47 @@ impl<D: DefView> Analyzer<'_, D> {
                 self.params(n, n.field("parameters"), None, n.end());
                 self.go_named_results(n, n.end());
             }
+            "type_spec" | "type_alias" if lang == "go" && go_in_function(n) => {
+                if let (Some(name), Some(block)) = (n.field("name"), go_block(n)) {
+                    self.local_types.push(LocalType {
+                        name: name.text(),
+                        start: go_type_start(n),
+                        end: block.end(),
+                    });
+                }
+            }
+            "type_parameter_declaration" if lang == "go" => {
+                if let Some(of) = n.parent().and_then(|list| list.parent()) {
+                    let start = match of.kind() {
+                        "type_spec" | "type_alias" => go_type_start(of),
+                        _ => of.start(),
+                    };
+                    for name in n.fields("name") {
+                        self.local_types.push(LocalType {
+                            name: name.text(),
+                            start,
+                            end: of.end(),
+                        });
+                    }
+                }
+            }
+            // the receiver of a method names the type parameters of its type
+            "method_declaration" if lang == "go" => {
+                let args = n
+                    .field("receiver")
+                    .map(|r| r.descendants_of_type(&["type_arguments"]))
+                    .unwrap_or_default();
+                for name in args
+                    .iter()
+                    .flat_map(|a| a.descendants_of_type(&["type_identifier"]))
+                {
+                    self.local_types.push(LocalType {
+                        name: name.text(),
+                        start: n.start(),
+                        end: n.end(),
+                    });
+                }
+            }
             // each case of a type switch declares the variable anew
             "type_case" | "default_case" => {
                 self.shadow(field(n.parent(), "alias"), n, n.start(), Some(n.end()));
@@ -2177,6 +2243,7 @@ pub fn analyze_scopes<D: DefView>(
     for (i, d) in defs.iter_mut().enumerate() {
         if d.kind() == "class" {
             d.scope_mut().cls = Some(class_info(lang, nodes[i]));
+            d.scope_mut().local = lang == "go" && go_in_function(nodes[i]);
             class_by_qualified.insert(d.qualified().to_string(), i);
         }
     }
@@ -2187,6 +2254,7 @@ pub fn analyze_scopes<D: DefView>(
         class_by_qualified,
         self_names,
         locals: Vec::new(),
+        local_types: Vec::new(),
         trait_impls: Vec::new(),
     };
     for i in 0..a.defs.len() {
@@ -2200,6 +2268,11 @@ pub fn analyze_scopes<D: DefView>(
         let owner_iface = owner
             .and_then(|o| a.defs[o].scope().cls.as_ref())
             .is_some_and(|c| c.iface);
+        let within_local = a
+            .defs
+            .iter()
+            .any(|d| d.scope().local && d.start() <= node.start() && node.end() <= d.end());
+        a.defs[i].scope_mut().local = within_local;
         let returns = returns_of(lang, node);
         let abs = is_abstract(lang, node, &a.defs[i], owner_iface);
         a.defs[i].scope_mut().returns = returns;
@@ -2224,6 +2297,7 @@ pub fn analyze_scopes<D: DefView>(
     }
     FileScopes {
         locals: a.locals,
+        local_types: a.local_types,
         trait_impls: a.trait_impls,
     }
 }
