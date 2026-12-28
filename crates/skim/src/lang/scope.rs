@@ -261,18 +261,9 @@ fn go_block<'t>(n: Node<'t>) -> Option<Node<'t>> {
     None
 }
 
-/// Whether the head of a Go function, select case or type switch case declares name in the block it opens.
-fn go_head_declares(block: Node, name: &str) -> bool {
-    let mut names: Vec<Node> = ["receiver", "parameters", "result"]
-        .into_iter()
-        .flat_map(|f| named(block.field(f)))
-        .flat_map(|p| p.fields("name"))
-        .collect();
-    names.extend(named(field(block.field("communication"), "left")));
-    if matches!(block.kind(), "type_case" | "default_case") {
-        names.extend(named(field(block.parent(), "alias")));
-    }
-    names.iter().any(|n| n.text() == name)
+/// The results of a Go function that lists them, with or without names.
+fn go_results(n: Node) -> Option<Node> {
+    n.field("result").filter(|r| r.kind() == "parameter_list")
 }
 
 /// Languages whose parameters are the "parameter" children of a list that also holds defaults and modifiers.
@@ -1217,8 +1208,6 @@ struct Analyzer<'a, D: DefView> {
     self_names: &'a [&'a str],
     locals: Vec<Local>,
     trait_impls: Vec<TraitImpl>,
-    /// The variables each Go block declares, by the start of the block (go_block), with their Local::part.
-    go_declared: HashMap<(usize, String), Option<(Expr, usize)>>,
 }
 
 impl<D: DefView> Analyzer<'_, D> {
@@ -1249,6 +1238,9 @@ impl<D: DefView> Analyzer<'_, D> {
     }
 
     fn scope_end(&self, n: Node) -> usize {
+        if self.lang == "go" {
+            return go_block(n).map_or(self.root_end, |b| b.end());
+        }
         if function_scoped(self.lang) {
             return self
                 .innermost(n.start(), |d| {
@@ -1296,32 +1288,36 @@ impl<D: DefView> Analyzer<'_, D> {
         }
     }
 
-    /// Records which result of a Go call the variable just declared by n is. A short declaration that reuses a variable
-    /// of its block leaves the type that one has.
-    fn is_part(&mut self, name: Node, n: Node, k: usize, values: &[Node]) {
-        let Some(block) = go_block(n).filter(|_| self.lang == "go") else {
-            return;
-        };
-        let part = match values {
-            [call] if k > 0 => self
-                .expr(Some(*call))
-                .filter(|e| matches!(e, Expr::Call { .. }))
-                .map(|e| (e, k)),
-            _ => None,
-        };
-        let name = name.text();
-        let part = if go_head_declares(block, &name) {
-            None
-        } else {
-            self.go_declared
-                .entry((block.start(), name))
-                .or_insert(part)
-                .clone()
-        };
-        if k > 0
+    /// Records which result of a Go call the binding just declared is.
+    fn is_part(&mut self, k: usize, values: &[Node]) {
+        if let [call] = values
+            && k > 0
+            && let Some(call @ Expr::Call { .. }) = self.expr(Some(*call))
             && let Some(l) = self.locals.last_mut()
         {
-            l.part = part;
+            l.part = Some((call, k));
+        }
+    }
+
+    /// Whether the block of a Go short declaration declares name before it: the declaration then only assigns to it.
+    fn go_reuses(&self, n: Node, name: &str) -> bool {
+        go_block(n).is_some_and(|b| {
+            self.locals
+                .iter()
+                .any(|l| l.end == b.end() && l.start >= b.start() && l.name == name)
+        })
+    }
+
+    /// Records that the Go variable a statement at pos assigns to holds value.
+    fn go_assigns(&mut self, name: &str, pos: usize, value: Option<Node>) {
+        if held_by(self.lang, value) != Held::Closure
+            && let Some(local) = self
+                .locals
+                .iter_mut()
+                .filter(|l| l.name == name && l.start <= pos && pos < l.end)
+                .max_by_key(|l| l.start)
+        {
+            local.held = Held::Unknown;
         }
     }
 
@@ -1691,8 +1687,12 @@ impl<D: DefView> Analyzer<'_, D> {
             }
             "func_literal" if lang == "go" => {
                 self.params(n, n.field("parameters"), None, n.end());
+                self.params(n, go_results(n), None, n.end());
             }
-            "type_switch_statement" => self.shadow(n.field("alias"), n, n.start(), Some(n.end())),
+            // each case of a type switch declares the variable anew
+            "type_case" | "default_case" => {
+                self.shadow(field(n.parent(), "alias"), n, n.start(), Some(n.end()));
+            }
             "receive_statement" => {
                 let end = n.parent().map_or(n.end(), |p| p.end());
                 self.shadow(n.field("left"), n, n.end(), Some(end));
@@ -1701,16 +1701,7 @@ impl<D: DefView> Analyzer<'_, D> {
                 if lang == "go" {
                     let values = named(n.field("right"));
                     for (k, l) in named(n.field("left")).iter().enumerate() {
-                        let (name, pos) = (l.text(), l.start());
-                        if held_by(lang, values.get(k).copied()) != Held::Closure
-                            && let Some(local) = self
-                                .locals
-                                .iter_mut()
-                                .filter(|l| l.name == name && l.start <= pos && pos < l.end)
-                                .max_by_key(|l| l.start)
-                        {
-                            local.held = Held::Unknown;
-                        }
+                        self.go_assigns(&l.text(), l.start(), values.get(k).copied());
                     }
                 }
                 if lang == "lua" {
@@ -1878,11 +1869,15 @@ impl<D: DefView> Analyzer<'_, D> {
                     } else {
                         None
                     };
+                    if self.go_reuses(n, &l.text()) {
+                        self.go_assigns(&l.text(), l.start(), init);
+                        continue;
+                    }
                     let held = held_by(lang, init);
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
                     self.holds(held);
-                    self.is_part(*l, n, k, &right);
+                    self.is_part(k, &right);
                 }
             }
             "var_spec" => {
@@ -1907,7 +1902,9 @@ impl<D: DefView> Analyzer<'_, D> {
                         None if values.is_empty() => Held::Closure,
                         v => held_by(lang, v.copied()),
                     });
-                    self.is_part(*nm, n, k, if t.is_none() { &values } else { &[] });
+                    if t.is_none() {
+                        self.is_part(k, &values);
+                    }
                 }
             }
             "range_clause" => {
@@ -2160,7 +2157,6 @@ pub fn analyze_scopes<D: DefView>(
         self_names,
         locals: Vec::new(),
         trait_impls: Vec::new(),
-        go_declared: HashMap::new(),
     };
     for i in 0..a.defs.len() {
         if a.defs[i].kind() == "class" {
@@ -2184,6 +2180,9 @@ pub fn analyze_scopes<D: DefView>(
         a.defs[i].scope_mut().variadic = variadic;
         if lang == "go" && node.kind() == "method_declaration" {
             a.params(node, node.field("receiver"), owner, node.end());
+        }
+        if lang == "go" {
+            a.params(node, go_results(node), None, node.end());
         }
     }
     let mut stack = vec![root];

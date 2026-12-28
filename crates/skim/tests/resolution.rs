@@ -249,11 +249,11 @@ fn go_short_declarations_keep_the_type_of_a_variable_they_reuse() {
             ("go.mod", "module example.com/app\ngo 1.21\n"),
             (
                 "src/a.go",
-                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc variable() {\n\tvar h bag.Applier = &bag.Other{}\n\tn, h := pair()\n\t_ = n\n\th = &bag.Other{}\n\th.Apply(1)\n}\n\nfunc param(h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc result() (h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n\treturn\n}\n\nfunc literal() {\n\t_ = func(h bag.Applier) {\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc received(c chan bag.Applier) {\n\tselect {\n\tcase h := <-c:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc switched(v any) {\n\tswitch h := v.(type) {\n\tcase bag.Applier:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc again() {\n\t_, h := pair()\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc block(h bag.Applier) {\n\t{\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n\nfunc after(h bag.Applier) {\n\tif n, h := pair(); n > 0 && h != nil {\n\t\tm, h := pair()\n\t\t_ = m\n\t\th.Apply(1)\n\t}\n}\n\nfunc beside() {\n\tif h := bag.Applier(nil); h != nil {\n\t\treturn\n\t}\n\t_, h := pair()\n\th.Apply(1)\n}\n\nfunc loop() {\n\tfor h := bag.Applier(nil); h == nil; {\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n",
+                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc variable() {\n\tvar h bag.Applier = &bag.Other{}\n\tn, h := pair()\n\t_ = n\n\th = &bag.Other{}\n\th.Apply(1)\n}\n\nfunc param(h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc result() (h bag.Applier) {\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n\treturn\n}\n\nfunc literal() {\n\t_ = func(h bag.Applier) {\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc received(c chan bag.Applier) {\n\tselect {\n\tcase h := <-c:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc switched(v any) {\n\tswitch h := v.(type) {\n\tcase bag.Applier:\n\t\tn, h := pair()\n\t\t_ = n\n\t\th.Apply(1)\n\t}\n}\n\nfunc again() {\n\t_, h := pair()\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc block(h bag.Applier) {\n\t{\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n\nfunc after(h bag.Applier) {\n\tif n, h := pair(); n > 0 && h != nil {\n\t\tm, h := pair()\n\t\t_ = m\n\t\th.Apply(1)\n\t}\n}\n\nfunc beside() {\n\tif h := bag.Applier(nil); h != nil {\n\t\treturn\n\t}\n\t_, h := pair()\n\th.Apply(1)\n}\n\nfunc loop() {\n\tfor h := bag.Applier(nil); h == nil; {\n\t\t_, h := pair()\n\t\th.Apply(1)\n\t}\n}\n\nfunc first() {\n\tvar h bag.Applier = &bag.Other{}\n\th, n := one(), 1\n\t_ = n\n\th.Apply(1)\n}\n\nfunc several(h bag.Applier) {\n\th, n := swapped()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc inferred() {\n\th := applier()\n\th, n := one(), 1\n\t_ = n\n\th.Apply(1)\n}\n\nfunc outside(h bag.Applier) {\n\tif h := one(); h != nil {\n\t\treturn\n\t}\n\tswitch h := one(); h {\n\t}\n\tn, h := pair()\n\t_ = n\n\th.Apply(1)\n}\n\nfunc same() {\n\th := one()\n\th, n := one(), 1\n\t_ = n\n\th.Apply(1)\n}\n\nfunc value() {\n\tf := func() {}\n\tf, n := picked(), 1\n\t_ = n\n\tf()\n}\n",
             ),
             (
                 "src/b.go",
-                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc pair() (int, *bag.Set) { return 0, nil }\n",
+                "package app\n\nimport \"example.com/app/src/bag\"\n\nfunc pair() (int, *bag.Set) { return 0, nil }\n\nfunc one() *bag.Set { return nil }\n\nfunc swapped() (*bag.Set, int) { return nil, 0 }\n\nfunc applier() bag.Applier { return nil }\n\nfunc picked() func() { return nil }\n",
             ),
             (
                 "src/bag/bag.go",
@@ -261,21 +261,35 @@ fn go_short_declarations_keep_the_type_of_a_variable_they_reuse() {
             ),
         ],
     );
-    let mut callers = listed(&root, "callers", "src/bag/bag.go:Set.Apply");
-    callers.retain(|c| c.starts_with("src/a.go"));
-    callers.sort();
+    let callers = |target: &str| {
+        let mut callers = listed(&root, "callers", target);
+        callers.retain(|c| c.starts_with("src/a.go"));
+        callers.sort();
+        callers
+    };
+    let named =
+        |forms: &[&str]| -> Vec<String> { forms.iter().map(|f| format!("src/a.go:{f}")).collect() };
+    let applier = callers("src/bag/bag.go:Applier.Apply");
     assert_eq!(
-        callers,
-        ["after", "again", "beside", "block", "loop"].map(|f| format!("src/a.go:{f}"))
+        applier,
+        named(&[
+            "first", "inferred", "literal", "outside", "param", "result", "several", "variable",
+        ])
     );
-    for f in [
-        "variable", "param", "result", "literal", "received", "switched",
+    // those calls may reach Set.Apply by dispatch; the others are typed as *Set
+    let mut set = callers("src/bag/bag.go:Set.Apply");
+    set.retain(|c| !applier.contains(c));
+    assert_eq!(
+        set,
+        named(&["after", "again", "beside", "block", "loop", "same"])
+    );
+    for (f, call) in [
+        ("received", "call Apply at line"),
+        ("switched", "call Apply at line"),
+        ("value", "call f at line"),
     ] {
         let open = open_calls(&root, &format!("src/a.go:{f}"));
-        assert!(
-            open.iter().any(|l| l.starts_with("call Apply at line")),
-            "{f}: {open:?}"
-        );
+        assert!(open.iter().any(|l| l.starts_with(call)), "{f}: {open:?}");
     }
 }
 
