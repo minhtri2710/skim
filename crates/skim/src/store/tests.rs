@@ -894,6 +894,69 @@ fn a_damaged_file_that_may_not_be_ours_is_refused_and_unchanged() {
     }
 }
 
+/// The file may come with a project from anyone: SQL in its list of tables must never run.
+#[test]
+fn no_text_in_the_list_of_tables_of_a_damaged_index_is_run() {
+    let dir = TmpDir::new("store-damaged-sql");
+    let made = dir.join("made.db");
+    let victim = dir.join("victim.db");
+    Connection::open(&victim)
+        .unwrap()
+        .execute_batch("CREATE TABLE kept (a); INSERT INTO kept VALUES (1);")
+        .unwrap();
+    let victim_before = std::fs::read(&victim).unwrap();
+    let (new, old) = (made.display(), victim.display());
+    let attach = format!("ATTACH '{new}' AS a; CREATE TABLE a.t (x); DETACH a");
+    let change = format!("ATTACH '{old}' AS a; DROP TABLE a.kept; DETACH a");
+    let vacuum = format!("VACUUM INTO '{new}'");
+    let mut n = 0;
+    // an entry of each kind, in an index of this build and of another one
+    for (kind, name, create) in [
+        ("table", "check_cache", "CREATE TABLE check_cache (a)"),
+        (
+            "index",
+            "findings_rule",
+            "CREATE INDEX findings_rule ON findings(rule_id)",
+        ),
+        (
+            "trigger",
+            "symbols_search_delete",
+            "CREATE TRIGGER symbols_search_delete AFTER DELETE ON symbols BEGIN SELECT 1; END",
+        ),
+    ] {
+        for sql in [&attach, &change, &vacuum] {
+            for text in [sql.clone(), format!("{create}; {sql}")] {
+                for version in ["", "PRAGMA user_version = 1;"] {
+                    n += 1;
+                    let case = format!("{kind} {n}: {text} {version}");
+                    let (root, file) = workspace_index(&dir, &format!("w{n}"), DDL);
+                    let db = Connection::open(&file).unwrap();
+                    db.execute_batch(&format!("{version} PRAGMA writable_schema = ON"))
+                        .unwrap();
+                    let changed = db
+                        .execute(
+                            "UPDATE sqlite_master SET sql = ?1 WHERE type = ?2 AND name = ?3",
+                            [&text, kind, name],
+                        )
+                        .unwrap();
+                    assert_eq!(changed, 1, "{case}");
+                    drop(db);
+                    damage_rows(&file);
+                    let before = std::fs::read(&file).unwrap();
+                    let refused = match Repair::begin(&root) {
+                        Err(e) => e.to_string().contains("move it away"),
+                        Ok(_) => false,
+                    };
+                    assert!(!made.exists(), "{case}: made a file");
+                    assert_eq!(std::fs::read(&victim).unwrap(), victim_before, "{case}");
+                    assert!(refused, "{case}: not refused");
+                    assert_eq!(std::fs::read(&file).unwrap(), before, "{case}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn only_reports_of_a_damaged_index_start_a_check() {
     for message in [

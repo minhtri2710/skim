@@ -2014,21 +2014,33 @@ impl Store {
     }
 }
 
-/// Whether every entry of the list of tables of a damaged database is still what SQLite once accepted: they make the
-/// same tables in an empty database. SQLite leaves out an entry it cannot read, so without this a changed list would
-/// pass for the index of another build.
+/// Whether SQLite could read every entry of the list of tables of a damaged database, and each is one definition and
+/// nothing more: it leaves out an entry it cannot read, so without this a changed list would pass for the index of
+/// another build. The text of an entry is only looked at and never run, as the file may come from anyone; the DROP
+/// statements are compiled, which fails for a name SQLite does not know, and never run either.
 fn list_is_whole(db: &Connection) -> Result<bool> {
-    let empty = Connection::open_in_memory()?;
-    let mut st =
-        db.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")?;
+    let mut st = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        let (Ok(name), Ok(sql)) = (r.get::<_, String>(0), r.get::<_, String>(1)) else {
+        let (Ok(kind), Ok(name), Ok(sql)) = (
+            r.get::<_, String>(0),
+            r.get::<_, String>(1),
+            r.get::<_, String>(2),
+        ) else {
             return Ok(false);
         };
-        // the tables a search index keeps its data in come with it
-        let made = empty.table_exists(None, name.as_str())?;
-        if !made && empty.execute_batch(&sql).is_err() {
+        let quoted = name.replace('"', "\"\"");
+        let whole = match kind.as_str() {
+            "table" => !sql.contains(';') && db.table_exists(None, name.as_str())?,
+            "index" => {
+                !sql.contains(';') && db.prepare(&format!("DROP INDEX \"{quoted}\"")).is_ok()
+            }
+            "trigger" => {
+                sql.ends_with("END") && db.prepare(&format!("DROP TRIGGER \"{quoted}\"")).is_ok()
+            }
+            _ => false,
+        };
+        if !whole || !sql.starts_with("CREATE ") {
             return Ok(false);
         }
     }

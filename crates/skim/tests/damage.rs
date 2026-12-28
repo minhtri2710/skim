@@ -146,7 +146,7 @@ fn a_changed_text_that_cannot_be_read_names_what_to_move_away() {
     skim(&fx.root, &["index"]);
     let db = rusqlite::Connection::open(index_of(&fx.root)).unwrap();
     db.execute_batch(
-        "UPDATE files SET path = CAST(x'ff' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM files)",
+        "PRAGMA foreign_keys = OFF; UPDATE files SET path = CAST(x'ff' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM files)",
     )
     .unwrap();
     drop(db);
