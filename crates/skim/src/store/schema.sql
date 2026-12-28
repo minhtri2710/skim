@@ -13,7 +13,9 @@ CREATE TABLE files (
   content_hash TEXT NOT NULL,
   merkle_hash TEXT NOT NULL,
   -- whether its text holds a value that answers conceal, never which: only such files are read for their values
-  secrets INTEGER NOT NULL CHECK (secrets IN (0,1))
+  secrets INTEGER NOT NULL CHECK (secrets IN (0,1)),
+  -- whether a value was concealed in what is stored of it: such files are extracted again when a secret is gone
+  concealed INTEGER NOT NULL CHECK (concealed IN (0,1))
 ) STRICT;
 CREATE INDEX files_project ON files(project);
 
@@ -36,6 +38,21 @@ CREATE TABLE file_stats (
   deps TEXT NOT NULL,
   interface_hash TEXT NOT NULL,
   facts_key TEXT NOT NULL
+) STRICT;
+
+-- The files check scans for secrets that are not indexed (.env, .json, .yaml): machine-local, so left out of dumps. A
+-- file is read again under the rule of file_stats. secrets: whether it held a value concealed in every file when it was
+-- last read, never which; unread: it cannot be read now. No content hash: one of a short .env would help to guess what
+-- is in it.
+CREATE TABLE other_files (
+  path TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  ctime_ms REAL NOT NULL,
+  ino INTEGER NOT NULL,
+  checked_ms REAL NOT NULL,
+  secrets INTEGER NOT NULL CHECK (secrets IN (0,1)),
+  unread INTEGER NOT NULL CHECK (unread IN (0,1))
 ) STRICT;
 
 -- Per-file results of the check phases that analyze one file at a time: machine-local, not facts, so left out of

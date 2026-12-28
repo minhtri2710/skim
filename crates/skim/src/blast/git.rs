@@ -878,8 +878,9 @@ fn valid_cache(path: &str, inputs: &str, osv: Option<&str>) -> Option<Store> {
     Some(store)
 }
 
+/// base-<key>.db or head-<key>.db, the key of a snapshot being a commit or the digest of the staged files.
 fn is_revision_file(name: &str) -> bool {
-    (name.starts_with("base-") || name.starts_with("head-")) && name.ends_with(".db")
+    skim_core::re!(r"^(base|head)-([0-9a-f]{40}|[0-9a-f]{64}|staged-[0-9a-f]{64})\.db$").test(name)
 }
 
 /// Removes the cached revision indexes at root that opened as skim's own and are damaged inside; one that does not
@@ -900,10 +901,14 @@ pub fn remove_damaged_revisions(root: &str) -> bool {
     removed
 }
 
-/// The process that builds a partial file, by its name (see fsx::unique_suffix).
+/// The process that builds a partial file, by its name (see index_revision and fsx::unique_suffix).
 fn builder_of(name: &str) -> Option<i32> {
-    let (_, rest) = name.split_once(".db.")?;
-    rest.split_once('-')?.0.parse().ok()
+    let (file, rest) = name.split_once(".db.")?;
+    let (suffix, _) = rest.split_once(".partial")?;
+    if !is_revision_file(&format!("{file}.db")) {
+        return None;
+    }
+    suffix.split_once('-')?.0.parse().ok()
 }
 
 fn runs(pid: i32) -> bool {
@@ -913,27 +918,36 @@ fn runs(pid: i32) -> bool {
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
-/// Removes the revision indexes in dir that holds says yes to (only regular files of their names) and what a dead
-/// process left of one it built. One that is still built is left: false then. A process that reads a removed file
-/// keeps its open handle; the next request builds the index again.
-pub fn remove_revisions(dir: &Path, holds: impl Fn(&Path) -> bool) -> bool {
+/// Removes the revision indexes in dir that were made for other secrets than digest stands for, and what a dead process
+/// left of one it built; only regular files of the names index_revision gives. False when one may be left: another
+/// process still builds one, for which it may have asked the live index before the last change. The unfinished ones are
+/// looked for first, as one that is finished meanwhile gets its other name. A process that reads a removed file keeps
+/// its open handle; the next request builds the index again.
+pub fn remove_revisions(dir: &Path, digest: &str) -> bool {
+    let files = || {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+    };
+    let removed = |path: &Path| {
+        std::fs::remove_file(path).is_ok() || std::fs::symlink_metadata(path).is_err()
+    };
     let mut all = true;
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()) {
-            continue;
+    for (name, path) in files() {
+        if let Some(pid) = builder_of(&name) {
+            all &= !runs(pid) && removed(&path);
         }
-        let ours = name.starts_with("base-") || name.starts_with("head-");
-        if is_revision_file(&name) {
-            if holds(&e.path()) && std::fs::remove_file(e.path()).is_err() {
-                all = false;
-            }
-        } else if ours
-            && name.contains(".partial")
-            && let Some(pid) = builder_of(&name)
-            && (runs(pid) || std::fs::remove_file(e.path()).is_err())
-        {
-            all = false;
+    }
+    for (_, path) in files().filter(|(name, _)| is_revision_file(name)) {
+        let made_for = open_readonly(&path.to_string_lossy())
+            .ok()
+            .flatten()
+            .and_then(|s| s.meta("values").ok().flatten());
+        if made_for.as_deref() != Some(digest) {
+            all &= removed(&path);
         }
     }
     all
@@ -972,7 +986,7 @@ fn evict_revisions(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
         };
         let name = e.file_name().to_string_lossy().into_owned();
         let modified = m.modified().unwrap_or(now);
-        if m.is_file() && name.ends_with(".partial") && name.contains(".db.") {
+        if m.is_file() && builder_of(&name).is_some() {
             if now
                 .duration_since(modified)
                 .is_ok_and(|age| age > STALE_PARTIAL)
@@ -1026,7 +1040,10 @@ pub fn index_revision(
     let path = npath::join(&[&dir, &format!("{name}-{}.db", snap.key)]);
     let inputs = inputs_key(ws, repo);
     let osv = with_findings.then(|| osv_key(&ws.root));
-    if let Some(store) = valid_cache(&path, &inputs, osv.as_deref()) {
+    let live = crate::scan::conceal::digest(ws, &live_values(ws)?);
+    if let Some(store) = valid_cache(&path, &inputs, osv.as_deref())
+        .filter(|s| matches!(s.meta("values"), Ok(Some(d)) if d == live))
+    {
         touch(&path);
         evict_revisions(
             Path::new(&dir),
@@ -1065,10 +1082,13 @@ pub fn index_revision(
             &tree,
             &npath::relative(&repo.top, &ws.root),
         ]))?;
-        // what the live workspace conceals, also where the revision says otherwise
+        // what the live workspace conceals, also where the revision says otherwise; asked once the partial file is
+        // there, so that a run that changes it sees that this one may not know (see remove_revisions)
+        let values = live_values(ws)?;
+        let digest = crate::scan::conceal::digest(ws, &values);
         at.concealing = Some(Concealing {
             config: ws.config.clone(),
-            values: live_values(ws)?,
+            values,
         });
         crate::index::index_workspace(&at, &store, &crate::index::frontend::Native)?;
         if with_findings {
@@ -1076,6 +1096,9 @@ pub fn index_revision(
             let graph = CallGraph::new(&store);
             crate::rules::check::run_checks(&at, &store, &ws.root, &graph)?;
         }
+        store
+            .set_meta("values", &digest)
+            .map_err(|e| e.to_string())?;
         store
             .set_meta("inputs", &inputs)
             .map_err(|e| e.to_string())?;
@@ -1140,37 +1163,77 @@ mod tests {
     #[test]
     fn eviction_drops_the_least_recently_used_by_count_and_bytes_and_only_revision_files() {
         let dir = TmpDir::new("evict");
-        put(&dir, "base-a.db", 10, 400);
-        put(&dir, "base-b.db", 10, 300);
-        put(&dir, "head-c.db", 10, 200);
-        put(&dir, "base-d.db", 10, 100);
+        put(
+            &dir,
+            "base-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.db",
+            10,
+            400,
+        );
+        put(
+            &dir,
+            "base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db",
+            10,
+            300,
+        );
+        put(
+            &dir,
+            "head-cccccccccccccccccccccccccccccccccccccccc.db",
+            10,
+            200,
+        );
+        put(
+            &dir,
+            "base-dddddddddddddddddddddddddddddddddddddddd.db",
+            10,
+            100,
+        );
         put(&dir, "skim.db", 1000, 900);
         put(&dir, "report.html", 1000, 900);
-        put(&dir, "base-a.db.1-0.partial", 10, 10);
-        put(&dir, "base-old.db.9-0.partial", 10, 3 * 24 * 3600);
+        put(
+            &dir,
+            "base-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.db.1-0.partial",
+            10,
+            10,
+        );
+        put(
+            &dir,
+            "base-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.db.9-0.partial",
+            10,
+            3 * 24 * 3600,
+        );
         std::os::unix::fs::symlink("/nonexistent-target", dir.join("base-link.db")).unwrap();
 
-        evict_revisions(&dir, &dir.join("base-d.db"), 3, u64::MAX);
+        evict_revisions(
+            &dir,
+            &dir.join("base-dddddddddddddddddddddddddddddddddddddddd.db"),
+            3,
+            u64::MAX,
+        );
         assert_eq!(
             names(&dir),
             [
-                "base-a.db.1-0.partial",
-                "base-b.db",
-                "base-d.db",
+                "base-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.db.1-0.partial",
+                "base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db",
+                "base-dddddddddddddddddddddddddddddddddddddddd.db",
                 "base-link.db",
-                "head-c.db",
+                "head-cccccccccccccccccccccccccccccccccccccccc.db",
                 "report.html",
                 "skim.db"
             ],
             "count limit: oldest revision file and the dead build's partial go; the live partial, links and others stay"
         );
 
-        evict_revisions(&dir, &dir.join("base-b.db"), usize::MAX, 15);
+        evict_revisions(
+            &dir,
+            &dir.join("base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db"),
+            usize::MAX,
+            15,
+        );
         assert_eq!(
             names(&dir),
             [
-                "base-a.db.1-0.partial",
-                "base-b.db",
+                "base-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.db.1-0.partial",
+                "base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db",
                 "base-link.db",
                 "report.html",
                 "skim.db"
@@ -1178,9 +1241,15 @@ mod tests {
             "byte limit: evicted oldest first (head-c, base-d); the kept file stays"
         );
 
-        evict_revisions(&dir, &dir.join("base-b.db"), 0, 0);
+        evict_revisions(
+            &dir,
+            &dir.join("base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db"),
+            0,
+            0,
+        );
         assert!(
-            dir.join("base-b.db").exists(),
+            dir.join("base-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.db")
+                .exists(),
             "the file in use is never evicted"
         );
         assert!(dir.join("skim.db").exists() && dir.join("report.html").exists());

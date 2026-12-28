@@ -17,9 +17,11 @@ use crate::cite::{lines_of, stale};
 use crate::config::RulesConfig;
 use crate::error::{Error, Result};
 use crate::git::repo_of;
+use crate::nav::files::text_at;
 use crate::nav::files::workspace_files;
 use crate::ops::Session;
 use crate::rules::pattern::{CompiledRule, redacting_rules, redacting_spans, redacts};
+use crate::store::OtherFile;
 use crate::store::Store;
 use crate::workspace::Workspace;
 use skim_core::js::{self, Object, Value};
@@ -387,6 +389,36 @@ pub fn policy(ws: &Workspace) -> String {
     ))
 }
 
+/// A digest of the policy and the values concealed everywhere, to tell whether an index was made for the same.
+pub fn digest(ws: &Workspace, values: &[String]) -> String {
+    sha256(&format!(
+        "skim values\0{}\0{}",
+        policy(ws),
+        values.join("\0")
+    ))
+}
+
+/// What to say of files that may hold secrets and cannot be read.
+pub fn unread(files: &[OtherFile]) -> Option<String> {
+    let names: Vec<&str> = files
+        .iter()
+        .filter(|f| f.unread)
+        .map(|f| f.path.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        let more = names.len().saturating_sub(5);
+        format!(
+            "cannot be read: {}{}; a secret declared only there is not redacted in other files",
+            names[..names.len() - more].join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        )
+    })
+}
+
 impl Eye {
     fn of(ws: &Workspace) -> Result<Eye> {
         let config = ws.concealing.as_ref().map_or(&ws.config, |c| &c.config);
@@ -478,6 +510,45 @@ impl Learnt {
         Ok(Some(Learnt(out)))
     }
 
+    /// Adds what files hold that are not indexed, as they are now. For each whether that is a value concealed in every
+    /// file, None when it cannot be read.
+    pub fn read_others(&mut self, ws: &Workspace, files: &[&str]) -> Result<Vec<Option<bool>>> {
+        let eye = Eye::of(ws)?;
+        let found = crate::par::map(files, |file| -> Result<Option<Known>> {
+            match text_at(Path::new(&ws.abs_path(file)?)) {
+                Ok(Some(text)) => eye.know(file, &text).map(Some),
+                Ok(None) => Ok(Some(Known::default())),
+                // it is gone: the next run no longer finds it
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(Known::default())),
+                Err(_) => Ok(None),
+            }
+        });
+        let mut out = Vec::new();
+        for (file, known) in files.iter().zip(found) {
+            let known = known?;
+            out.push(known.as_ref().map(|k| !k.values.is_empty()));
+            if let Some(known) = known.filter(|k| !k.values.is_empty()) {
+                self.0.insert(file.to_string(), known);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn extend(&mut self, other: Learnt) {
+        self.0.extend(other.0);
+    }
+
+    /// See digest.
+    pub fn digest(&self, ws: &Workspace) -> String {
+        digest(ws, &self.every_value(ws))
+    }
+
+    fn every_value(&self, ws: &Workspace) -> Vec<String> {
+        let mut values: Vec<String> = self.0.values().flat_map(|k| k.values.clone()).collect();
+        values.extend(ws.concealing.iter().flat_map(|c| c.values.clone()));
+        ordered(values)
+    }
+
     pub fn holds(&self, file: &str) -> bool {
         self.0.contains_key(file)
     }
@@ -537,9 +608,7 @@ impl<'a> Concealer<'a> {
         learnt: Learnt,
     ) -> Result<Concealer<'a>> {
         let c = Self::over(ws, store)?;
-        let mut values: Vec<String> = learnt.0.values().flat_map(|k| k.values.clone()).collect();
-        values.extend(ws.concealing.iter().flat_map(|c| c.values.clone()));
-        let _ = c.values.set((ordered(values), None));
+        let _ = c.values.set((learnt.every_value(ws), None));
         {
             let mut known = c.known.borrow_mut();
             known.extend(files.map(|f| (f.clone(), Rc::default())));
@@ -557,7 +626,12 @@ impl<'a> Concealer<'a> {
         let indexed = self.store.get_file(file)?;
         let abs = self.ws.abs_path(file).ok();
         if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
-            let bytes = std::fs::read(abs).map_err(|_| stale(file, "cannot be read"))?;
+            let bytes = match std::fs::read(abs) {
+                Ok(b) => b,
+                // no answer quotes it; that its values are not known is a caveat of the answer
+                Err(_) if indexed.is_none() => Vec::new(),
+                Err(_) => return Err(stale(file, "cannot be read")),
+            };
             // check scans no binary file and no answer quotes one
             let binary = indexed.is_none() && bytes.contains(&0);
             let text = if binary {
@@ -643,8 +717,19 @@ impl<'a> Concealer<'a> {
                 Err(e) => return Err(e),
             }
         }
+        // as they are now: what they held when the index was written is concealed in it
+        for f in self.store.list_other_files()? {
+            if f.secrets && !f.unread {
+                all.extend(self.of(&f.path)?.iter().flat_map(|k| k.values.clone()));
+            }
+        }
         all.extend(self.ws.concealing.iter().flat_map(|c| c.values.clone()));
         Ok(self.values.get_or_init(|| (ordered(all), lacking)))
+    }
+
+    /// See digest.
+    pub fn digest(&self) -> Result<String> {
+        Ok(digest(self.ws, &self.values()?.0))
     }
 
     /// The values that are concealed in every text of this workspace.
@@ -957,6 +1042,7 @@ impl<'a> Concealer<'a> {
         }
         p.data = self.value(&p.data, &none, &all)?;
         let after = format!("{p:?}");
+        p.caveats.extend(unread(&self.store.list_other_files()?));
         if after != before || self.shows_a_redaction(&after) {
             // check says so itself
             if !p.caveats.iter().any(|c| CAVEAT.ends_with(c.as_str())) {

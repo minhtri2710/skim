@@ -40,6 +40,8 @@ pub struct FileFact {
     pub merkle_hash: String,
     /// Whether its text holds a value that answers conceal; never which.
     pub secrets: bool,
+    /// Whether a value was concealed in what the index stores of it, its own or that of another file.
+    pub concealed: bool,
 }
 
 pub const MODULE_NAME: &str = "<module>";

@@ -1,5 +1,7 @@
 //! Workspace file access shared by the read commands (src/nav/files.ts).
 
+use std::path::Path;
+
 use crate::workspace::{Workspace, discovered_files};
 
 /// Larger files are not read as text (generated bundles, data dumps).
@@ -19,18 +21,28 @@ pub fn workspace_files(ws: &Workspace) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Those of files the index does not hold: what the scan phase and the concealing of stored text read besides it.
+pub fn not_indexed(files: &[String], indexed: impl Fn(&str) -> bool) -> Vec<&String> {
+    files.iter().filter(|f| !indexed(f)).collect()
+}
+
 /// UTF-8 text of a workspace file, or None when it is missing, binary (contains NUL) or too large.
 pub fn read_text(ws: &Workspace, file: &str) -> Option<String> {
     let abs = ws.abs_path(file).ok()?;
-    let meta = std::fs::metadata(&abs).ok()?;
+    text_at(Path::new(&abs)).ok()?
+}
+
+/// The same, telling a file that cannot be read from one that is no text.
+pub fn text_at(path: &Path) -> std::io::Result<Option<String>> {
+    let meta = std::fs::metadata(path)?;
     if !meta.is_file() || meta.len() > MAX_TEXT_BYTES {
-        return None;
+        return Ok(None);
     }
-    let buf = std::fs::read(&abs).ok()?;
+    let buf = std::fs::read(path)?;
     if buf.contains(&0) {
-        return None;
+        return Ok(None);
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 /// Lines of a text without the empty string after a final newline.

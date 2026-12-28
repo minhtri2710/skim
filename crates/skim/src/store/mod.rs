@@ -68,6 +68,7 @@ pub const SCHEMA_TABLES: &[&str] = &[
     "verdicts",
     "meta",
     "file_stats",
+    "other_files",
     "check_cache",
     "symbol_search",
     "symbol_text",
@@ -177,6 +178,20 @@ pub struct FileStat {
     pub interface_hash: String,
     /// Hash of what the file's facts were extracted from; see schema.sql.
     pub facts_key: String,
+}
+
+/// What the indexer last saw of a file it does not index; see schema.sql.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OtherFile {
+    pub path: String,
+    pub size: f64,
+    pub mtime_ms: f64,
+    pub ctime_ms: f64,
+    pub ino: i64,
+    pub checked_ms: f64,
+    /// When it was last read.
+    pub secrets: bool,
+    pub unread: bool,
 }
 
 /// A reference or a non-import edge reduced to what a use of its target needs.
@@ -387,6 +402,7 @@ fn to_file(r: &Row) -> rusqlite::Result<FileFact> {
         content_hash: r.get(3)?,
         merkle_hash: r.get(4)?,
         secrets: r.get::<_, i64>(5)? == 1,
+        concealed: r.get::<_, i64>(6)? == 1,
     })
 }
 
@@ -703,11 +719,12 @@ impl Store {
     pub fn upsert_file(&self, f: &FileFact) -> Result<()> {
         self.db
             .prepare_cached(
-                "INSERT INTO files (path, project, language, content_hash, merkle_hash, secrets) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO files (path, project, language, content_hash, merkle_hash, secrets, concealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (path) DO UPDATE SET project = excluded.project, language = excluded.language,
-           content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash, secrets = excluded.secrets",
+           content_hash = excluded.content_hash, merkle_hash = excluded.merkle_hash, secrets = excluded.secrets,
+           concealed = excluded.concealed",
             )?
-            .execute(params![f.path, f.project, f.language, f.content_hash, f.merkle_hash, i64::from(f.secrets)])?;
+            .execute(params![f.path, f.project, f.language, f.content_hash, f.merkle_hash, i64::from(f.secrets), i64::from(f.concealed)])?;
         Ok(())
     }
 
@@ -1405,9 +1422,8 @@ impl Store {
             .optional()?)
     }
 
-    /// The files whose stored facts hold one of these values, or whose signature had another concealed in it when
-    /// marked is set.
-    pub fn files_holding(&self, values: &[String], marked: bool) -> Result<BTreeSet<String>> {
+    /// The files whose stored facts hold one of these values, with those where one was concealed when concealed is set.
+    pub fn files_holding(&self, values: &[String], concealed: bool) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
         let mut take = |sql: &str, p: &[&str]| -> Result<()> {
             let mut st = self.db.prepare_cached(sql)?;
@@ -1417,11 +1433,8 @@ impl Store {
             }
             Ok(())
         };
-        if marked {
-            take(
-                "SELECT DISTINCT file FROM symbols WHERE concealed <> ''",
-                &[],
-            )?;
+        if concealed {
+            take("SELECT path FROM files WHERE concealed = 1", &[])?;
         }
         for v in values {
             for (table, file, columns) in [
@@ -1449,26 +1462,6 @@ impl Store {
         Ok(out)
     }
 
-    /// Whether a stored fact, finding or check result holds one of these values.
-    pub fn holds(&self, values: &[String]) -> Result<bool> {
-        if !self.files_holding(values, false)?.is_empty() {
-            return Ok(true);
-        }
-        for v in values {
-            let quoted = js::quote(v);
-            let n: i64 = self.db.query_row(
-                "SELECT EXISTS (SELECT 1 FROM check_cache WHERE instr(results, ?1) > 0)
-                     OR EXISTS (SELECT 1 FROM findings WHERE instr(message || ' ' || evidence, ?1) > 0)",
-                [&quoted[1..quoted.len() - 1]],
-                |r| r.get(0),
-            )?;
-            if n > 0 {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Removes the findings and cached check results that hold one of these values: they are computed again.
     pub fn forget_results(&self, values: &[String]) -> Result<()> {
         for v in values {
@@ -1484,14 +1477,76 @@ impl Store {
         Ok(())
     }
 
+    /// Removes those in which a value was concealed: it may be none by now.
+    pub fn forget_redacted_results(&self) -> Result<()> {
+        self.db.execute_batch(
+            "DELETE FROM check_cache WHERE instr(results, ' chars]') > 0;
+             DELETE FROM findings WHERE instr(message || evidence, ' chars]') > 0;",
+        )?;
+        Ok(())
+    }
+
+    /// Notes that what a meta key stands for is done. It waits for no writer and does not fail: the note then lacks,
+    /// and the next run does the same again.
+    pub fn note_done(&self, key: &str, value: &str) {
+        let sql = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";
+        let _ = match unwaiting(&self.db) {
+            Some(own) => own.and_then(|own| own.execute(sql, [key, value])),
+            None => self.db.execute(sql, [key, value]),
+        };
+    }
+
+    pub fn list_other_files(&self) -> Result<Vec<OtherFile>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT path, size, mtime_ms, ctime_ms, ino, checked_ms, secrets, unread FROM other_files ORDER BY path",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(OtherFile {
+                path: r.get(0)?,
+                size: r.get(1)?,
+                mtime_ms: r.get(2)?,
+                ctime_ms: r.get(3)?,
+                ino: r.get(4)?,
+                checked_ms: r.get(5)?,
+                secrets: r.get::<_, i64>(6)? == 1,
+                unread: r.get::<_, i64>(7)? == 1,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn upsert_other_file(&self, f: &OtherFile) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO other_files VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?
+            .execute(params![
+                f.path,
+                f.size as i64,
+                f.mtime_ms,
+                f.ctime_ms,
+                f.ino,
+                f.checked_ms,
+                i64::from(f.secrets),
+                i64::from(f.unread)
+            ])?;
+        Ok(())
+    }
+
+    pub fn delete_other_file(&self, path: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM other_files WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
     /// See note_old_pages.
     pub fn note_old_pages(&self) -> Result<()> {
         note_old_pages(&self.db)
     }
 
     /// See remove_old_pages.
-    pub fn remove_old_pages(&self) -> Result<()> {
-        remove_old_pages(&self.db)
+    pub fn remove_old_pages(&self) {
+        remove_old_pages(&self.db);
     }
 
     /// Merges the search index, which keeps the words of deleted rows until then.
@@ -1862,7 +1917,7 @@ impl Store {
                     // what only tells of a secret is left out where there is none
                     let none = match n.as_str() {
                         "secrets" => v == Value::Number(0.0),
-                        "concealed" => v == Value::str(""),
+                        "concealed" => v == Value::Number(0.0) || v == Value::str(""),
                         _ => false,
                     };
                     if !none {
@@ -1978,37 +2033,41 @@ fn note_old_pages(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Another connection to the same file that waits for no lock; None for an index in memory.
+fn unwaiting(db: &Connection) -> Option<rusqlite::Result<Connection>> {
+    let path = db.path().filter(|p| !p.is_empty())?;
+    let own = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    );
+    Some(own.and_then(|own| {
+        own.busy_timeout(Duration::ZERO)?;
+        Ok(own)
+    }))
+}
+
 /// Removes the old pages noted: copies the log into the file, over them, and empties it. While another process reads
-/// an older state, or when no more files can be opened, they stay and the next index run tries again. No error, as
-/// what was committed is sound. Over a connection of its own, which does not wait.
-fn remove_old_pages(db: &Connection) -> Result<()> {
-    let noted: Option<i64> = db
-        .query_row("SELECT 1 FROM meta WHERE key = 'old_pages'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if noted.is_none() {
-        return Ok(());
+/// an older state or writes, or when no more files can be opened, they and the note stay and the next index run tries
+/// again. No error and no wait, as what was committed is sound.
+fn remove_old_pages(db: &Connection) {
+    let noted = db.query_row("SELECT 1 FROM meta WHERE key = 'old_pages'", [], |_| Ok(()));
+    if noted.is_err() {
+        return;
     }
-    if let Some(path) = db.path().filter(|p| !p.is_empty()) {
-        let own = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        );
-        let emptied = own.and_then(|own| {
-            own.busy_timeout(Duration::ZERO)?;
-            own.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                r.get::<_, i64>(0)
-            })
-        });
-        if !matches!(emptied, Ok(0)) {
-            return Ok(());
-        }
-    }
-    db.execute("DELETE FROM meta WHERE key = 'old_pages'", [])?;
-    Ok(())
+    let clear = "DELETE FROM meta WHERE key = 'old_pages'";
+    let _ = match unwaiting(db) {
+        Some(own) => own.and_then(|own| {
+            let busy: i64 = own.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                own.execute(clear, [])
+            } else {
+                Ok(0)
+            }
+        }),
+        None => db.execute(clear, []),
+    };
 }
 
 /// Gives an empty database the schema, and empties the index of another build for it: its facts are read from the
@@ -2052,7 +2111,7 @@ fn make_schema(db: &Connection, path: &str) -> Result<()> {
         Ok(emptied) => {
             db.execute_batch("COMMIT")?;
             if emptied {
-                remove_old_pages(db)?;
+                remove_old_pages(db);
                 say("the index was made by another skim build and is rebuilt from the sources");
             }
             Ok(())

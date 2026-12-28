@@ -775,7 +775,9 @@ fn a_failed_revision_build_cleans_only_its_own_files() {
     );
     std::fs::remove_dir_all(&other).unwrap(); // prunable: a `git worktree prune` would drop its record
     std::fs::create_dir_all(r.root.join(".skim")).unwrap();
-    let foreign = r.root.join(".skim/base-0000.db.4242-0.partial");
+    let foreign = r
+        .root
+        .join(".skim/base-0000000000000000000000000000000000000000.db.4242-0.partial");
     std::fs::write(&foreign, "x").unwrap();
     let listed = sh(&r.root, &["worktree", "list", "--porcelain"]);
 
@@ -794,7 +796,7 @@ fn a_failed_revision_build_cleans_only_its_own_files() {
     assert!(!db_of(&r, "base", missing).exists());
     assert_eq!(
         leftovers(&r),
-        vec!["base-0000.db.4242-0.partial".to_string()]
+        vec!["base-0000000000000000000000000000000000000000.db.4242-0.partial".to_string()]
     );
     sh(&r.root, &["worktree", "prune"]);
 }

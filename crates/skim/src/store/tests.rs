@@ -63,6 +63,7 @@ fn write_facts(store: &Store) {
                     content_hash: c.into(),
                     merkle_hash: m.into(),
                     secrets: false,
+                    concealed: false,
                 })?;
             }
             store.upsert_symbols(&[(
@@ -299,7 +300,7 @@ fn older_index(path: &str) {
         .unwrap();
     db.execute_batch(&ddl).unwrap();
     db.execute_batch(
-        "INSERT INTO projects VALUES ('', '.'); INSERT INTO files VALUES ('a.go', '', 'go', 'c', 'm', 0);
+        "INSERT INTO projects VALUES ('', '.'); INSERT INTO files VALUES ('a.go', '', 'go', 'c', 'm', 0, 0);
          INSERT INTO symbols VALUES ('a.go#A', 'function', 'A', 'a.go', 1, 0, 1, 1, 1, 'OldFactOfAnotherBuild', '', '', '');
          INSERT INTO entry_points VALUES ('a.go#A', 'http', 0, '/a', 'syntax', 'a.go', 1, 1, 1, '');
          INSERT INTO meta VALUES ('generation', '7'), ('links', 'old');",
@@ -443,6 +444,7 @@ fn dump_and_reads_match_reference() {
                     content_hash: c.into(),
                     merkle_hash: m.into(),
                     secrets: false,
+                    concealed: false,
                 })?;
             }
             store.upsert_symbols(&[(
@@ -1027,4 +1029,26 @@ fn a_writer_waits_for_another_only_so_long_and_says_why() {
         waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
         "{waited:?}"
     );
+}
+
+/// Clearing a note after the commit neither waits for a writer nor fails: the note stays for the next run.
+#[test]
+fn a_note_waits_for_no_writer() {
+    let dir = TmpDir::new("store-note");
+    let path = dir.join("skim.db").to_string_lossy().into_owned();
+    let store = open_database(&path).unwrap();
+    store.note_old_pages().unwrap();
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    store.remove_old_pages();
+    store.note_done("revisions", "1");
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(store.meta("old_pages").unwrap().is_some());
+    assert_eq!(store.meta("revisions").unwrap(), None);
+    other.execute_batch("ROLLBACK").unwrap();
+    store.remove_old_pages();
+    store.note_done("revisions", "1");
+    assert_eq!(store.meta("old_pages").unwrap(), None);
+    assert_eq!(store.meta("revisions").unwrap().as_deref(), Some("1"));
 }
