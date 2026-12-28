@@ -294,6 +294,49 @@ fn go_short_declarations_keep_the_type_of_a_variable_they_reuse() {
 }
 
 #[test]
+fn go_variables_of_external_types_may_hold_values_of_the_project() {
+    let root = project(
+        "go-named",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "src/a.go",
+                "package app\n\nimport \"net/http\"\n\nfunc iface() (h http.Handler) {\n\th = &Mine{}\n\th.ServeHTTP(nil, nil)\n\treturn\n}\n\nfunc field() (s *http.Server) {\n\ts = &http.Server{Handler: &Mine{}}\n\ts.Handler.ServeHTTP(nil, nil)\n\treturn\n}\n\nfunc alias() (s *http.Server) {\n\th := s.Handler\n\th.ServeHTTP(nil, nil)\n\treturn\n}\n\nfunc literal() {\n\t_ = func() (h http.Handler) {\n\t\th.ServeHTTP(nil, nil)\n\t\treturn\n\t}\n}\n\nfunc inBox() (b *Box) {\n\tb.Handler.ServeHTTP(nil, nil)\n\treturn\n}\n\nfunc laterBox() {\n\t_, b := box()\n\tb.Handler.ServeHTTP(nil, nil)\n}\n\nfunc laterEmbeds() {\n\t_, e := embeds()\n\te.ServeHTTP(nil, nil)\n}\n\nfunc reused(s *http.Server) {\n\tn, s := server()\n\t_ = n\n\ts.Handler.ServeHTTP(nil, nil)\n}\n\nfunc reusedBox(b *Box) {\n\tn, b := box()\n\t_ = n\n\tb.Handler.ServeHTTP(nil, nil)\n}\n\nfunc reusedFirst(h http.Handler) {\n\th, n := mine(), 1\n\t_ = n\n\th.ServeHTTP(nil, nil)\n}\n\nfunc hook() {\n\t_, s := server()\n\ts.ConnState(nil, 0)\n}\n\nfunc certain() (b *Box) {\n\tb.hits.Load()\n\tb.Own()\n\treturn\n}\n",
+            ),
+            (
+                "src/h.go",
+                "package app\n\nimport (\n\t\"net/http\"\n\t\"sync/atomic\"\n)\n\ntype Mine struct{}\n\nfunc (m *Mine) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n\nfunc (m *Mine) ConnState() {}\n\nfunc (m *Mine) Load() {}\n\nfunc (m *Mine) Close() {}\n\ntype Box struct {\n\tHandler http.Handler\n\thits    atomic.Int64\n}\n\nfunc (b *Box) Own() {}\n\ntype Embeds struct{ http.Handler }\n\nfunc box() (int, *Box) { return 0, nil }\n\nfunc embeds() (int, *Embeds) { return 0, nil }\n\nfunc server() (int, *http.Server) { return 0, nil }\n\nfunc mine() *Mine { return nil }\n",
+            ),
+        ],
+    );
+    let callers = |target: &str| {
+        let mut callers = listed(&root, "callers", target);
+        callers.sort();
+        callers
+    };
+    assert_eq!(
+        callers("src/h.go:Mine.ServeHTTP"),
+        [
+            "alias",
+            "field",
+            "iface",
+            "inBox",
+            "laterBox",
+            "laterEmbeds",
+            "literal",
+            "reused",
+            "reusedBox",
+            "reusedFirst",
+        ]
+        .map(|f| format!("src/a.go:{f}"))
+    );
+    // ConnState is a function field of http.Server, Load a method of atomic.Int64
+    assert_eq!(callers("src/h.go:Mine.ConnState"), ["src/a.go:hook"]);
+    assert!(callers("src/h.go:Mine.Load").is_empty());
+    assert_eq!(callers("src/h.go:Box.Own"), ["src/a.go:certain"]);
+}
+
+#[test]
 fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     let root = project(
         "py-open",

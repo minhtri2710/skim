@@ -274,6 +274,19 @@ fn third_party(package: &str) -> bool {
         .is_some_and(|host| host.contains('.'))
 }
 
+/// Whether a type of the Go standard library is known to be no interface and to have no field that holds a function:
+/// what a call on it names is then a method of that type.
+fn concrete(package: &str, ty: &str) -> bool {
+    match package {
+        "bytes" | "container/list" | "log" | "math/big" | "net/http/httptest" | "net/url"
+        | "regexp" | "strings" | "sync/atomic" | "text/template" | "time" => true,
+        "database/sql" => !matches!(ty, "Result" | "Scanner"),
+        "os" => ty == "File",
+        "sync" => !matches!(ty, "Locker" | "Pool"),
+        _ => false,
+    }
+}
+
 /// Whether a function of a package outside the project may be generic, so that its result may be a value of the
 /// project: any third-party one, whose signature is not read, and those of the standard library that are.
 fn may_return_project_value(lang: &str, package: &str, name: &str) -> bool {
@@ -1092,6 +1105,7 @@ impl SyntaxProject {
             if let Some(Val::Ext {
                 gives: Gives::Own, ..
             }) = c.made_by.as_ref().and_then(|e| self.type_of(&p, e, 1))
+                && !c.made_by.as_ref().is_some_and(|e| self.loose(&p, e, 1))
             {
                 continue;
             }
@@ -1188,7 +1202,7 @@ impl SyntaxProject {
             // any other member of a Go package is a type: the call converts to it
             Some(Val::Module { .. }) if p.lang == "go" => None,
             _ if r.module.is_some() => unknown.filter(|_| r.open),
-            _ if self.is_builtin(p, recv, 0) => None,
+            _ if self.is_builtin(p, recv, 0) && !self.loose(p, recv, 1) => None,
             _ => unknown,
         }
     }
@@ -3856,9 +3870,7 @@ impl SyntaxProject {
         l.init.as_ref().and_then(|i| self.type_of(p, i, depth + 1))
     }
 
-    /// Result k, not the first, of a Go call, from the type each project function it reaches declares. A type of the
-    /// standard library counts only behind a pointer: any other may be an interface that a project type implements,
-    /// and a field of a third-party type may hold a function of the project.
+    /// Result k, not the first, of a Go call, from the type each project function it reaches declares.
     fn later_result(&self, p: &ParsedFile, call: &Expr, k: usize, depth: usize) -> Option<Val> {
         let Expr::Call {
             recv,
@@ -3880,31 +3892,43 @@ impl SyntaxProject {
         };
         let r = self.resolve(p, &site, depth + 1);
         let mut vals = r.hits.iter().map(|h| {
-            let (ty, pointer) = h.def.scope.results.get(k)?.as_ref()?;
-            match self.resolve_type(&self.file(&h.file), ty, h.def.start + 1, depth + 1)? {
-                v @ Val::Class { .. } => Some(v),
-                Val::Ext {
-                    module,
-                    ty,
-                    value,
-                    conf,
-                    gives,
-                } if *pointer && !third_party(&module) => Some(Val::Ext {
-                    module,
-                    ty,
-                    value,
-                    conf,
-                    gives: match gives {
-                        Gives::Own => Gives::Any,
-                        g => g,
-                    },
-                }),
-                _ => None,
-            }
+            let ty = h.def.scope.results.get(k)?.as_ref()?;
+            self.resolve_type(&self.file(&h.file), ty, h.def.start + 1, depth + 1)
         });
         let first = vals.next()??;
         vals.all(|v| v.is_some_and(|v| same_val(&v, &first)))
             .then(|| lowered(first, r.confidence))
+    }
+
+    /// Whether e is taken from a Go variable that may hold a value of the project although its type is external: a
+    /// named result, a later result of a call, or a variable a := reuses, unless that gives it an external value.
+    fn loose(&self, p: &ParsedFile, e: &Expr, depth: usize) -> bool {
+        if p.lang != "go" || depth > MAX_INFER_DEPTH {
+            return false;
+        }
+        match e {
+            Expr::Name { name, pos } => self.local_at(p, name, *pos).is_some_and(|l| {
+                if l.loose {
+                    let again = l.again.as_ref();
+                    return !again.is_some_and(|v| {
+                        !self.loose(p, v, depth + 1)
+                            && matches!(
+                                self.type_of(p, v, depth + 1),
+                                Some(Val::Ext {
+                                    gives: Gives::Own,
+                                    ..
+                                })
+                            )
+                    });
+                }
+                l.part.is_some()
+                    || (l.ty.is_none()
+                        && l.init.as_ref().is_some_and(|i| self.loose(p, i, depth + 1)))
+            }),
+            Expr::Field { of, .. } => self.loose(p, of, depth + 1),
+            Expr::Call { recv: Some(r), .. } => self.loose(p, r, depth + 1),
+            _ => false,
+        }
     }
 
     /// Value of a field of a class or its ancestors, typed in the declaring file.
@@ -4967,6 +4991,10 @@ impl SyntaxProject {
             return self.by_name(p, site);
         };
         let mut typed = self.via_value(p, &v, site, depth);
+        let certain = matches!(&v, Val::Ext { module, ty: Some(t), .. } if concrete(module, t));
+        if typed.module.is_some() && !certain && self.loose(p, recv, depth + 1) {
+            return self.by_name(p, site);
+        }
         let receiver_type = match &v {
             Val::Class { cref, .. } => Some(cref.def.name.clone()),
             Val::Ext {
@@ -5477,7 +5505,7 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
     }
     for l in &p.scopes.locals {
         out.push_str(&format!(
-            "L {:?},{},{},{},{:?},{},{:?},{}\n",
+            "L {:?},{},{},{},{:?},{},{:?},{},{},{}\n",
             l.name,
             at(l.pos),
             at(l.start),
@@ -5485,6 +5513,8 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
             l.ty,
             l.init.as_ref().map_or(String::new(), |e| expr_text(e, at)),
             l.part.as_ref().map(|(e, k)| (expr_text(e, at), k)),
+            l.loose,
+            l.again.as_ref().map_or(String::new(), |e| expr_text(e, at)),
             l.global
         ));
     }
