@@ -277,53 +277,125 @@ fn a_failing_transaction_leaves_previous_facts_intact() {
     assert_eq!(dump(&store), before);
 }
 
-fn mismatch(path: &str) -> String {
+fn refused(path: &str) -> String {
     match open_database(path) {
-        Err(StoreError::SchemaMismatch(m)) => m,
+        Err(StoreError::NotOurs(m)) => m,
         Err(e) => panic!("other error {e}"),
         Ok(_) => panic!("opened"),
     }
 }
 
-#[test]
-fn mismatched_user_version_fails_fast() {
-    let dir = TmpDir::new("store-mismatch");
-    let path = dir.join("skim.db").to_string_lossy().into_owned();
-    drop(open_database(&path).unwrap());
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
-        .unwrap();
-    let m = mismatch(&path);
-    assert!(
-        m.contains(&format!(
-            "remove {path} with its {path}-wal and {path}-shm files"
-        )),
-        "{m}"
+/// An index with facts as an earlier build left it: entry points without the registering file in their key.
+fn older_index(path: &str) {
+    let ddl = DDL.replace(
+        "(symbol_id, kind, detail, prov_file)",
+        "(symbol_id, kind, detail)",
     );
-    assert!(!m.contains("delete the .skim directory"), "{m}");
-    let older = Connection::open(&path).unwrap();
-    older
-        .execute_batch(&format!(
-            "PRAGMA user_version = {SCHEMA_VERSION}; DROP TABLE refs;"
-        ))
+    assert_ne!(ddl, DDL);
+    let db = Connection::open(path).unwrap();
+    db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
         .unwrap();
-    drop(older);
-    assert!(mismatch(&path).contains("lacks table(s) refs"));
-    let other = dir.join("other.db").to_string_lossy().into_owned();
-    drop(open_database(&other).unwrap());
-    Connection::open(&other)
-        .unwrap()
-        .execute_batch("ALTER TABLE edges DROP COLUMN dependency_types")
+    db.execute_batch(&ddl).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects VALUES ('', '.'); INSERT INTO files VALUES ('a.go', '', 'go', 'c', 'm');
+         INSERT INTO symbols VALUES ('a.go#A', 'function', 'A', 'a.go', 1, 0, 1, 1, 1, '', '', '');
+         INSERT INTO entry_points VALUES ('a.go#A', 'http', 0, '/a', 'syntax', 'a.go', 1, 1, 1, '');
+         INSERT INTO meta VALUES ('generation', '7'), ('links', 'old');",
+    )
+    .unwrap();
+}
+
+fn is_new_and_empty(store: &Store) {
+    assert_eq!(master_of(&store.db).unwrap(), expected_master());
+    for (table, rows) in store.counts().unwrap() {
+        assert_eq!(rows, 0, "{table}");
+    }
+    let on: i64 = store
+        .db
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
         .unwrap();
-    assert!(mismatch(&other).contains("table(s) edges have other columns"));
-    let unindexed = dir.join("unindexed.db").to_string_lossy().into_owned();
-    drop(open_database(&unindexed).unwrap());
-    Connection::open(&unindexed)
-        .unwrap()
-        .execute_batch("DROP INDEX refs_from")
-        .unwrap();
-    assert!(mismatch(&unindexed).contains("other SQLite indexes or triggers"));
+    assert_eq!(on, 1);
+}
+
+#[test]
+fn an_index_of_another_build_is_emptied_for_this_one() {
+    let dir = TmpDir::new("store-other-build");
+    for (name, change) in [
+        ("older-key", ""),
+        ("version", "PRAGMA user_version = 2;"),
+        (
+            "no-table",
+            "DROP TABLE refs; DROP TABLE symbol_text; DROP TABLE symbol_rank;",
+        ),
+        ("no-meta", "DROP TABLE meta;"),
+        (
+            "no-column",
+            "ALTER TABLE edges DROP COLUMN dependency_types;",
+        ),
+        ("no-index", "DROP INDEX refs_from;"),
+    ] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        older_index(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(change)
+            .unwrap();
+        assert!(
+            matches!(open_readonly(&path), Err(StoreError::NotOurs(_))),
+            "{name}"
+        );
+        let store = open_database(&path).unwrap();
+        is_new_and_empty(&store);
+        // the counter goes on: a process that still holds answers of the old index never meets its number again
+        let generation = store.meta("generation").unwrap();
+        assert_eq!(
+            generation.as_deref(),
+            (name != "no-meta").then_some("7"),
+            "{name}"
+        );
+        assert_eq!(store.meta("links").unwrap(), None);
+    }
+}
+
+#[test]
+fn an_older_index_opened_by_several_at_once_is_replaced_once() {
+    let dir = TmpDir::new("store-at-once");
+    for round in 0..10 {
+        let path = dir
+            .join(format!("{round}.db"))
+            .to_string_lossy()
+            .into_owned();
+        older_index(&path);
+        // a process of the earlier build still reads a snapshot of it
+        let old = Connection::open(&path).unwrap();
+        let entries = || -> i64 {
+            old.query_row("SELECT count(*) FROM entry_points", [], |r| r.get(0))
+                .unwrap()
+        };
+        old.execute_batch("BEGIN").unwrap();
+        assert_eq!(entries(), 1);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let store = open_database(&path).unwrap();
+                    let project = ProjectFact {
+                        name: format!("{:?}", std::thread::current().id()),
+                        path: ".".into(),
+                    };
+                    store.upsert_project(&project).unwrap();
+                });
+            }
+        });
+        assert_eq!(entries(), 1, "the snapshot stays whole");
+        old.execute_batch("COMMIT").unwrap();
+        assert_eq!(entries(), 0);
+        let store = open_database(&path).unwrap();
+        assert_eq!(
+            store.list_projects().unwrap().len(),
+            4,
+            "no opening emptied what another wrote"
+        );
+    }
 }
 
 #[test]
@@ -594,54 +666,34 @@ fn dump_and_reads_match_reference() {
 }
 
 #[test]
-fn an_index_without_the_search_tables_fails_closed() {
-    let dir = TmpDir::new("store-search-schema");
-    for table in ["symbol_text", "symbol_rank"] {
-        let path = dir
-            .join(format!("{table}.db"))
-            .to_string_lossy()
-            .into_owned();
-        drop(open_database(&path).unwrap());
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(&format!("DROP TABLE {table}"))
-            .unwrap();
-        let m = mismatch(&path);
-        assert!(
-            m.contains(&format!("lacks table(s) {table}"))
-                && m.contains(&format!("remove {path} with its {path}-wal")),
-            "{m}"
-        );
-    }
-}
-
-#[test]
-fn foreign_view_only_and_extra_table_databases_fail_closed() {
+fn a_database_that_is_not_only_a_skim_index_is_refused_and_unchanged() {
     let dir = TmpDir::new("store-foreign");
-    let view_only = dir.join("view-only.db").to_string_lossy().into_owned();
-    Connection::open(&view_only)
-        .unwrap()
-        .execute_batch("CREATE VIEW foreign_v AS SELECT 1 AS x;")
-        .unwrap();
-    assert!(mismatch(&view_only).contains("does not match skim schema version"));
-    // A view-only foreign DB must not have skim's tables injected into it.
-    let tables: i64 = Connection::open(&view_only)
-        .unwrap()
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(tables, 0);
-
-    let extra = dir.join("extra-table.db").to_string_lossy().into_owned();
-    drop(open_database(&extra).unwrap());
-    Connection::open(&extra)
-        .unwrap()
-        .execute_batch("CREATE TABLE stray (id TEXT);")
-        .unwrap();
-    assert!(mismatch(&extra).contains("schema differs"));
+    let ours = DDL;
+    for (name, sql) in [
+        ("view", "CREATE VIEW foreign_v AS SELECT 1 AS x;".to_string()),
+        ("same-names", "CREATE TABLE files (path TEXT); CREATE TABLE symbols (id TEXT); CREATE TABLE edges (a TEXT); PRAGMA user_version = 1;".to_string()),
+        ("stray-table", format!("{ours} CREATE TABLE stray (id TEXT);")),
+        ("statistics", format!("{ours} ANALYZE; DROP INDEX refs_from;")),
+        ("left-over", format!("{ours} CREATE TABLE symbol_text_more (id TEXT);")),
+        ("stray-view", format!("{ours} CREATE VIEW stray AS SELECT 1 AS x;")),
+        ("no-version", format!("{ours} PRAGMA user_version = 0;")),
+    ] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        Connection::open(&path).unwrap().execute_batch(&sql).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let m = refused(&path);
+        assert!(m.contains(&path) && m.contains("move it away"), "{name}: {m}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
+    }
+    let text = dir.join("text").to_string_lossy().into_owned();
+    std::fs::write(
+        &text,
+        "not a database, but longer than the header of one\n".repeat(9),
+    )
+    .unwrap();
+    let before = std::fs::read(&text).unwrap();
+    assert!(open_database(&text).is_err());
+    assert_eq!(std::fs::read(&text).unwrap(), before);
 }
 
 #[test]

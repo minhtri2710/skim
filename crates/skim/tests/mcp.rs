@@ -937,3 +937,24 @@ fn ranked_symbols_are_the_same_through_the_cli_and_the_server() {
     }
     mcp.finish();
 }
+
+#[test]
+fn a_server_started_on_an_index_of_another_build_rebuilds_it() {
+    let fx = Fixture::new("app");
+    let answers = |root: &std::path::Path| {
+        let mut mcp = Mcp::start(root);
+        mcp.initialize();
+        let answers = ["skim_explore", "skim_check"].map(|tool| {
+            let a = mcp.call(tool, json!({}));
+            assert!(!Mcp::is_error(&a), "{tool}: {a}");
+            a["result"]["content"].clone()
+        });
+        assert_eq!(mcp.finish(), 0);
+        answers
+    };
+    let fresh = answers(&fx.root);
+    let generation = stored_generation(&fx.root);
+    support::age_index(&fx.root);
+    assert_eq!(answers(&fx.root), fresh);
+    assert!(stored_generation(&fx.root) > generation);
+}

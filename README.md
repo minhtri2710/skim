@@ -698,9 +698,9 @@ jobs:
   resolved.
 - Service linking needs literal or statically resolvable URLs and topics. Calls built at runtime stay
   unlinked, and topic publishers outside the built-in catalog are not recognized.
-- The index schema is version 1 and changes in place before the first release. When an upgrade reports a
-  schema mismatch, remove only the index file `.skim/skim.db` with its `-wal` and `-shm` files and run
-  `skim index`. Other files under `.skim` are not the index; keep them.
+- The index schema is version 1 and changes in place before the first release. After an upgrade that changes it,
+  the next command or `skim mcp` rebuilds `.skim/skim.db` from the sources and says so on stderr; only cached
+  `--system1` verdicts are lost. A file there that is not only a skim index is refused and left as it is.
 - Large TypeScript monorepos need memory: in the recorded Rust measurements, a cold check of ts-outline
   peaks around 1.12 GB RSS (persistent MCP server ~1.33 GB; the older Bun build peaked at 2.26 GB), and a
   cold check of the 2,740-case Java OWASP Benchmark takes ~19 s (~870 MB RSS). Rust macros are not

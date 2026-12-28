@@ -2,6 +2,7 @@
 //! callers rely on in the reference's row order.
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -78,7 +79,7 @@ const TEXT_WEIGHTS: &str = "10.0, 1.0, 1.0, 5.0";
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("{0}")]
-    SchemaMismatch(String),
+    NotOurs(String),
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("{0}")]
@@ -379,10 +380,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 impl Store {
     fn new(db: Connection, path: &str) -> Result<Store> {
         db.busy_timeout(BUSY_TIMEOUT)?;
-        db.execute_batch("PRAGMA foreign_keys = ON")?;
+        // before anything is written: a database that is not ours stays as it is
+        let schema = schema_of(&db)?;
+        if schema == Schema::Foreign {
+            return Err(not_ours(path, &schema));
+        }
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
-        init_schema(&db, path)?;
+        if schema != Schema::Current {
+            make_schema(&db, path)?;
+        }
+        db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912; PRAGMA foreign_keys = ON;")?;
         Ok(Store {
             db,
             tx_depth: Cell::new(0),
@@ -1676,25 +1683,6 @@ fn master_of(db: &Connection) -> Result<Vec<(String, String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn columns_of(db: &Connection) -> Result<Vec<(String, String)>> {
-    SCHEMA_TABLES
-        .iter()
-        .map(|t| {
-            let mut st = db.prepare(&format!("PRAGMA table_info({t})"))?;
-            let names: Vec<String> = st
-                .query_map([], |r| r.get::<_, String>("name"))?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok((t.to_string(), names.join(",")))
-        })
-        .collect()
-}
-
-fn indexes_of(db: &Connection) -> Result<Vec<(String, String)>> {
-    let mut st = db.prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name")?;
-    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
 fn expected_master() -> &'static [(String, String, String)] {
     static EXPECTED: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
     EXPECTED
@@ -1706,69 +1694,119 @@ fn expected_master() -> &'static [(String, String, String)] {
         .as_slice()
 }
 
-/// Creates schema v1 in an empty database, else checks the database has it. A mismatch names only the index file at
-/// path: its facts are rebuilt by indexing, and the other files under .skim are not the index.
-fn init_schema(db: &Connection, path: &str) -> Result<()> {
+/// What a database file is to this build.
+#[derive(PartialEq)]
+enum Schema {
+    Current,
+    Empty,
+    /// A skim index with the tables of another build.
+    OtherBuild,
+    /// Not a skim index, or one with tables or views that are not skim's.
+    Foreign,
+}
+
+fn schema_of(db: &Connection) -> Result<Schema> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    // Fast path for a matching v1 database: one sqlite_master query instead of creating a scratch DB and running
-    // PRAGMA table_info on every table.
     if version == SCHEMA_VERSION && master_of(db)? == expected_master() {
-        return Ok(());
+        return Ok(Schema::Current);
     }
-    let objects: i64 = db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
-    if version == 0 && objects == 0 {
-        db.execute_batch(&format!("BEGIN;{DDL}COMMIT;"))?;
-        return Ok(());
-    }
-    let present: Vec<String> = {
-        let mut st = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
-        st.query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    let missing: Vec<&str> = SCHEMA_TABLES
-        .iter()
-        .copied()
-        .filter(|t| !present.iter().any(|p| p == t))
-        .collect();
-    let why = if version != SCHEMA_VERSION {
-        Some(format!(
-            "index schema version {version} does not match skim schema version {SCHEMA_VERSION}"
-        ))
-    } else if !missing.is_empty() {
-        Some(format!(
-            "index lacks table(s) {} of this skim build",
-            missing.join(", ")
-        ))
-    } else {
-        // Mismatch diagnosis only: build a scratch DB lazily to pinpoint changed columns or indexes.
-        let scratch = Connection::open_in_memory()?;
-        scratch.execute_batch(DDL)?;
-        let want = columns_of(&scratch)?;
-        let have = columns_of(db)?;
-        let changed: Vec<&str> = want
-            .iter()
-            .zip(&have)
-            .filter(|(a, b)| a.1 != b.1)
-            .map(|(a, _)| a.0.as_str())
-            .collect();
-        if !changed.is_empty() {
-            Some(format!(
-                "index table(s) {} have other columns than this skim build",
-                changed.join(", ")
-            ))
-        } else if indexes_of(db)? != indexes_of(&scratch)? {
-            Some("index has other SQLite indexes or triggers than this skim build".to_string())
+    let tables: Vec<String> = db
+        .prepare("SELECT DISTINCT tbl_name FROM sqlite_master")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if version == 0 {
+        return Ok(if tables.is_empty() {
+            Schema::Empty
         } else {
-            Some("index schema differs from this skim build".to_string())
-        }
+            Schema::Foreign
+        });
+    }
+    // SQLite keeps each search index in tables of its own
+    let ours = |t: &String| {
+        let table = ["_data", "_idx", "_content", "_docsize", "_config"]
+            .iter()
+            .find_map(|end| t.strip_suffix(end))
+            .filter(|t| matches!(*t, "symbol_search" | "symbol_text"))
+            .unwrap_or(t);
+        SCHEMA_TABLES.contains(&table)
     };
-    match why {
-        None => Ok(()),
-        Some(w) => Err(StoreError::SchemaMismatch(format!(
-            "{w}; the index is a cache: remove {path} with its {path}-wal and {path}-shm files (nothing else under \
-             {SKIM_DIR}) and re-run skim index, which rebuilds it from the sources (cached decision verdicts are asked \
-             again only with --system1)"
-        ))),
+    // columns every build has had, and hardly anyone else's tables of these names
+    let marks: i64 = db.query_row(
+        "SELECT (SELECT count(*) FROM pragma_table_info('files') WHERE name IN ('content_hash', 'merkle_hash'))
+         + (SELECT count(*) FROM pragma_table_info('symbols') WHERE name IN ('signature', 'body_hash'))
+         + (SELECT count(*) FROM pragma_table_info('edges') WHERE name IN ('from_id', 'prov_file'))",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(if marks == 6 && tables.iter().all(ours) {
+        Schema::OtherBuild
+    } else {
+        Schema::Foreign
+    })
+}
+
+fn not_ours(path: &str, schema: &Schema) -> StoreError {
+    StoreError::NotOurs(if *schema == Schema::OtherBuild {
+        format!("{path} was made by another skim build")
+    } else {
+        format!(
+            "{path} is not a skim index or holds tables that are not skim's, so it is left as it is: move it away \
+             and run skim index"
+        )
+    })
+}
+
+/// Gives an empty database the schema, and empties the index of another build for it: its facts are read from the
+/// sources again. In one transaction, so that another process sees the old index or the new one, and one that waited
+/// for the lock finds the work done.
+fn make_schema(db: &Connection, path: &str) -> Result<()> {
+    // dropping a table would delete its rows one by one, through the cascades
+    db.execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")?;
+    let made = (|| {
+        let schema = schema_of(db)?;
+        match schema {
+            Schema::Current => return Ok(false),
+            Schema::Foreign => return Err(not_ours(path, &schema)),
+            Schema::Empty => db.execute_batch(DDL)?,
+            Schema::OtherBuild => {
+                // the counter goes on, as a running process may hold what it derived from the old facts under a number
+                let generation: Option<String> = if db.table_exists(None, "meta")? {
+                    db.query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                } else {
+                    None
+                };
+                for t in SCHEMA_TABLES {
+                    db.execute_batch(&format!("DROP TABLE IF EXISTS {t}"))?;
+                }
+                db.execute_batch(DDL)?;
+                if let Some(g) = generation {
+                    db.execute(
+                        "INSERT INTO meta (key, value) VALUES ('generation', ?1)",
+                        [g],
+                    )?;
+                }
+            }
+        }
+        Ok(schema == Schema::OtherBuild)
+    })();
+    match made {
+        Ok(emptied) => {
+            db.execute_batch("COMMIT")?;
+            if emptied {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "skim: the index was made by another skim build and is rebuilt from the sources"
+                );
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = db.execute_batch("ROLLBACK");
+            Err(e)
+        }
     }
 }
 
@@ -1789,7 +1827,8 @@ fn resolve_db_parent(path: &str) -> std::path::PathBuf {
     p.to_path_buf()
 }
 
-/// Opens a database file (or ":memory:") and creates schema v1 when it is empty; never follows a symbolic link.
+/// Opens a database file (or ":memory:"), giving it the schema when it is empty or the index of another build; never
+/// follows a symbolic link.
 pub fn open_database(path: &str) -> Result<Store> {
     let db = if path == ":memory:" {
         Connection::open_in_memory()?
@@ -1820,7 +1859,10 @@ pub fn open_readonly(path: &str) -> Result<Option<Store>> {
     )?;
     db.busy_timeout(BUSY_TIMEOUT)?;
     db.execute_batch("PRAGMA cache_size = -131072; PRAGMA mmap_size = 536870912;")?;
-    init_schema(&db, path)?;
+    let schema = schema_of(&db)?;
+    if schema != Schema::Current {
+        return Err(not_ours(path, &schema));
+    }
     Ok(Some(Store {
         db,
         tx_depth: Cell::new(0),
