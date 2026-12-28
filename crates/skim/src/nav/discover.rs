@@ -6,6 +6,7 @@ use super::files::{in_scope, normalize_scope, split_lines, workspace_files};
 use super::regions::{RegionKind, regions_of};
 use super::route::{Class, Route, Strategy, text_class};
 use crate::error::{Result, target};
+use crate::scan::conceal::{Concealer, Files};
 use crate::slice::query::{SymbolHit, ranked_symbols, symbol_hit};
 use crate::slice::target::{
     declared_term, display_target, edit_distance, line_target, parse_target, resolve_target,
@@ -162,6 +163,18 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
     }
 
     let mut text: Vec<TextHit> = Vec::new();
+    // made only when a line is cut: the start of a value before a cut is not recognized as one afterwards
+    let concealer = std::cell::OnceCell::new();
+    let shown = |file: &String, line: &str| -> Result<String> {
+        if js::utf16_len(js::trim(line)) <= MAX_LINE {
+            return Ok(clip(line));
+        }
+        if concealer.get().is_none() {
+            let _ = concealer.set(Concealer::over(ctx.workspace, ctx.store)?);
+        }
+        let own = Files::from([file.clone()]);
+        Ok(clip(&concealer.get().expect("set above").text(line, &own)?))
+    };
     for file in files.iter().filter(|_| direct.is_none()) {
         if text.len() >= TEXT {
             truncated = true;
@@ -193,7 +206,7 @@ pub fn discover(ctx: &NavContext, query: &str, opts: &DiscoverOptions) -> Result
                             file: file.clone(),
                             line: i + 1,
                             region,
-                            text: clip(line),
+                            text: shown(file, line)?,
                         });
                         in_file += 1;
                     }
