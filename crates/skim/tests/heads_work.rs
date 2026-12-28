@@ -144,7 +144,6 @@ fn an_untracked_index_or_binary_is_not_read_whole() {
         .collect();
     assert_eq!(files, [("big.bin", 0), ("new.txt", 2)]);
     assert_eq!(got[1].added, [(1, "one".into()), (2, "two".into())]);
-    println!("GOT {used}");
     assert!(used < SIZE / 8, "{used} bytes for a file of {SIZE}");
 }
 
