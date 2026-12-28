@@ -192,6 +192,56 @@ fn go_members_of_embedded_external_types_may_give_project_values() {
 }
 
 #[test]
+fn go_later_results_of_a_call_have_their_declared_types() {
+    let root = project(
+        "go-later",
+        &[
+            ("go.mod", "module example.com/app\ngo 1.21\n"),
+            (
+                "src/a.go",
+                "package app\n\nimport \"strings\"\n\nfunc own() {\n\t_, s, _ := parts()\n\ts.Apply(1)\n}\n\nfunc handle() {\n\t_, _, p := handles()\n\tp.Load().Apply(1)\n}\n\nfunc swap() {\n\t_, _, p := handles()\n\tp.Swap(nil).Apply(1)\n}\n\nfunc client() {\n\t_, c, _ := handles()\n\tc.Get().Apply(1)\n}\n\nfunc generic() {\n\t_, v := two[interface{ Apply(int) int }]()\n\tv.Apply(1)\n}\n\nfunc outside() {\n\t_, _, hits := parts()\n\thits.Load()\n\t_, b, _ := texts()\n\tb.Reset()\n}\n\nfunc iface() {\n\t_, h, _, _ := outer()\n\th.ServeHTTP(nil, nil)\n}\n\nfunc field() {\n\t_, _, s, _ := outer()\n\ts.Handler.ServeHTTP(nil, nil)\n}\n\nfunc hook() {\n\t_, _, _, c := outer()\n\tc.Apply(1)\n}\n\nfunc again() {\n\t_, err := strings.NewReader(\"\").ReadByte()\n\t_, _, err = texts()\n\t_ = err.Error()\n}\n\nfunc failed() {\n\t_, _, err := texts()\n\t_ = err.Error()\n}\n\nfunc declared() {\n\tvar _, _, hits = parts()\n\thits.Load()\n}\n",
+            ),
+            (
+                "src/b.go",
+                "package app\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n\t\"sync/atomic\"\n\n\t\"example.com/app/src/bag\"\n\t\"example.com/other/lib\"\n)\n\nfunc outer() (int, http.Handler, *http.Server, *lib.Client) { return 0, nil, nil, nil }\n\nfunc parts() (int, *bag.Set, *atomic.Int64) { return 0, nil, nil }\n\nfunc texts() (n int, b *strings.Builder, err error) { return 0, nil, nil }\n\nfunc handles() (int, *lib.Client, *atomic.Pointer[bag.Set]) { return 0, nil, nil }\n\nfunc two[T any]() (n int, v T) { return }\n",
+            ),
+            (
+                "src/bag/bag.go",
+                "package bag\n\nimport \"net/http\"\n\ntype Set struct{}\n\nfunc (s *Set) Apply(x int) int { return x }\n\ntype Other struct{}\n\nfunc (o *Other) Apply(x int) int { return x }\n\nfunc (o *Other) Load() {}\n\nfunc (o *Other) Reset() {}\n\nfunc (o *Other) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n\nfunc (o *Other) Error() string { return \"\" }\n",
+            ),
+            ("src/a_test.go", "package app\n"),
+        ],
+    );
+    let mut callers = listed(&root, "callers", "src/bag/bag.go:Set.Apply");
+    callers.sort();
+    assert_eq!(callers, ["src/a.go:handle", "src/a.go:own"]);
+    // an interface may hold a value of the project, a field of another module's type a function of it
+    for (f, name) in [
+        ("swap", "Apply"),
+        ("client", "Apply"),
+        ("generic", "Apply"),
+        ("hook", "Apply"),
+        ("iface", "ServeHTTP"),
+        ("field", "ServeHTTP"),
+        ("failed", "Error"),
+        ("again", "Error"),
+    ] {
+        let open = open_calls(&root, &format!("src/a.go:{f}"));
+        assert!(
+            matches!(&open[..], [l] if l.starts_with(&format!("call {name} at line"))),
+            "{f}: {open:?}"
+        );
+    }
+    for f in ["outside", "declared"] {
+        assert_eq!(
+            open_calls(&root, &format!("src/a.go:{f}")),
+            ["none: every call and effect target above resolved"],
+            "{f}"
+        );
+    }
+}
+
+#[test]
 fn python_calls_that_may_reach_the_project_are_said_to_be_unknown() {
     let root = project(
         "py-open",

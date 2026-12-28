@@ -95,6 +95,8 @@ pub struct ClassInfo {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefScope {
     pub returns: Option<TypeRef>,
+    /// The types of all results of a Go function that lists them, in order, and whether each is a pointer.
+    pub results: Vec<Option<(TypeRef, bool)>>,
     /// Returned expressions, for functions without a declared return type.
     pub return_exprs: Vec<Expr>,
     pub is_abstract: bool,
@@ -165,6 +167,8 @@ pub struct Local {
     /// Declared at module or package level: other files can import it.
     pub global: bool,
     pub held: Held,
+    /// The Go call that gives it, and which of its results it is, when that is not the first.
+    pub part: Option<(Expr, usize)>,
 }
 
 /// A Rust "impl Trait for Type" block.
@@ -898,6 +902,18 @@ fn returns_of(lang: &str, node: Node) -> Option<TypeRef> {
     type_ref(r)
 }
 
+fn results_of(lang: &str, node: Node) -> Vec<Option<(TypeRef, bool)>> {
+    let list = node.field("result").filter(|_| lang == "go");
+    let mut out = Vec::new();
+    for r in named(list.filter(|r| r.kind() == "parameter_list")) {
+        let ty = r.field("type");
+        let pointer = ty.is_some_and(|t| t.kind() == "pointer_type");
+        let ty = type_ref(ty).map(|t| (t, pointer));
+        out.extend(vec![ty; r.fields("name").len().max(1)]);
+    }
+    out
+}
+
 fn parameters_of<'t>(lang: &str, node: Node<'t>) -> Option<Node<'t>> {
     match lang {
         "kotlin" => {
@@ -1222,6 +1238,7 @@ impl<D: DefView> Analyzer<'_, D> {
             init,
             global,
             held: Held::Unknown,
+            part: None,
         });
     }
 
@@ -1229,6 +1246,18 @@ impl<D: DefView> Analyzer<'_, D> {
     fn holds(&mut self, held: Held) {
         if let Some(l) = self.locals.last_mut() {
             l.held = held;
+        }
+    }
+
+    /// Records which result of a call the binding just declared is.
+    fn is_part(&mut self, k: usize, values: &[Node]) {
+        if self.lang == "go"
+            && k > 0
+            && let [call] = values
+            && let Some(e @ Expr::Call { .. }) = self.expr(Some(*call))
+            && let Some(l) = self.locals.last_mut()
+        {
+            l.part = Some((e, k));
         }
     }
 
@@ -1789,6 +1818,7 @@ impl<D: DefView> Analyzer<'_, D> {
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
                     self.holds(held);
+                    self.is_part(k, &right);
                 }
             }
             "var_spec" => {
@@ -1813,6 +1843,9 @@ impl<D: DefView> Analyzer<'_, D> {
                         None if values.is_empty() => Held::Closure,
                         v => held_by(lang, v.copied()),
                     });
+                    if n.field("type").is_none() {
+                        self.is_part(k, &values);
+                    }
                 }
             }
             "range_clause" => {
@@ -2080,6 +2113,7 @@ pub fn analyze_scopes<D: DefView>(
         let returns = returns_of(lang, node);
         let abs = is_abstract(lang, node, &a.defs[i], owner_iface);
         a.defs[i].scope_mut().returns = returns;
+        a.defs[i].scope_mut().results = results_of(lang, node);
         a.defs[i].scope_mut().is_abstract = abs;
         let end = a.defs[i].end();
         let (params, variadic) = a.params(node, parameters_of(lang, node), owner, end);

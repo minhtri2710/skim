@@ -266,14 +266,19 @@ fn predeclared(lang: &str, name: &str) -> bool {
     }
 }
 
+/// Whether a Go package outside the project is not of the standard library.
+fn third_party(package: &str) -> bool {
+    package
+        .split('/')
+        .next()
+        .is_some_and(|host| host.contains('.'))
+}
+
 /// Whether a function of a package outside the project may be generic, so that its result may be a value of the
 /// project: any third-party one, whose signature is not read, and those of the standard library that are.
 fn may_return_project_value(lang: &str, package: &str, name: &str) -> bool {
     lang == "go"
-        && (package
-            .split('/')
-            .next()
-            .is_some_and(|host| host.contains('.'))
+        && (third_party(package)
             || matches!(
                 package,
                 "cmp" | "iter" | "maps" | "slices" | "unique" | "weak"
@@ -3845,7 +3850,61 @@ impl SyntaxProject {
         {
             return Some(v);
         }
+        if let Some((call, k)) = &l.part {
+            return self.later_result(p, call, *k, depth + 1);
+        }
         l.init.as_ref().and_then(|i| self.type_of(p, i, depth + 1))
+    }
+
+    /// Result k, not the first, of a Go call, from the type each project function it reaches declares. A type of the
+    /// standard library counts only behind a pointer: any other may be an interface that a project type implements,
+    /// and a field of a third-party type may hold a function of the project.
+    fn later_result(&self, p: &ParsedFile, call: &Expr, k: usize, depth: usize) -> Option<Val> {
+        let Expr::Call {
+            recv,
+            name,
+            pos,
+            args,
+        } = call
+        else {
+            return None;
+        };
+        let site = Site {
+            recv: recv.as_deref().cloned(),
+            opaque: false,
+            name: name.clone(),
+            pos: *pos,
+            args: args.clone(),
+            call: true,
+            is_new: false,
+        };
+        let r = self.resolve(p, &site, depth + 1);
+        let mut vals = r.hits.iter().map(|h| {
+            let (ty, pointer) = h.def.scope.results.get(k)?.as_ref()?;
+            match self.resolve_type(&self.file(&h.file), ty, h.def.start + 1, depth + 1)? {
+                v @ Val::Class { .. } => Some(v),
+                Val::Ext {
+                    module,
+                    ty,
+                    value,
+                    conf,
+                    gives,
+                } if *pointer && !third_party(&module) => Some(Val::Ext {
+                    module,
+                    ty,
+                    value,
+                    conf,
+                    gives: match gives {
+                        Gives::Own => Gives::Any,
+                        g => g,
+                    },
+                }),
+                _ => None,
+            }
+        });
+        let first = vals.next()??;
+        vals.all(|v| v.is_some_and(|v| same_val(&v, &first)))
+            .then(|| lowered(first, r.confidence))
     }
 
     /// Value of a field of a class or its ancestors, typed in the declaring file.
@@ -5396,7 +5455,7 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
             d.signature,
             d.owner,
             d.decorators,
-            sc.returns,
+            (&sc.returns, &sc.results),
             sc.is_abstract,
             sc.params,
             sc.variadic,
@@ -5418,13 +5477,14 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
     }
     for l in &p.scopes.locals {
         out.push_str(&format!(
-            "L {:?},{},{},{},{:?},{},{}\n",
+            "L {:?},{},{},{},{:?},{},{:?},{}\n",
             l.name,
             at(l.pos),
             at(l.start),
             at(l.end),
             l.ty,
             l.init.as_ref().map_or(String::new(), |e| expr_text(e, at)),
+            l.part.as_ref().map(|(e, k)| (expr_text(e, at), k)),
             l.global
         ));
     }
