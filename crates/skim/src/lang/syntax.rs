@@ -266,14 +266,32 @@ fn predeclared(lang: &str, name: &str) -> bool {
     }
 }
 
+/// Whether a Go package outside the project is not of the standard library.
+fn third_party(package: &str) -> bool {
+    package
+        .split('/')
+        .next()
+        .is_some_and(|host| host.contains('.'))
+}
+
+/// Whether a type of the Go standard library is known to be no interface and to have no field that holds a function:
+/// what a call on it names is then a method of that type.
+fn concrete(package: &str, ty: &str) -> bool {
+    match package {
+        "bytes" | "container/list" | "log" | "math/big" | "net/http/httptest" | "net/url"
+        | "regexp" | "strings" | "sync/atomic" | "text/template" | "time" => true,
+        "database/sql" => !matches!(ty, "Result" | "Scanner"),
+        "os" => ty == "File",
+        "sync" => !matches!(ty, "Locker" | "Pool"),
+        _ => false,
+    }
+}
+
 /// Whether a function of a package outside the project may be generic, so that its result may be a value of the
 /// project: any third-party one, whose signature is not read, and those of the standard library that are.
 fn may_return_project_value(lang: &str, package: &str, name: &str) -> bool {
     lang == "go"
-        && (package
-            .split('/')
-            .next()
-            .is_some_and(|host| host.contains('.'))
+        && (third_party(package)
             || matches!(
                 package,
                 "cmp" | "iter" | "maps" | "slices" | "unique" | "weak"
@@ -1087,6 +1105,7 @@ impl SyntaxProject {
             if let Some(Val::Ext {
                 gives: Gives::Own, ..
             }) = c.made_by.as_ref().and_then(|e| self.type_of(&p, e, 1))
+                && !c.made_by.as_ref().is_some_and(|e| self.loose(&p, e, 1))
             {
                 continue;
             }
@@ -1183,7 +1202,7 @@ impl SyntaxProject {
             // any other member of a Go package is a type: the call converts to it
             Some(Val::Module { .. }) if p.lang == "go" => None,
             _ if r.module.is_some() => unknown.filter(|_| r.open),
-            _ if self.is_builtin(p, recv, 0) => None,
+            _ if self.is_builtin(p, recv, 0) && !self.loose(p, recv, 1) => None,
             _ => unknown,
         }
     }
@@ -3232,6 +3251,9 @@ impl SyntaxProject {
         if self.local_at(p, name, pos).is_some() {
             return None;
         }
+        if let Some(t) = self.local_type(p, name, pos) {
+            return t.map(|t| (symbol_id(&t.file, &t.def.qualified), TYPED_CONFIDENCE));
+        }
         if implicit_this(p.lang) {
             let encl = enclosing(p, pos);
             let owner = if encl.is_some_and(|e| e.kind == "method" || e.kind == "class") {
@@ -3454,6 +3476,12 @@ impl SyntaxProject {
                     file: f.clone(),
                     def: def.clone(),
                 };
+                if def.scope.local {
+                    if def.kind == "method" {
+                        idx.methods.entry(def.name.clone()).or_default().push(r);
+                    }
+                    continue;
+                }
                 if def.kind == "class" {
                     idx.classes
                         .entry(def.name.clone())
@@ -3510,18 +3538,30 @@ impl SyntaxProject {
 
     /// Methods of a class declared in its own file, then in the other files of its package (Go).
     fn package_methods(&self, cref: &ClassRef, lang: &str) -> Vec<ClassRef> {
+        let local = cref.def.scope.local;
+        // the methods of a Go type name it, also when a type inside a function took its qualified name
+        let owner = if lang == "go" && !local {
+            &cref.def.name
+        } else {
+            &cref.def.qualified
+        };
         let mut own: Vec<ClassRef> = self
             .defs_of(&cref.file)
             .into_iter()
             .filter(|d| {
-                d.kind == "method" && d.owner.as_deref() == Some(cref.def.qualified.as_str())
+                d.kind == "method"
+                    && d.owner.as_ref() == Some(owner)
+                    && d.scope.local == local
+                    && (!local || (cref.def.start <= d.start && d.end <= cref.def.end))
             })
             .map(|def| ClassRef {
                 file: cref.file.clone(),
                 def,
             })
             .collect();
-        own.extend(self.in_package(&cref.file, lang, PkgMap::ByOwner, &cref.def.qualified));
+        if !local {
+            own.extend(self.in_package(&cref.file, lang, PkgMap::ByOwner, owner));
+        }
         own
     }
 
@@ -3587,7 +3627,7 @@ impl SyntaxProject {
         if let Some(own) = p
             .defs
             .iter()
-            .find(|x| x.kind == "class" && x.qualified == owner)
+            .find(|x| x.kind == "class" && x.qualified == owner && x.scope.local == d.scope.local)
         {
             return Some(ClassRef {
                 file: p.file.clone(),
@@ -3608,14 +3648,36 @@ impl SyntaxProject {
         })
     }
 
+    /// The type declared inside a Go function that name means at pos; Some(None) when it is one whose members are not
+    /// known, such as an alias or a type parameter.
+    fn local_type(&self, p: &ParsedFile, name: &str, pos: usize) -> Option<Option<ClassRef>> {
+        let t = p
+            .scopes
+            .local_types
+            .iter()
+            .filter(|t| t.name == name && t.start <= pos && pos < t.end)
+            .max_by_key(|t| t.start)?;
+        let def = p
+            .defs
+            .iter()
+            .find(|d| d.kind == "class" && d.scope.local && d.name == name && d.start == t.start);
+        Some(def.map(|d| ClassRef {
+            file: p.file.clone(),
+            def: d.clone(),
+        }))
+    }
+
     /// Project classes named name visible at pos: same file, imported name, package, then wildcard imports.
     fn find_class(
         &self,
         p: &ParsedFile,
         name: &str,
-        _pos: usize,
+        pos: usize,
     ) -> (Vec<ClassRef>, Option<String>) {
-        let is_class = |d: &Def| d.kind == "class" && d.name == name;
+        if let Some(t) = self.local_type(p, name, pos) {
+            return (t.into_iter().collect(), None);
+        }
+        let is_class = |d: &Def| d.kind == "class" && d.name == name && !d.scope.local;
         let same = self.find(std::slice::from_ref(&p.file), is_class);
         if !same.is_empty() {
             return (same, None);
@@ -3627,7 +3689,7 @@ impl SyntaxProject {
         }) = p.bindings.get(name)
         {
             let hit = self.find(files, |d| {
-                d.kind == "class" && (d.qualified == *bname || d.name == *bname)
+                d.kind == "class" && (d.qualified == *bname || d.name == *bname) && !d.scope.local
             });
             let e = if hit.is_empty() { ext.clone() } else { None };
             return (hit, e);
@@ -3661,7 +3723,9 @@ impl SyntaxProject {
                 dotted_expr(Some(qual), pos, &[]).and_then(|qe| self.type_of(p, &qe, depth + 1));
             match q {
                 Some(Val::Module { files, ext }) => {
-                    let hit = self.find(&files, |d| d.kind == "class" && d.name == t.name);
+                    let hit = self.find(&files, |d| {
+                        d.kind == "class" && d.name == t.name && !d.scope.local
+                    });
                     if hit.len() == 1 {
                         return Some(Val::Class {
                             cref: hit.into_iter().next().unwrap(),
@@ -3845,7 +3909,71 @@ impl SyntaxProject {
         {
             return Some(v);
         }
+        if let Some((call, k)) = &l.part {
+            return self.later_result(p, call, *k, depth + 1);
+        }
         l.init.as_ref().and_then(|i| self.type_of(p, i, depth + 1))
+    }
+
+    /// Result k, not the first, of a Go call, from the type each project function it reaches declares.
+    fn later_result(&self, p: &ParsedFile, call: &Expr, k: usize, depth: usize) -> Option<Val> {
+        let Expr::Call {
+            recv,
+            name,
+            pos,
+            args,
+        } = call
+        else {
+            return None;
+        };
+        let site = Site {
+            recv: recv.as_deref().cloned(),
+            opaque: false,
+            name: name.clone(),
+            pos: *pos,
+            args: args.clone(),
+            call: true,
+            is_new: false,
+        };
+        let r = self.resolve(p, &site, depth + 1);
+        let mut vals = r.hits.iter().map(|h| {
+            let ty = h.def.scope.results.get(k)?.as_ref()?;
+            self.resolve_type(&self.file(&h.file), ty, h.def.start + 1, depth + 1)
+        });
+        let first = vals.next()??;
+        vals.all(|v| v.is_some_and(|v| same_val(&v, &first)))
+            .then(|| lowered(first, r.confidence))
+    }
+
+    /// Whether e is taken from a Go variable that may hold a value of the project although its type is external: a
+    /// named result, a later result of a call, or a variable a := reuses, unless that gives it an external value.
+    fn loose(&self, p: &ParsedFile, e: &Expr, depth: usize) -> bool {
+        if p.lang != "go" || depth > MAX_INFER_DEPTH {
+            return false;
+        }
+        match e {
+            Expr::Name { name, pos } => self.local_at(p, name, *pos).is_some_and(|l| {
+                if l.loose {
+                    let again = l.again.as_ref();
+                    return !again.is_some_and(|v| {
+                        !self.loose(p, v, depth + 1)
+                            && matches!(
+                                self.type_of(p, v, depth + 1),
+                                Some(Val::Ext {
+                                    gives: Gives::Own,
+                                    ..
+                                })
+                            )
+                    });
+                }
+                l.part.is_some()
+                    || (l.ty.is_none()
+                        && l.init.as_ref().is_some_and(|i| self.loose(p, i, depth + 1)))
+            }),
+            Expr::Field { of, .. } => self.loose(p, of, depth + 1),
+            Expr::Call { recv: Some(r), .. } => self.loose(p, r, depth + 1),
+            _ => false,
+        }
     }
 
     /// Value of a field of a class or its ancestors, typed in the declaring file.
@@ -4326,6 +4454,13 @@ impl SyntaxProject {
                 if let Some(l) = self.local_at(p, name, *pos) {
                     return self.local_val(p, l, depth);
                 }
+                if let Some(t) = self.local_type(p, name, *pos) {
+                    return t.map(|cref| Val::Class {
+                        cref,
+                        is_static: true,
+                        conf: 1.0,
+                    });
+                }
                 if implicit_this(p.lang) {
                     let o = if enclosing(p, *pos).is_some_and(|d| d.kind == "method") {
                         self.owner_at(p, *pos)
@@ -4402,7 +4537,9 @@ impl SyntaxProject {
             }
             Expr::Field { of, name, .. } => match self.type_of(p, of, depth + 1)? {
                 Val::Module { files, ext } => {
-                    let cls = self.find(&files, |d| d.kind == "class" && d.qualified == *name);
+                    let cls = self.find(&files, |d| {
+                        d.kind == "class" && d.qualified == *name && !d.scope.local
+                    });
                     if cls.len() == 1 {
                         return Some(Val::Class {
                             cref: cls.into_iter().next().unwrap(),
@@ -4747,7 +4884,7 @@ impl SyntaxProject {
         self.pick(
             p,
             self.find(files, |d| {
-                d.qualified == name || d.qualified.starts_with(&at)
+                (d.qualified == name || d.qualified.starts_with(&at)) && !d.scope.local
             }),
             args,
         )
@@ -4817,6 +4954,11 @@ impl SyntaxProject {
             }
             if self.local_at(p, name, pos).is_some_and(|l| !l.global) {
                 return none();
+            }
+            if let Some(t) = self.local_type(p, name, pos) {
+                return self
+                    .one(t.into_iter().collect(), TYPED_CONFIDENCE, "same file", name)
+                    .unwrap_or_else(none);
             }
             let encl = enclosing(p, pos);
             if implicit_this(p.lang)
@@ -4908,6 +5050,10 @@ impl SyntaxProject {
             return self.by_name(p, site);
         };
         let mut typed = self.via_value(p, &v, site, depth);
+        let certain = matches!(&v, Val::Ext { module, ty: Some(t), .. } if concrete(module, t));
+        if typed.module.is_some() && !certain && self.loose(p, recv, depth + 1) {
+            return self.by_name(p, site);
+        }
         let receiver_type = match &v {
             Val::Class { cref, .. } => Some(cref.def.name.clone()),
             Val::Ext {
@@ -5384,7 +5530,7 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
             0
         };
         out.push_str(&format!(
-            "D {:?},{:?},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{},{:?},{},{:?},[{}]\n",
+            "D {:?},{:?},{},{},{},{},{},{},{:?},{:?},{:?},{:?},{},{:?},{},{},{:?},[{}]\n",
             d.qualified,
             d.name,
             d.kind,
@@ -5396,10 +5542,11 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
             d.signature,
             d.owner,
             d.decorators,
-            sc.returns,
+            (&sc.returns, &sc.results),
             sc.is_abstract,
             sc.params,
             sc.variadic,
+            sc.local,
             cls,
             returns.join(",")
         ));
@@ -5418,15 +5565,21 @@ fn interface_text(p: &ParsedFile, at: &mut dyn FnMut(usize) -> String) -> String
     }
     for l in &p.scopes.locals {
         out.push_str(&format!(
-            "L {:?},{},{},{},{:?},{},{}\n",
+            "L {:?},{},{},{},{:?},{},{:?},{},{},{}\n",
             l.name,
             at(l.pos),
             at(l.start),
             at(l.end),
             l.ty,
             l.init.as_ref().map_or(String::new(), |e| expr_text(e, at)),
+            l.part.as_ref().map(|(e, k)| (expr_text(e, at), k)),
+            l.loose,
+            l.again.as_ref().map_or(String::new(), |e| expr_text(e, at)),
             l.global
         ));
+    }
+    for t in &p.scopes.local_types {
+        out.push_str(&format!("Y {:?},{},{}\n", t.name, at(t.start), at(t.end)));
     }
     for t in &p.scopes.trait_impls {
         out.push_str(&format!(

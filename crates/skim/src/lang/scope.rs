@@ -95,6 +95,8 @@ pub struct ClassInfo {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefScope {
     pub returns: Option<TypeRef>,
+    /// The types of all results of a Go function that lists them, in order.
+    pub results: Vec<Option<TypeRef>>,
     /// Returned expressions, for functions without a declared return type.
     pub return_exprs: Vec<Expr>,
     pub is_abstract: bool,
@@ -104,6 +106,8 @@ pub struct DefScope {
     /// The last parameter takes any number of arguments (a Java varargs parameter).
     pub variadic: bool,
     pub cls: Option<ClassInfo>,
+    /// A Go type declared inside a function, or a method of one: LocalType says where its name means it.
+    pub local: bool,
 }
 
 /// The part of a definition scope analysis reads.
@@ -165,6 +169,12 @@ pub struct Local {
     /// Declared at module or package level: other files can import it.
     pub global: bool,
     pub held: Held,
+    /// The Go call that gives it, and which of its results it is, when that is not the first.
+    pub part: Option<(Expr, usize)>,
+    /// A named result of a Go function, or a variable from where a := reuses it on.
+    pub loose: bool,
+    /// The value that := gives it.
+    pub again: Option<Expr>,
 }
 
 /// A Rust "impl Trait for Type" block.
@@ -176,9 +186,19 @@ pub struct TraitImpl {
     pub end: usize,
 }
 
+/// Where the name of a type declared inside a Go function, or of a type parameter, hides the one of the package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalType {
+    pub name: String,
+    /// Start of the definition too, when the type has one.
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileScopes {
     pub locals: Vec<Local>,
+    pub local_types: Vec<LocalType>,
     pub trait_impls: Vec<TraitImpl>,
 }
 
@@ -224,6 +244,54 @@ fn is_block(t: &str) -> bool {
             | "extension_body"
             | "do_block"
     )
+}
+
+/// The node whose block a Go declaration belongs to; parameters, results and the body of a function share one.
+fn go_block<'t>(n: Node<'t>) -> Option<Node<'t>> {
+    let mut a = n.parent();
+    while let Some(p) = a {
+        let up = p.parent();
+        match p.kind() {
+            "block" => {
+                return up
+                    .filter(|f| {
+                        matches!(
+                            f.kind(),
+                            "function_declaration" | "method_declaration" | "func_literal"
+                        )
+                    })
+                    .or(Some(p));
+            }
+            "if_statement"
+            | "for_statement"
+            | "expression_switch_statement"
+            | "type_switch_statement"
+            | "expression_case"
+            | "type_case"
+            | "default_case"
+            | "communication_case"
+            | "source_file" => return Some(p),
+            _ => a = up,
+        }
+    }
+    None
+}
+
+/// Whether a Go declaration stands inside a function.
+fn go_in_function(n: Node) -> bool {
+    go_block(n).is_some_and(|b| b.kind() != "source_file")
+}
+
+/// Where a Go type begins: at its declaration, which also starts its definition, unless it is a later one of a group.
+fn go_type_start(spec: Node) -> usize {
+    spec.parent()
+        .filter(|d| named(Some(*d)).first().is_some_and(|f| f.id() == spec.id()))
+        .map_or(spec.start(), |d| d.start())
+}
+
+/// The results of a Go function that lists them, with or without names.
+fn go_results(n: Node) -> Option<Node> {
+    n.field("result").filter(|r| r.kind() == "parameter_list")
 }
 
 /// Languages whose parameters are the "parameter" children of a list that also holds defaults and modifiers.
@@ -898,6 +966,16 @@ fn returns_of(lang: &str, node: Node) -> Option<TypeRef> {
     type_ref(r)
 }
 
+fn results_of(lang: &str, node: Node) -> Vec<Option<TypeRef>> {
+    let list = go_results(node).filter(|_| lang == "go");
+    let mut out = Vec::new();
+    for r in named(list) {
+        let ty = type_ref(r.field("type"));
+        out.extend(vec![ty; r.fields("name").len().max(1)]);
+    }
+    out
+}
+
 fn parameters_of<'t>(lang: &str, node: Node<'t>) -> Option<Node<'t>> {
     match lang {
         "kotlin" => {
@@ -1155,6 +1233,7 @@ struct Analyzer<'a, D: DefView> {
     class_by_qualified: HashMap<String, usize>,
     self_names: &'a [&'a str],
     locals: Vec<Local>,
+    local_types: Vec<LocalType>,
     trait_impls: Vec<TraitImpl>,
 }
 
@@ -1186,6 +1265,9 @@ impl<D: DefView> Analyzer<'_, D> {
     }
 
     fn scope_end(&self, n: Node) -> usize {
+        if self.lang == "go" {
+            return go_block(n).map_or(self.root_end, |b| b.end());
+        }
         if function_scoped(self.lang) {
             return self
                 .innermost(n.start(), |d| {
@@ -1222,6 +1304,9 @@ impl<D: DefView> Analyzer<'_, D> {
             init,
             global,
             held: Held::Unknown,
+            part: None,
+            loose: false,
+            again: None,
         });
     }
 
@@ -1229,6 +1314,67 @@ impl<D: DefView> Analyzer<'_, D> {
     fn holds(&mut self, held: Held) {
         if let Some(l) = self.locals.last_mut() {
             l.held = held;
+        }
+    }
+
+    /// Records which result of a Go call the binding just declared is.
+    fn is_part(&mut self, k: usize, values: &[Node]) {
+        if let [call] = values
+            && k > 0
+            && let Some(call @ Expr::Call { .. }) = self.expr(Some(*call))
+            && let Some(l) = self.locals.last_mut()
+        {
+            l.part = Some((call, k));
+        }
+    }
+
+    /// Declares the named results of a Go function.
+    fn go_named_results(&mut self, n: Node, end: usize) {
+        let first = self.locals.len();
+        self.params(n, go_results(n), None, end);
+        for l in &mut self.locals[first..] {
+            l.loose = true;
+        }
+    }
+
+    /// Whether the block of a Go short declaration declares name before it. The declaration then only assigns value to
+    /// that variable, which keeps its type.
+    fn go_reuses(&mut self, n: Node, name: &str, value: Option<Node>) -> bool {
+        let Some(block) = go_block(n) else {
+            return false;
+        };
+        let declared =
+            |l: &&Local| l.end == block.end() && l.start >= block.start() && l.name == name;
+        if !self.locals.iter().any(|l| declared(&l)) {
+            return false;
+        }
+        self.go_assigns(name, n.start(), value);
+        let again = self.expr(value);
+        let last = self.locals.iter().filter(declared).max_by_key(|l| l.start);
+        if let Some(mut l) = last.cloned() {
+            l.start = n.end();
+            l.loose = true;
+            l.again = again;
+            self.locals.push(l);
+        }
+        true
+    }
+
+    /// Records that the Go variable a statement at pos assigns to holds value.
+    fn go_assigns(&mut self, name: &str, pos: usize, value: Option<Node>) {
+        if held_by(self.lang, value) == Held::Closure {
+            return;
+        }
+        let end = self
+            .locals
+            .iter()
+            .filter(|l| l.name == name && l.start <= pos && pos < l.end)
+            .max_by_key(|l| l.start)
+            .map(|l| l.end);
+        for l in &mut self.locals {
+            if l.name == name && Some(l.end) == end {
+                l.held = Held::Unknown;
+            }
         }
     }
 
@@ -1598,8 +1744,53 @@ impl<D: DefView> Analyzer<'_, D> {
             }
             "func_literal" if lang == "go" => {
                 self.params(n, n.field("parameters"), None, n.end());
+                self.go_named_results(n, n.end());
             }
-            "type_switch_statement" => self.shadow(n.field("alias"), n, n.start(), Some(n.end())),
+            "type_spec" | "type_alias" if lang == "go" && go_in_function(n) => {
+                if let (Some(name), Some(block)) = (n.field("name"), go_block(n)) {
+                    self.local_types.push(LocalType {
+                        name: name.text(),
+                        start: go_type_start(n),
+                        end: block.end(),
+                    });
+                }
+            }
+            "type_parameter_declaration" if lang == "go" => {
+                if let Some(of) = n.parent().and_then(|list| list.parent()) {
+                    let start = match of.kind() {
+                        "type_spec" | "type_alias" => go_type_start(of),
+                        _ => of.start(),
+                    };
+                    for name in n.fields("name") {
+                        self.local_types.push(LocalType {
+                            name: name.text(),
+                            start,
+                            end: of.end(),
+                        });
+                    }
+                }
+            }
+            // the receiver of a method names the type parameters of its type
+            "method_declaration" if lang == "go" => {
+                let args = n
+                    .field("receiver")
+                    .map(|r| r.descendants_of_type(&["type_arguments"]))
+                    .unwrap_or_default();
+                for name in args
+                    .iter()
+                    .flat_map(|a| a.descendants_of_type(&["type_identifier"]))
+                {
+                    self.local_types.push(LocalType {
+                        name: name.text(),
+                        start: n.start(),
+                        end: n.end(),
+                    });
+                }
+            }
+            // each case of a type switch declares the variable anew
+            "type_case" | "default_case" => {
+                self.shadow(field(n.parent(), "alias"), n, n.start(), Some(n.end()));
+            }
             "receive_statement" => {
                 let end = n.parent().map_or(n.end(), |p| p.end());
                 self.shadow(n.field("left"), n, n.end(), Some(end));
@@ -1608,16 +1799,7 @@ impl<D: DefView> Analyzer<'_, D> {
                 if lang == "go" {
                     let values = named(n.field("right"));
                     for (k, l) in named(n.field("left")).iter().enumerate() {
-                        let (name, pos) = (l.text(), l.start());
-                        if held_by(lang, values.get(k).copied()) != Held::Closure
-                            && let Some(local) = self
-                                .locals
-                                .iter_mut()
-                                .filter(|l| l.name == name && l.start <= pos && pos < l.end)
-                                .max_by_key(|l| l.start)
-                        {
-                            local.held = Held::Unknown;
-                        }
+                        self.go_assigns(&l.text(), l.start(), values.get(k).copied());
                     }
                 }
                 if lang == "lua" {
@@ -1785,10 +1967,14 @@ impl<D: DefView> Analyzer<'_, D> {
                     } else {
                         None
                     };
+                    if self.go_reuses(n, &l.text(), init) {
+                        continue;
+                    }
                     let held = held_by(lang, init);
                     let init = self.expr(init);
                     self.declare(Some(*l), n, None, init);
                     self.holds(held);
+                    self.is_part(k, &right);
                 }
             }
             "var_spec" => {
@@ -1813,6 +1999,9 @@ impl<D: DefView> Analyzer<'_, D> {
                         None if values.is_empty() => Held::Closure,
                         v => held_by(lang, v.copied()),
                     });
+                    if t.is_none() {
+                        self.is_part(k, &values);
+                    }
                 }
             }
             "range_clause" => {
@@ -2054,6 +2243,7 @@ pub fn analyze_scopes<D: DefView>(
     for (i, d) in defs.iter_mut().enumerate() {
         if d.kind() == "class" {
             d.scope_mut().cls = Some(class_info(lang, nodes[i]));
+            d.scope_mut().local = lang == "go" && go_in_function(nodes[i]);
             class_by_qualified.insert(d.qualified().to_string(), i);
         }
     }
@@ -2064,6 +2254,7 @@ pub fn analyze_scopes<D: DefView>(
         class_by_qualified,
         self_names,
         locals: Vec::new(),
+        local_types: Vec::new(),
         trait_impls: Vec::new(),
     };
     for i in 0..a.defs.len() {
@@ -2077,9 +2268,15 @@ pub fn analyze_scopes<D: DefView>(
         let owner_iface = owner
             .and_then(|o| a.defs[o].scope().cls.as_ref())
             .is_some_and(|c| c.iface);
+        let within_local = a
+            .defs
+            .iter()
+            .any(|d| d.scope().local && d.start() <= node.start() && node.end() <= d.end());
+        a.defs[i].scope_mut().local = within_local;
         let returns = returns_of(lang, node);
         let abs = is_abstract(lang, node, &a.defs[i], owner_iface);
         a.defs[i].scope_mut().returns = returns;
+        a.defs[i].scope_mut().results = results_of(lang, node);
         a.defs[i].scope_mut().is_abstract = abs;
         let end = a.defs[i].end();
         let (params, variadic) = a.params(node, parameters_of(lang, node), owner, end);
@@ -2087,6 +2284,9 @@ pub fn analyze_scopes<D: DefView>(
         a.defs[i].scope_mut().variadic = variadic;
         if lang == "go" && node.kind() == "method_declaration" {
             a.params(node, node.field("receiver"), owner, node.end());
+        }
+        if lang == "go" {
+            a.go_named_results(node, node.end());
         }
     }
     let mut stack = vec![root];
@@ -2097,6 +2297,7 @@ pub fn analyze_scopes<D: DefView>(
     }
     FileScopes {
         locals: a.locals,
+        local_types: a.local_types,
         trait_impls: a.trait_impls,
     }
 }
