@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use serde_json::{Value as Json, json};
 
@@ -407,7 +407,19 @@ fn vectors_path(root: &str) -> String {
 }
 
 fn sql(e: rusqlite::Error) -> Error {
-    Error::Other(format!("{VECTORS_DB}: {e}"))
+    Error::Other(format!("{VECTORS_DB}: {e}{}", advice(&e)))
+}
+
+/// What to do about a damaged file. It is never replaced by itself: its vectors may have cost money, and a copy of the
+/// file may still be good.
+fn advice(e: &rusqlite::Error) -> &'static str {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+            "; .skim/vectors.db is left as it is: put a good copy back, or move it away and run skim embed again, \
+             which sends every symbol again"
+        }
+        _ => "",
+    }
 }
 
 fn not_ours(path: &str) -> String {
@@ -493,7 +505,7 @@ fn open_read(root: &str) -> std::result::Result<Option<Connection>, String> {
     if std::fs::symlink_metadata(&path).is_err() {
         return Ok(None);
     }
-    let fail = |e: rusqlite::Error| format!("{path} cannot be read ({e})");
+    let fail = |e: rusqlite::Error| format!("{path} cannot be read ({e}){}", advice(&e));
     let db = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -511,7 +523,7 @@ fn open_read(root: &str) -> std::result::Result<Option<Connection>, String> {
 /// The vectors in use, read-only; None without vectors (no file, or nothing embedded yet).
 fn read_vectors(root: &str) -> std::result::Result<Option<Stored>, String> {
     let path = vectors_path(root);
-    let fail = |e: rusqlite::Error| format!("{path} cannot be read ({e})");
+    let fail = |e: rusqlite::Error| format!("{path} cannot be read ({e}){}", advice(&e));
     let Some(db) = open_read(root)? else {
         return Ok(None);
     };

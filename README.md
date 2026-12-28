@@ -701,6 +701,12 @@ jobs:
 - The index schema is version 1 and changes in place before the first release. After an upgrade that changes it,
   the next command or `skim mcp` rebuilds `.skim/skim.db` from the sources and says so on stderr; only cached
   `--system1` verdicts are lost. A file there that is not only a skim index is refused and left as it is.
+- A damaged `.skim/skim.db` is rebuilt the same way by the command or `skim mcp` that meets the damage, as long as its
+  list of tables can still be read whole and names only skim's. Otherwise it is left as it is, and the error says
+  what to move away. Damage is what SQLite can detect: it keeps no checksums, so a changed letter goes unnoticed. A
+  damaged `vectors.db` is never replaced, since its vectors may have cost money.
+- Two commands that index one project at once: the second waits up to 30 s for the first (120 s for one that rebuilds
+  a damaged index), says so on stderr, and then ends with an error. Commands that find nothing to index do not wait.
 - Large TypeScript monorepos need memory: in the recorded Rust measurements, a cold check of ts-outline
   peaks around 1.12 GB RSS (persistent MCP server ~1.33 GB; the older Bun build peaked at 2.26 GB), and a
   cold check of the 2,740-case Java OWASP Benchmark takes ~19 s (~870 MB RSS). Rust macros are not

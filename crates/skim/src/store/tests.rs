@@ -706,7 +706,10 @@ fn open_database_and_open_readonly_set_busy_timeout_and_reject_symlinks() {
         .db
         .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(rw_timeout, 5000);
+    assert_eq!(
+        rw_timeout, 0,
+        "a writer waits by its own handler (patience)"
+    );
     let ro = open_readonly(&real_s).unwrap().unwrap();
     let ro_timeout: i64 = ro
         .db
@@ -734,4 +737,193 @@ fn open_database_and_open_readonly_set_busy_timeout_and_reject_symlinks() {
             "open_readonly must reject symlink"
         );
     }
+}
+
+/// A workspace whose .skim/skim.db holds the given schema and rows enough for many pages.
+fn workspace_index(dir: &TmpDir, name: &str, ddl: &str) -> (String, std::path::PathBuf) {
+    let root = dir.join(name);
+    std::fs::create_dir_all(root.join(SKIM_DIR)).unwrap();
+    let file = root.join(SKIM_DIR).join("skim.db");
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch(ddl).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+         INSERT INTO meta SELECT 'key' || i, 'value' || i FROM n; INSERT INTO meta VALUES ('generation', '7');",
+    )
+    .unwrap();
+    (root.to_string_lossy().into_owned(), file)
+}
+
+fn overwrite(file: &Path, at: u64, bytes: &[u8]) {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::options().write(true).open(file).unwrap();
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(bytes).unwrap();
+}
+
+/// Pages that hold the list of tables of these files, and more.
+const TABLE_LIST: u64 = 64 * 4096;
+
+/// Overwrites the pages behind the list of tables, which hold rows.
+fn damage_rows(file: &Path) {
+    let len = std::fs::metadata(file).unwrap().len();
+    overwrite(file, TABLE_LIST, &vec![0xa5; (len - TABLE_LIST) as usize]);
+}
+
+fn cut(file: &Path, len: u64) {
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_len(len).unwrap();
+}
+
+#[test]
+fn a_damaged_index_is_replaced_in_place_and_counts_on() {
+    let dir = TmpDir::new("store-damaged");
+    let older = DDL.replace(
+        "(symbol_id, kind, detail, prov_file)",
+        "(symbol_id, kind, detail)",
+    );
+    let shorter = |f: &Path| cut(f, TABLE_LIST + 100);
+    type Harm<'a> = &'a dyn Fn(&Path);
+    for (name, ddl, harm) in [
+        ("rows", DDL, &damage_rows as Harm),
+        ("cut", DDL, &shorter as Harm),
+        ("older-build", older.as_str(), &damage_rows as Harm),
+    ] {
+        let (root, file) = workspace_index(&dir, name, ddl);
+        assert!(Repair::begin(&root).unwrap().is_none(), "{name}: sound");
+        harm(&file);
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap());
+        let repair = Repair::begin(&root).unwrap().expect("damaged");
+        let dead = file.with_file_name("skim.db.4242-0.partial");
+        std::fs::write(&dead, "left by a dead process").unwrap();
+        let other = file.with_file_name("skim.db.mine.partial");
+        std::fs::write(&other, "not ours").unwrap();
+        repair
+            .replace(|new| {
+                new.upsert_project(&ProjectFact {
+                    name: "new".into(),
+                    path: ".".into(),
+                })
+                .map_err(|e| e.to_string())?;
+                Ok(new)
+            })
+            .unwrap();
+        assert!(!dead.exists() && other.exists());
+        let store = open(&root).unwrap();
+        assert!(!store.is_damaged().unwrap());
+        assert_eq!(store.list_projects().unwrap().len(), 1);
+        // the counter goes on where it can still be read, and else from the clock: never back
+        let generation: u64 = store.meta("generation").unwrap().unwrap().parse().unwrap();
+        assert!(
+            generation == 8 || generation > 1_700_000_000,
+            "{generation}"
+        );
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&file).unwrap()),
+            inode,
+            "the same file: its log can never lie beside another one"
+        );
+    }
+}
+
+#[test]
+fn a_replacement_that_fails_leaves_the_damaged_file() {
+    let dir = TmpDir::new("store-damaged-fails");
+    let (root, file) = workspace_index(&dir, "w", DDL);
+    damage_rows(&file);
+    let before = std::fs::read(&file).unwrap();
+    let e = Repair::begin(&root)
+        .unwrap()
+        .unwrap()
+        .replace(|_| Err("database or disk is full".into()))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("skim.db") && e.contains("disk is full") && e.contains("left as it is"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(std::fs::read_dir(dir.join("w/.skim")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_damaged_file_that_may_not_be_ours_is_refused_and_unchanged() {
+    let dir = TmpDir::new("store-damaged-foreign");
+    let meta = "CREATE TABLE meta (key TEXT, value TEXT); PRAGMA user_version = 1;";
+    let borrowed = format!(
+        "{meta} CREATE TABLE files (path TEXT); CREATE TABLE symbols (id TEXT); CREATE TABLE edges (a TEXT);"
+    );
+    let stray = format!("{DDL} CREATE TABLE stray (id TEXT);");
+    let header = |f: &Path| overwrite(f, 0, &[0xa5; 100]);
+    let tables = |f: &Path| overwrite(f, 100, &[0xa5; 3000]);
+    let short = |f: &Path| cut(f, 8 * 4096);
+    type Harm<'a> = &'a dyn Fn(&Path);
+    for (name, ddl, harm) in [
+        ("foreign", meta, &damage_rows as Harm),
+        ("borrowed-names", &borrowed, &damage_rows as Harm),
+        ("stray-table", &stray, &damage_rows as Harm),
+        ("no-header", DDL, &header as Harm),
+        ("no-table-list", DDL, &tables as Harm),
+        ("cut-short", DDL, &short as Harm),
+    ] {
+        let (root, file) = workspace_index(&dir, name, ddl);
+        harm(&file);
+        let before = std::fs::read(&file).unwrap();
+        let e = match Repair::begin(&root) {
+            Err(e) => e.to_string(),
+            Ok(r) => panic!("{name}: accepted, damaged: {}", r.is_some()),
+        };
+        assert!(
+            e.contains("skim.db") && e.contains("move it away"),
+            "{name}: {e}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{name}");
+    }
+}
+
+#[test]
+fn only_reports_of_a_damaged_index_start_a_check() {
+    for message in [
+        "database or disk is full",
+        "disk I/O error",
+        "attempt to write a readonly database",
+        "database is locked",
+        "vectors.db: database disk image is malformed",
+    ] {
+        assert!(!reports_damage(message), "{message}");
+    }
+    assert!(reports_damage("database disk image is malformed"));
+    for name in [
+        "skim.db",
+        "skim.db-wal",
+        "skim.db.partial",
+        "skim.db.1-x.partial",
+        "skim.db.1-0.partial.bak",
+    ] {
+        assert!(!is_partial(name), "{name}");
+    }
+    assert!(is_partial("skim.db.1-0.partial-wal"));
+}
+
+#[test]
+fn a_writer_waits_for_another_only_so_long_and_says_why() {
+    let dir = TmpDir::new("store-busy");
+    let path = dir.join("i.db").to_string_lossy().into_owned();
+    let mut store = open_database(&path).unwrap();
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    store
+        .db
+        .busy_handler(Some(patience(Duration::from_millis(300))))
+        .unwrap();
+    let started = Instant::now();
+    let e = store
+        .write_transaction(|| Ok::<_, StoreError>(()))
+        .unwrap_err();
+    assert!(matches!(e, StoreError::Busy), "{e}");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
+        "{waited:?}"
+    );
 }
