@@ -701,12 +701,19 @@ jobs:
 - The index schema is version 1 and changes in place before the first release. After an upgrade that changes it,
   the next command or `skim mcp` rebuilds `.skim/skim.db` from the sources and says so on stderr; only cached
   `--system1` verdicts are lost. A file there that is not only a skim index is refused and left as it is.
-- `.skim` holds no secret value that `check` recognizes, only hashes from which a weak one can be guessed, so do not
-  share the directory. A value found in a dependency that is not indexed is not known to it. A finding file of
-  `reproduce` made before the index held its text this way answers "with other evidence" where the finding quotes a
-  secret, though the code is the same: write it again.
-  While another process reads the index during an upgrade, or as a value becomes a secret, the old text stays in
-  `.skim/skim.db` until that read has ended and skim has indexed once more.
+- `.skim` is written without the secret values that `check` recognizes in the files it scans, indexed or not (`.env`, JSON,
+  YAML, properties). It does hold hashes from which a weak value can be guessed, so do not share the directory. A value
+  of 16 or more characters, or one that looks random, is redacted in every file. A weak one, such as a word in `.env`, is
+  redacted only where it is declared. A file that git ignores or `exclude` names is not scanned, so a value that only it
+  declares is not known; nor is one found in a dependency that is not indexed. A file that cannot be read is named in a
+  caveat.
+  - When a value becomes a secret, the old text stays in `.skim` while another process reads the index or builds a
+    revision index, until that has ended and skim has indexed once more. A review that already runs may still show it.
+  - `index.scip` and `report.html` keep a value that becomes a secret after the export until they are exported again.
+  - A value that is also the name of a symbol is not redacted elsewhere; once that symbol is gone, the value stays in
+    what is stored of other files until they change.
+  - A finding file of `reproduce` made before the index held its text this way answers "with other evidence" where the
+    finding quotes a secret, though the code is the same: write it again.
 - A damaged `.skim/skim.db` is rebuilt the same way by the command or `skim mcp` that meets the damage, as long as its
   list of tables can still be read whole and names only skim's. Otherwise it is left as it is, and the error says
   what to move away. The rebuild needs free disk space of about three times the index. Damage is what SQLite can detect: it keeps no checksums, so a changed letter goes unnoticed. A
