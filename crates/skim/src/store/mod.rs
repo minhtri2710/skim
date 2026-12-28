@@ -83,7 +83,8 @@ pub enum StoreError {
     NotOurs(String),
     /// Another process kept the index locked for longer than a connection waits.
     #[error(
-        "another skim is indexing this project and did not finish in time: wait until it is done, or end it if it          hangs, then run this again"
+        "another skim is indexing this project and did not finish in time: wait until it is done, or end it if it \
+         hangs, then run this again"
     )]
     Busy,
     #[error("{0}")]
@@ -2088,6 +2089,8 @@ impl Repair {
                 .and_then(|g| g.parse::<u64>().ok())
                 .unwrap_or_else(|| (crate::telemetry::now_ms() / 1000) as u64);
             new.set_meta("generation", &(before + 1).to_string())?;
+            // its own log goes first: on disk are then the old index, the new one and the log of the copy
+            new.run("PRAGMA wal_checkpoint(TRUNCATE)")?;
             if Backup::new(&new.db, &mut old)?.step(-1)? != StepResult::Done {
                 return Err(StoreError::Busy);
             }

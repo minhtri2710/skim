@@ -467,6 +467,7 @@ fn changed_text_and_another_model_invalidate_vectors_which_fall_back_to_text() {
     std::fs::write(root.join(".skim/vectors.db"), "not sqlite").unwrap();
     let r = run(&root, &["embed", "ollama"], &e);
     assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("move it away"), "{}", r.stderr);
     assert_eq!(
         std::fs::read(root.join(".skim/vectors.db")).unwrap(),
         b"not sqlite"
