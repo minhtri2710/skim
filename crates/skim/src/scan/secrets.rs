@@ -136,6 +136,14 @@ fn may_hold_credential_key(line: &str) -> bool {
     WORDS.iter().any(|w| lower.contains(w))
 }
 
+/// A value of generic_quoted stands whole between two quotes: 16 characters or more, no white space. Decided for ASCII
+/// lines only, like may_hold_credential_key.
+fn may_quote_value(line: &str) -> bool {
+    line.split(['"', '\'', '`'])
+        .skip(1)
+        .any(|p| p.len() >= 16 && !p.contains(|c: char| c.is_ascii_whitespace() || c == '\u{b}'))
+}
+
 const MIN_ENTROPY: f64 = 3.5;
 
 /// Values a credential-named key holds that are not credentials: endpoints, addresses, file paths and identifier words.
@@ -246,19 +254,22 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
         skim_core::re!(r"^\.env(\..+)?$|\.(properties|ini|cfg|conf)$").test(basename(file));
     let allowed = |v: &str| opts.allow.iter().any(|re| re.test(v));
     let pats = patterns();
-    for (i, line_text) in skim_core::re!(r"\r?\n")
-        .split(text)
-        .into_iter()
-        .map(Option::unwrap_or_default)
-        .enumerate()
-    {
-        let line = i as i64 + 1;
+    let mut rest = Some(text);
+    let mut i = 0;
+    while let Some(at) = rest {
+        let (line_text, more) = match at.split_once('\n') {
+            Some((l, more)) => (l.strip_suffix('\r').unwrap_or(l), Some(more)),
+            None => (at, None),
+        };
+        rest = more;
+        i += 1;
+        let line = i;
         let mut taken: Vec<(usize, usize)> = Vec::new();
         for p in &pats {
             if !p.needles.iter().any(|n| line_text.contains(n)) {
                 continue;
             }
-            for m in match_all(p.re, &line_text) {
+            for m in match_all(p.re, line_text) {
                 let value = m.get(p.group).unwrap_or_default();
                 let whole = units(&m.get(0).unwrap_or_default());
                 let start = m.start() + index_of(&whole, &units(&value), false);
@@ -279,7 +290,9 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
                 ));
             }
         }
-        if line_text.is_ascii() && !may_hold_credential_key(&line_text) {
+        if line_text.is_ascii()
+            && (!may_hold_credential_key(line_text) || !env_like && !may_quote_value(line_text))
+        {
             continue;
         }
         let quoted = generic_quoted();
@@ -290,7 +303,7 @@ pub fn scan_secrets(file: &str, text: &str, opts: &SecretOptions) -> Vec<ScanHit
         };
         for re in generic {
             let is_quoted = std::ptr::eq(re, quoted);
-            for m in match_all(re, &line_text) {
+            for m in match_all(re, line_text) {
                 let value = m.get(if is_quoted { 3 } else { 2 }).unwrap_or_default();
                 let whole = units(&m.get(0).unwrap_or_default());
                 let start = m.start() + index_of(&whole, &units(&value), true);
@@ -340,5 +353,49 @@ pub fn env_file_hit(file: &str, severity: &str) -> ScanHit {
         evidence,
         confidence: 1.0,
         detail: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The filter may only pass over a line the expression cannot match.
+    #[test]
+    fn a_line_without_a_long_quoted_value_is_passed_over_and_no_other() {
+        let (a, b) = ("Zq7Kx2mWp9Tn4Rv8", "Zq7Kx2mWp9Tn4Rv");
+        for q in ['"', '\'', '`'] {
+            for (value, held) in [(a, true), (b, false), ("Zq7Kx2mW p9Tn4Rv8", false)] {
+                for line in [
+                    format!("apiToken = {q}{value}{q}"),
+                    format!("\"apiToken\": {q}{value}{q},"),
+                    format!("f({q}x{q}, token={q}{value}{q})"),
+                ] {
+                    assert_eq!(may_quote_value(&line), held, "{line}");
+                    assert_eq!(
+                        !match_all(generic_quoted(), &line).is_empty(),
+                        held,
+                        "{line}"
+                    );
+                }
+            }
+        }
+        assert!(!may_quote_value(
+            "const accessTokenProvider = createProvider(options);"
+        ));
+    }
+
+    #[test]
+    fn lines_end_at_a_line_feed_with_or_without_a_carriage_return() {
+        let opts = SecretOptions {
+            severity: "error".into(),
+            allow: &[],
+        };
+        let text = "a\r\n\napiToken = \"Zq7Kx2mWp9Tn4Rv8Lb3c\"\r\nb";
+        let found = scan_secrets("a.ts", text, &opts);
+        assert_eq!(
+            found.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(),
+            [(3, 13)]
+        );
     }
 }
