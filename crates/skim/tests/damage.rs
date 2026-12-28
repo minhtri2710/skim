@@ -139,6 +139,80 @@ fn damage_in_a_search_index_is_repaired_before_and_after_an_edit() {
     }
 }
 
+/// The advice to move the index away is for damage that SQLite reports again, never for an error that quotes the words.
+#[test]
+fn only_damage_that_comes_back_gets_the_advice_to_move_the_index() {
+    const WORDS: &str = "database disk image is malformed";
+    const ADVICE: &str = "is left as it is";
+    let fx = Fixture::new("app");
+    let file = format!("src/{WORDS}.ts");
+    std::fs::write(fx.root.join(&file), "export const a = 1;\n").unwrap();
+    skim(&fx.root, &["index"]);
+    let missing = format!("{file}:nothing");
+    for args in [
+        ["show", WORDS],
+        ["outline", WORDS],
+        ["slice", WORDS],
+        ["context", WORDS],
+        ["slice", &missing],
+    ] {
+        let r = skim(&fx.root, &args);
+        assert!(
+            r.code != 0 && r.stderr.contains(WORDS),
+            "{args:?}: {}",
+            r.stderr
+        );
+        assert!(!r.stderr.contains(ADVICE), "{args:?}: {}", r.stderr);
+    }
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    for target in [WORDS, &missing] {
+        let a = mcp.call("skim_context", json!({"target": target}));
+        assert!(Mcp::is_error(&a) && Mcp::text(&a).contains(WORDS), "{a}");
+        assert!(!Mcp::text(&a).contains(ADVICE), "{a}");
+    }
+    assert_eq!(mcp.finish(), 0);
+    let rules = fx.root.join(".skim-rules.yaml");
+    let kept = std::fs::read(&rules).ok();
+    std::fs::write(&rules, format!("{WORDS}: 1\n")).unwrap();
+    let r = skim(&fx.root, &["overview"]);
+    assert!(r.code != 0 && r.stderr.contains(WORDS), "{}", r.stderr);
+    assert!(!r.stderr.contains(ADVICE), "{}", r.stderr);
+    match kept {
+        Some(text) => std::fs::write(&rules, text).unwrap(),
+        None => std::fs::remove_file(&rules).unwrap(),
+    }
+
+    // an empty page of a table where one of an index belongs: SQLite's check passes it, a command does not
+    skim(&fx.root, &["index"]);
+    let db = rusqlite::Connection::open(index_of(&fx.root)).unwrap();
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let page: u64 = db
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'findings_rule'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as u64;
+    drop(db);
+    let mut bytes = std::fs::read(index_of(&fx.root)).unwrap();
+    let at = (page as usize - 1) * 4096;
+    bytes[at..at + 4096].fill(0);
+    bytes[at] = 0x0d;
+    bytes[at + 5] = 0x10;
+    std::fs::write(index_of(&fx.root), bytes).unwrap();
+    std::fs::write(fx.root.join("src/probe.ts"), "export function probe() {}\n").unwrap();
+    sound(&fx.root);
+    let r = skim(&fx.root, &["overview"]);
+    assert!(r.code == 1 && r.stderr.contains(ADVICE), "{}", r.stderr);
+    let mut mcp = Mcp::start(&fx.root);
+    mcp.initialize();
+    let a = mcp.call("skim_discover", json!({"query": "order"}));
+    assert!(Mcp::is_error(&a) && Mcp::text(&a).contains(ADVICE), "{a}");
+    assert_eq!(mcp.finish(), 0);
+}
+
 /// Changed bytes that leave the structure of the file valid are no damage to SQLite.
 #[test]
 fn a_changed_text_that_cannot_be_read_names_what_to_move_away() {
