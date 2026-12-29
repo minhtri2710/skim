@@ -701,14 +701,23 @@ jobs:
 - The index schema is version 1 and changes in place before the first release. After an upgrade that changes it,
   the next command or `skim mcp` rebuilds `.skim/skim.db` from the sources and says so on stderr; only cached
   `--system1` verdicts are lost. A file there that is not only a skim index is refused and left as it is.
-- `.skim` is written without the secret values that `check` recognizes in the files it scans, indexed or not (`.env`, JSON,
-  YAML, properties). It does hold hashes from which a weak value can be guessed, so do not share the directory. A value
-  of 16 or more characters, or one that looks random, is redacted in every file. A weak one, such as a word in `.env`, is
-  redacted only where it is declared. A file that git ignores or `exclude` names is not scanned, so a value that only it
-  declares is not known; nor is one found in a dependency that is not indexed. A file that cannot be read is named in a
-  caveat; a file edited meanwhile is stored with the values that only the unreadable one declares, until that one can be
-  read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and
-  `show`, `context` and `explore` can print a value that only this file declares, with the caveat.
+- `.skim` is written without the secret values that `check` recognizes in the files it scans, indexed or not (JSON, YAML,
+  properties), and without those that an env file (`.env`, `.env.*`; not `.env.example` and the like) declares, also when git
+  ignores it. It does hold hashes from which a weak value can be guessed, so do not share the directory. Of an ignored
+  env file only its path, file data such as size and times, and whether it holds such a value are kept, and no command
+  shows its content.
+  - Redacted in every file is a value of at least 16 characters that `check` recognizes or that looks random. So a long
+    version tag, a role ARN or a dated model name in an env file can be redacted in source too: let it through with
+    `secrets.allow` in `.skim-rules.yaml`. A shorter or plainer value, such as a word in `.env`, is redacted only where it
+    is declared.
+  - Not known, and so not redacted elsewhere, is a value declared only in: a file that `exclude` names; an ignored file of
+    another name (`.envrc`, `local.yaml`) or in a directory git ignores as a whole; an env file outside the project, such
+    as at the root of a monorepo when only a package is opened, or in the main checkout when skim runs in another git
+    worktree; an earlier version of an ignored env file; a dependency that is not indexed.
+  - A file that cannot be read, an env file over 1 MB and an env file that links out of the project are named in a caveat.
+    A file edited or a revision indexed meanwhile is stored with the values that only such a file declares, until it can
+    be read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and
+    `show`, `context` and `explore` can print a value that only this file declares, with the caveat.
   - When a value becomes a secret, the old text stays in `.skim` while another process reads the index or builds a
     revision index, until that has ended and skim has indexed once more. A review that already runs may still show it.
   - `index.scip` and `report.html` keep a value that becomes a secret after the export until they are exported again.
