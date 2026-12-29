@@ -1130,3 +1130,271 @@ fn a_change_of_policy_reads_the_files_that_are_not_indexed_again() {
     unstored(&fx, &[WORDY], "the allowance is gone");
     as_fresh(&fx, "the allowance is gone");
 }
+
+/// The project of quoted() as a repository that ignores its env files, whatever the ignore file of who runs the test.
+fn ignoring(value: &str) -> Fixture {
+    let fx = project();
+    quoted(&fx, value);
+    std::fs::remove_file(fx.root.join(".env")).unwrap();
+    fx.commit_all();
+    fx.git(&["config", "core.excludesFile", "/dev/null"]);
+    write_file(&fx.root, ".gitignore", ".skim/\n.env\n.env.*\nbuilt/\n");
+    fx.git(&["add", "-A"]);
+    fx.git(&["commit", "-q", "-m", "chore: ignore env files"]);
+    fx
+}
+
+/// Every command and tool that reads the project, without these values and without the content of an env file.
+fn unshown(fx: &Fixture, values: &[&str], mcp: &mut Mcp) {
+    let quiet = |out: &str, what: &str| {
+        for v in values.iter().chain(&["ONLY_ENV_KEY"]) {
+            assert!(!out.contains(v), "{what} prints {v}:\n{out}");
+        }
+    };
+    let commands = "index|explore|explore quote|explore src/quote.ts|explore src/quote.ts --depth deep|explore .env|context src/quote.ts:quote|context call --brief|show src/quote.ts|show src/srv.ts|show src/deco.py|show .env|outline src/quote.ts|outline .env|discover quote|discover hooks|discover env|discover Like --in comments|refs src/quote.ts:quote|query symbol quote|query callers hook|slice call|slice call --effects|contract call|surface|map|deps src/quote.ts|deps .env|overview|compare call hook|graph --format json --level symbol|graph --format dot --level file|radar|check --all|check --format sarif|report|export --format scip|blast --base HEAD|review|review --format markdown|ci --base HEAD|radar change --base HEAD";
+    for line in commands.split('|') {
+        for json in [false, true] {
+            let mut args: Vec<&str> = line.split(' ').collect();
+            if json {
+                if line.contains("--format") {
+                    continue;
+                }
+                args.push("--json");
+            }
+            let r = skim(&fx.root, &args);
+            quiet(&(r.stdout + &r.stderr), &args.join(" "));
+        }
+    }
+    // whether the tool answers: an env file is no file of the workspace to those that show one
+    for (tool, args, answers) in [
+        ("skim_explore", json!({"query": "quote"}), true),
+        ("skim_explore", json!({"query": ".env"}), true),
+        (
+            "skim_context",
+            json!({"target": "src/quote.ts:quote"}),
+            true,
+        ),
+        ("skim_show", json!({"targets": "src/quote.ts"}), true),
+        ("skim_show", json!({"targets": ".env"}), false),
+        ("skim_discover", json!({"query": "hooks"}), true),
+        ("skim_refs", json!({"target": "src/quote.ts:quote"}), true),
+        ("skim_slice", json!({"target": "src/quote.ts:call"}), true),
+        (
+            "skim_trace",
+            json!({"mode": "contract", "target": "src/quote.ts:call"}),
+            true,
+        ),
+        ("skim_trace", json!({"mode": "surface"}), true),
+        (
+            "skim_trace",
+            json!({"mode": "graph", "level": "symbol", "format": "json"}),
+            true,
+        ),
+        ("skim_check", json!({"all": true}), true),
+        ("skim_audit", json!({}), true),
+        ("skim_review", json!({}), true),
+    ] {
+        let a = mcp.call(tool, args.clone());
+        assert_eq!(!Mcp::is_error(&a), answers, "{tool} {args}: {a}");
+        quiet(&a.to_string(), tool);
+    }
+    unstored(fx, values, "after every command");
+    let path = fx.root.join(".skim/skim.db");
+    let store = skim::store::open_readonly(path.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let dump = store.dump().unwrap().to_json();
+    assert!(!dump.contains(".env"), "a fact names an env file");
+    for f in ["index.scip", "report.html"] {
+        if let Ok(bytes) = std::fs::read(fx.root.join(".skim").join(f)) {
+            assert!(!String::from_utf8_lossy(&bytes).contains(".env\""), "{f}");
+        }
+    }
+}
+
+#[test]
+fn a_value_only_an_ignored_env_file_declares_is_neither_stored_nor_shown() {
+    for file in [".env", ".env.local", "pkg/api/.env", "only/.env.production"] {
+        let fx = ignoring(WORDY);
+        write_file(&fx.root, "pkg/api/index.ts", "export const api = 1;\n");
+        skim(&fx.root, &["blast", "--base", "HEAD"]);
+        assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY));
+        let mut mcp = Mcp::start(&fx.root);
+        mcp.initialize();
+        mcp.call("skim_explore", json!({"query": "quote"}));
+        write_file(&fx.root, file, &format!("ONLY_ENV_KEY={WORDY}\n"));
+        if file == ".env" {
+            unshown(&fx, &[WORDY], &mut mcp);
+        } else {
+            let a = mcp.call("skim_show", json!({"targets": "src/quote.ts"}));
+            assert!(!a.to_string().contains(WORDY), "{file}: {a}");
+            skim(&fx.root, &["blast", "--base", "HEAD"]);
+            unstored(&fx, &[WORDY], file);
+        }
+        mcp.finish();
+        as_fresh(&fx, file);
+    }
+}
+
+#[test]
+fn a_change_of_an_ignored_env_file_takes_effect_at_once() {
+    let fx = ignoring(WORDY);
+    write_file(
+        &fx.root,
+        "src/other.ts",
+        &format!("export const other = \"{WORDY2}\";\n"),
+    );
+    let shown = |id: &str, v: &str| {
+        indexed(&fx);
+        symbol(&fx, id).signature.contains(v)
+    };
+    let (quote, other) = ("src/quote.ts#quote", "src/other.ts#other");
+    assert!(shown(quote, WORDY) && shown(other, WORDY2));
+    let step = |what: &str, first: bool, second: bool| {
+        assert_eq!(!shown(quote, WORDY), first, "{what}");
+        assert_eq!(!shown(other, WORDY2), second, "{what}");
+        for (v, hidden) in [(WORDY, first), (WORDY2, second)] {
+            if hidden {
+                unstored(&fx, &[v], what);
+            }
+        }
+        as_fresh(&fx, what);
+    };
+    let at = |f: &str| fx.root.join(f);
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    step("added", true, false);
+    write_file(&fx.root, ".env", &format!("A={WORDY2}\n"));
+    step("edited, of the same size", false, true);
+    std::fs::rename(at(".env"), at(".env.local")).unwrap();
+    step("renamed", false, true);
+    let ignore = std::fs::read_to_string(at(".gitignore")).unwrap();
+    write_file(&fx.root, ".gitignore", ".skim/\n");
+    step("no longer ignored", false, true);
+    write_file(&fx.root, ".gitignore", &ignore);
+    step("ignored again", false, true);
+    write_file(&fx.root, ".skim-rules.yaml", "exclude: [\"^\\\\.env\"]\n");
+    step("excluded", false, false);
+    std::fs::remove_file(at(".skim-rules.yaml")).unwrap();
+    step("no longer excluded", false, true);
+    std::fs::remove_file(at(".env.local")).unwrap();
+    step("deleted", false, false);
+    // a directory ignored as a whole is not entered, and an example declares nothing
+    write_file(&fx.root, "built/.env", &format!("A={WORDY}\n"));
+    write_file(&fx.root, ".env.example", &format!("A={WORDY2}\n"));
+    step("a build and an example", false, false);
+    // tracked though its name is ignored: listed once
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    fx.git(&["add", "-f", ".env"]);
+    step("tracked", true, false);
+}
+
+#[test]
+fn an_ignored_env_file_that_is_not_read_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = ignoring(WORDY);
+    write_file(
+        &fx.root,
+        "src/note.ts",
+        "export const note = \"see .env here\";\n",
+    );
+    let env = fx.root.join(".env");
+    let said = |what: &str| {
+        for args in [
+            &["index"][..],
+            &["explore", "quote"],
+            &["blast", "--base", "HEAD"],
+            &["review"],
+        ] {
+            let r = skim(&fx.root, args);
+            assert!(!r.stderr.contains("skim: "), "{args:?}: {}", r.stderr);
+            let said = format!("{}{}", r.stdout, r.stderr);
+            assert!(said.contains(what), "{args:?}: {said}");
+        }
+    };
+    // out of the project, also where a text names it
+    let outside = fx.root.with_extension("outside");
+    std::fs::write(&outside, format!("A={WORDY}\n")).unwrap();
+    std::os::unix::fs::symlink(&outside, &env).unwrap();
+    said("cannot be read: .env (a link out of the project)");
+    assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY));
+    std::fs::remove_file(&env).unwrap();
+    std::fs::remove_file(&outside).unwrap();
+    // to a file of the project
+    write_file(&fx.root, "built/values", &format!("A={WORDY}\n"));
+    std::os::unix::fs::symlink(fx.root.join("built/values"), &env).unwrap();
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "a link inside the project");
+    std::fs::remove_file(&env).unwrap();
+    let long = format!("A={WORDY}\n{}", "# long\n".repeat(150_000));
+    write_file(&fx.root, ".env", &long);
+    said("cannot be read: .env (over 1 MB)");
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "short again");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&env).is_err() {
+        indexed(&fx);
+        unstored(&fx, &[WORDY], "what was concealed stays so");
+        // what is stored now, as by blast and review of a revision, cannot know the value
+        said("cannot be read: .env;");
+    }
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "readable again");
+}
+
+/// The watcher of an open mcp takes an edit of an ignored env file without a call.
+#[test]
+fn a_watching_mcp_conceals_a_new_value_of_an_ignored_env_file() {
+    let fx = ignoring(WORDY);
+    let mut mcp = Mcp::start_with(&fx.root, &["--watch"]);
+    mcp.initialize();
+    let a = mcp.call("skim_show", json!({"targets": "src/quote.ts"}));
+    assert!(a.to_string().contains(WORDY), "{a}");
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the watcher took no notice"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let a = mcp.call("skim_show", json!({"targets": "src/quote.ts"}));
+    assert!(!a.to_string().contains(WORDY), "{a}");
+    mcp.finish();
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "after the watcher");
+}
+
+/// Without the ignored env files their values would be stored: a git that cannot list them ends the command, as one
+/// that cannot list the files does.
+#[test]
+fn a_failed_listing_of_ignored_files_stores_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = ignoring(WORDY);
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    let bin = fx.root.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    std::fs::write(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--ignored*) echo 'fatal: made to fail' >&2; exit 128;; esac\nPATH='{path}' exec git \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("git"), mode).unwrap();
+    let faulty = format!("{}:{path}", bin.display());
+    let r = skim_env(&fx.root, &["index"], &[("PATH", &faulty)]);
+    std::fs::remove_dir_all(&bin).unwrap();
+    assert!(
+        r.code != 0 && r.stderr.contains("made to fail"),
+        "{}",
+        r.stderr
+    );
+    unstored(&fx, &[WORDY], "a failed listing");
+    indexed(&fx);
+    unstored(&fx, &[WORDY], "the next run");
+}

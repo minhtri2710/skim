@@ -17,13 +17,13 @@ use crate::cite::{lines_of, stale};
 use crate::config::RulesConfig;
 use crate::error::{Error, Result};
 use crate::git::repo_of;
-use crate::nav::files::text_at;
 use crate::nav::files::workspace_files;
+use crate::nav::files::{MAX_TEXT_BYTES, text_at};
 use crate::ops::Session;
 use crate::rules::pattern::{CompiledRule, redacting_rules, redacting_spans, redacts};
 use crate::store::OtherFile;
 use crate::store::Store;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, leaves_project};
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
 use skim_core::model::{FindingFact, sha256};
@@ -398,12 +398,21 @@ pub fn digest(ws: &Workspace, values: &[String]) -> String {
     ))
 }
 
-/// What to say of files that may hold secrets and cannot be read.
-pub fn unread(files: &[OtherFile]) -> Option<String> {
-    let names: Vec<&str> = files
+/// What to say of files that may hold secrets and are not read.
+pub fn unread(ws: &Workspace, files: &[OtherFile]) -> Option<String> {
+    let names: Vec<String> = files
         .iter()
         .filter(|f| f.unread)
-        .map(|f| f.path.as_str())
+        .map(|f| {
+            let why = if leaves_project(ws, &f.path) {
+                " (a link out of the project)"
+            } else if f.size > MAX_TEXT_BYTES as f64 {
+                " (over 1 MB)"
+            } else {
+                ""
+            };
+            format!("{}{why}", f.path)
+        })
         .collect();
     (!names.is_empty()).then(|| {
         let more = names.len().saturating_sub(5);
@@ -515,9 +524,13 @@ impl Learnt {
     pub fn read_others(&mut self, ws: &Workspace, files: &[&str]) -> Result<Vec<Option<bool>>> {
         let eye = Eye::of(ws)?;
         let found = crate::par::map(files, |file| -> Result<Option<Known>> {
+            if leaves_project(ws, file) {
+                return Ok(None);
+            }
             match text_at(Path::new(&ws.abs_path(file)?)) {
                 Ok(Some(text)) => eye.know(file, &text).map(Some),
-                Ok(None) => Ok(Some(Known::default())),
+                // too large or binary: check skips it too, but an env file is known to declare values
+                Ok(None) => Ok((!is_env_file(file)).then(Known::default)),
                 // it is gone: the next run no longer finds it
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(Known::default())),
                 Err(_) => Ok(None),
@@ -624,7 +637,10 @@ impl<'a> Concealer<'a> {
         }
         let mut out = Vec::new();
         let indexed = self.store.get_file(file)?;
-        let abs = self.ws.abs_path(file).ok();
+        // a text may name any file: one that is excluded or links out of the project is not opened
+        let ours =
+            indexed.is_some() || self.files.contains(file) || self.store.is_other_file(file)?;
+        let abs = self.ws.abs_path(file).ok().filter(|_| ours);
         if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
             let bytes = match std::fs::read(abs) {
                 Ok(b) => b,
@@ -1042,7 +1058,8 @@ impl<'a> Concealer<'a> {
         }
         p.data = self.value(&p.data, &none, &all)?;
         let after = format!("{p:?}");
-        p.caveats.extend(unread(&self.store.list_other_files()?));
+        p.caveats
+            .extend(unread(self.ws, &self.store.list_other_files()?));
         if after != before || self.shows_a_redaction(&after) {
             // check says so itself
             if !p.caveats.iter().any(|c| CAVEAT.ends_with(c.as_str())) {

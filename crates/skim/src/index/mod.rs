@@ -16,7 +16,7 @@ use crate::nav::files::not_indexed;
 use crate::scan::conceal::{Concealer, Files, Learnt, policy, unread};
 use crate::store::search::doc_comment;
 use crate::store::{FileStat, OtherFile, SCHEMA_VERSION, Store, StoreError};
-use crate::workspace::{Workspace, WorkspaceProject, discover_files};
+use crate::workspace::{Workspace, WorkspaceProject, discover_files, unlisted_env_files};
 use crate::{fsx, lsp, npath};
 use skim_core::js::{self, Value};
 use skim_core::jsre::JsRegex;
@@ -257,7 +257,8 @@ struct Plan<'a> {
     others: Others,
 }
 
-/// The files check scans for secrets that are not indexed, against what the store holds of them.
+/// The files that may declare secrets and are not indexed, against what the store holds of them: those check scans, and
+/// the env files that are not listed.
 #[derive(Default)]
 struct Others {
     /// Those read for this plan, as they are now: new, changed, edited just before they were last read, or readable
@@ -301,6 +302,7 @@ impl Others {
                 unread: false,
             };
             match std::fs::metadata(&abs) {
+                Ok(st) if !st.is_file() => continue,
                 Ok(st) => {
                     now.size = st.len() as f64;
                     now.mtime_ms = fsx::mtime_ms(&st);
@@ -312,37 +314,38 @@ impl Others {
                 Err(_) => {}
             }
             let prev = stored.remove(path);
-            if let Some(p) = &prev
-                && same
-                && p.size == now.size
-                && p.mtime_ms == now.mtime_ms
-                && p.ctime_ms == now.ctime_ms
-                && p.ino == now.ino
-                && p.mtime_ms + RACY_MS <= p.checked_ms
-                && (!p.unread || std::fs::File::open(&abs).is_err())
-            {
-                out.blind |= p.unread && p.secrets;
-                if p.secrets && !p.unread {
+            let settled = same
+                && prev.as_ref().is_some_and(|p| {
+                    p.size == now.size
+                        && p.mtime_ms == now.mtime_ms
+                        && p.ctime_ms == now.ctime_ms
+                        && p.ino == now.ino
+                        && p.mtime_ms + RACY_MS <= p.checked_ms
+                });
+            if let Some(p) = prev.as_ref().filter(|p| settled && !p.unread) {
+                if p.secrets {
                     out.holding.push(p.clone());
                 }
                 continue;
             }
             out.read.push(now);
-            before.push(prev);
+            before.push((prev, settled));
         }
         let paths: Vec<&str> = out.read.iter().map(|f| f.path.as_str()).collect();
         let found = out.learnt.read_others(ws, &paths)?;
-        for ((now, prev), secrets) in out.read.iter_mut().zip(before).zip(found) {
+        for ((now, (prev, settled)), secrets) in out.read.iter_mut().zip(before).zip(found) {
             let (held, unread) = prev.map_or((false, false), |p| (p.secrets, p.unread));
             now.unread = secrets.is_none();
             now.secrets = secrets.unwrap_or(held);
             out.blind |= now.unread && held;
             out.held |= held && !now.unread;
             out.seen_again |= unread && !now.unread;
-            out.dirty |= now.secrets
-                || held
-                || now.unread != unread
-                || now.mtime_ms + RACY_MS <= now.checked_ms;
+            // one that still cannot be read is as it was noted
+            out.dirty |= !(settled && now.unread)
+                && (now.secrets
+                    || held
+                    || now.unread != unread
+                    || now.mtime_ms + RACY_MS <= now.checked_ms);
         }
         for (path, f) in stored {
             out.held |= f.secrets;
@@ -673,11 +676,10 @@ fn plan<'a>(
         .collect();
     js::sort_strings(&mut removed);
     let discovered: Vec<String> = projects.iter().flat_map(|p| p.discovered.clone()).collect();
-    let others = Others::of(
-        ws,
-        store,
-        not_indexed(&discovered, |f| current.contains(&f.to_string())),
-    )?;
+    let env = unlisted_env_files(ws)?;
+    let mut others = not_indexed(&discovered, |f| current.contains(&f.to_string()));
+    others.extend(&env);
+    let others = Others::of(ws, store, others)?;
     let plan = Plan {
         projects,
         removed,
@@ -911,6 +913,7 @@ fn discovered_files(p: &Plan) -> Vec<String> {
 }
 
 fn report_of(
+    ws: &Workspace,
     store: &Store,
     p: &Plan,
     link_count: usize,
@@ -920,7 +923,7 @@ fn report_of(
     mut caveats: Vec<String>,
     lsp_requests: i64,
 ) -> Result<IndexReport, String> {
-    caveats.extend(unread(&store.list_other_files().map_err(se)?));
+    caveats.extend(unread(ws, &store.list_other_files().map_err(se)?));
     let counts: HashMap<&str, i64> = store.counts().map_err(se)?.into_iter().collect();
     let mut read: Vec<String> = p
         .projects
@@ -1044,7 +1047,7 @@ fn plan_changes<'a>(
             }
             let generation = generation_of(store)?;
             Ok(Planned::Clean(report_of(
-                store, &p, link_count, warnings, false, generation, caveats, 0,
+                ws, store, &p, link_count, warnings, false, generation, caveats, 0,
             )?))
         })
         .map_err(se)
@@ -1483,6 +1486,7 @@ fn write_plan(
     look_at_revisions(ws, store, Some(&concealer))?;
     let links = links.unwrap();
     Ok(Some(report_of(
+        ws,
         store,
         &p,
         links.edges.len(),

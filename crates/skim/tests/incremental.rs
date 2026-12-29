@@ -1666,3 +1666,57 @@ fn replay_dir() -> std::path::PathBuf {
         std::path::PathBuf::from,
     )
 }
+
+/// An env file git ignores that appears after a run listed the files is not known to that run; the next one conceals
+/// its values in what was stored.
+#[test]
+fn an_env_file_that_appears_during_a_run_counts_from_the_next_one() {
+    struct Appearing<'a>(&'a Path);
+    impl skim::index::Frontends for Appearing<'_> {
+        fn project<'a>(
+            &'a self,
+            ws: &'a skim::workspace::Workspace,
+            wp: &'a skim::workspace::WorkspaceProject,
+            files: &[String],
+        ) -> Result<Box<dyn skim::index::ProjectFrontend + 'a>, String> {
+            write(self.0, ".env", "A=Q7wzxkvjqphgt4Rm8Wd3Kz5\n");
+            Native.project(ws, wp, files)
+        }
+        fn resolve_lsp(
+            &self,
+            ws: &skim::workspace::Workspace,
+            store: &Store,
+            wp: &skim::workspace::WorkspaceProject,
+            cx: &skim::index::LspContext,
+            sites: &[skim::lsp::LspSite],
+        ) -> Result<skim::index::LspOutcome, String> {
+            Native.resolve_lsp(ws, store, wp, cx, sites)
+        }
+    }
+    let root = project("inc-env-appears");
+    write(&root, ".gitignore", ".env\n*.db*\n");
+    write(
+        &root,
+        "src/quote.ts",
+        "export const quote = \"Q7wzxkvjqphgt4Rm8Wd3Kz5\";\n",
+    );
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&*root)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let store = open_database(&root.join("skim.db").to_string_lossy()).unwrap();
+    let ws = load_workspace(&root.to_string_lossy()).unwrap();
+    index_workspace(&ws, &store, &Appearing(&root)).unwrap();
+    let signature = || {
+        store
+            .get_symbol("src/quote.ts#quote")
+            .unwrap()
+            .unwrap()
+            .signature
+    };
+    assert!(signature().contains("Q7wzx"));
+    index(&root, &store);
+    assert!(!signature().contains("Q7wzx"), "{}", signature());
+}

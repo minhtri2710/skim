@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::config::input::{Input, diagnostic};
 use crate::config::{self, RulesConfig};
+use crate::scan::secrets::is_env_file;
 use crate::{fsx, npath};
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::JsRegex;
@@ -62,10 +63,19 @@ pub struct Concealing {
     pub values: Vec<String>,
 }
 
+/// What a listing of a project finds, as sorted project-relative posix paths.
+#[derive(Clone, Debug, Default)]
+struct Listing {
+    files: Vec<String>,
+    /// Env files that are none of files, as git ignores them or they link out of the project. Only the concealing of
+    /// secrets may ask for them.
+    env: Vec<String>,
+}
+
 /// The files each project had when the index last discovered them, so one command lists them once. A clone starts
 /// empty: it is a different workspace load.
 #[derive(Debug, Default)]
-struct DiscoveredFiles(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+struct DiscoveredFiles(std::sync::Mutex<std::collections::HashMap<String, Listing>>);
 
 impl Clone for DiscoveredFiles {
     fn clone(&self) -> Self {
@@ -251,9 +261,9 @@ impl Workspace {
     }
 }
 
-/// The files git lists in dir (tracked, and untracked but not ignored), or None when dir is not in a work tree. Both git
-/// calls share one listing of the configuration (each listing is a git process).
-fn git_files(dir: &str) -> Result<Option<Vec<String>>, String> {
+/// The files git lists in dir (tracked, and untracked but not ignored) and the env files it ignores, or None when dir is
+/// not in a work tree. The git calls share one listing of the configuration (each listing is a git process).
+fn git_files(dir: &str) -> Result<Option<Listing>, String> {
     use crate::git::{GitError, Hardened};
     let Ok(g) = Hardened::new(dir) else {
         return Ok(None);
@@ -266,28 +276,35 @@ fn git_files(dir: &str) -> Result<Option<Vec<String>>, String> {
     {
         return Ok(None);
     }
-    let out = g
-        .git(&[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .map_err(|e| match e {
+    let list = |which: &[&str]| -> Result<Vec<String>, String> {
+        let args = [&["ls-files", "-z", "--others", "--exclude-standard"], which].concat();
+        let out = g.git(&args).map_err(|e| match e {
             GitError::Failed(m) => format!(
                 "git ls-files failed in {dir}: {}",
                 m.split_once("failed: ").map_or(m.as_str(), |x| x.1)
             ),
             GitError::Spawn(m) => m,
         })?;
-    Ok(Some(
-        out.split('\0')
+        Ok(out
+            .split('\0')
             .filter(|f| !f.is_empty() && !f.ends_with('/'))
-            .filter(|f| contained_file(dir, &npath::join(&[dir, f])))
             .map(str::to_string)
-            .collect(),
-    ))
+            .collect())
+    };
+    // --directory: a directory ignored as a whole is one entry, so nothing walks node_modules or a build. A failure
+    // fails as that of the other call does: without the env files their values would be stored
+    let (files, ignored) = std::thread::scope(|s| {
+        let ignored = s.spawn(|| list(&["--ignored", "--directory"]));
+        (list(&["--cached"]), ignored.join().expect("no panic"))
+    });
+    let env = ignored?.into_iter().filter(|f| is_env_file(f)).collect();
+    Ok(Some(Listing { files: files?, env }))
+}
+
+/// Whether a path is a symbolic link to something outside the project directory dir (its real path).
+fn links_out(dir: &str, path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && std::fs::canonicalize(path).is_ok_and(|real| !real.starts_with(dir))
 }
 
 /// A regular file that is the path itself or, through symbolic links, a file inside the project directory dir (its
@@ -303,7 +320,7 @@ fn contained_file(dir: &str, path: &str) -> bool {
 }
 
 fn walk_files(dir: &str) -> Result<Vec<String>, String> {
-    fn walk(root: &str, abs: &str, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+    fn walk(abs: &str, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
         let entries = std::fs::read_dir(abs)
             .map_err(|e| fsx::message(&e, "scandir", Some(Path::new(abs))))?;
         for entry in entries {
@@ -318,61 +335,97 @@ fn walk_files(dir: &str) -> Result<Vec<String>, String> {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
                 if !WALK_SKIP.contains(&name.as_str()) {
-                    walk(root, &child_abs, &child_rel, out)?;
+                    walk(&child_abs, &child_rel, out)?;
                 }
-            } else if ft.is_file() || (ft.is_symlink() && contained_file(root, &child_abs)) {
+            } else if ft.is_file() || ft.is_symlink() {
                 out.push(child_rel);
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(dir, dir, "", &mut out)?;
+    walk(dir, "", &mut out)?;
     Ok(out)
 }
 
 /// Files of a project as sorted project-relative posix paths: inside a git work tree the tracked and
 /// untracked-but-not-ignored files, otherwise a walk that skips build and dependency directories.
 pub fn discover_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
-    let files = list_files(ws, project)?;
+    Ok(discover(ws, project)?.files)
+}
+
+fn discover(ws: &Workspace, project: &WorkspaceProject) -> Result<Listing, String> {
+    let found = list_files(ws, project)?;
     ws.discovered
         .0
         .lock()
         .unwrap()
-        .insert(project.name.clone(), files.clone());
-    Ok(files)
+        .insert(project.name.clone(), found.clone());
+    Ok(found)
 }
 
 /// The files the last discover_files of the project found, or a fresh discovery when there was none.
 pub fn discovered_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
-    if let Some(files) = ws.discovered.0.lock().unwrap().get(&project.name) {
-        return Ok(files.clone());
+    if let Some(found) = ws.discovered.0.lock().unwrap().get(&project.name) {
+        return Ok(found.files.clone());
     }
     discover_files(ws, project)
 }
 
-fn list_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Vec<String>, String> {
+/// The logical paths of the env files the same discovery found besides its files (see Listing::env): for the values
+/// they declare, never to be listed, shown or scanned.
+pub fn unlisted_env_files(ws: &Workspace) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for p in &ws.projects {
+        let found = ws.discovered.0.lock().unwrap().get(&p.name).cloned();
+        let found = found.map_or_else(|| discover(ws, p), Ok)?;
+        out.extend(found.env.iter().map(|f| format!("{}{f}", p.prefix)));
+    }
+    Ok(out)
+}
+
+/// Whether a file of the workspace is a link out of its project.
+pub fn leaves_project(ws: &Workspace, file: &str) -> bool {
+    ws.project_of(file)
+        .is_some_and(|p| links_out(&p.root, &p.abs_path(&file[p.prefix.len()..])))
+}
+
+fn list_files(ws: &Workspace, project: &WorkspaceProject) -> Result<Listing, String> {
     let exclude: Vec<JsRegex> = ws
         .config
         .strings("exclude")
         .iter()
         .map(|r| JsRegex::new(r, ""))
         .collect::<Result<_, _>>()?;
-    let files = match git_files(&project.root)? {
-        Some(f) => f,
-        None => walk_files(&project.root)?,
+    let Listing { files, env } = match git_files(&project.root)? {
+        Some(found) => found,
+        None => Listing {
+            files: walk_files(&project.root)?,
+            env: Vec::new(),
+        },
     };
-    let mut files: Vec<String> = files
+    let wanted = |f: &String| {
+        let logical = format!("{}{f}", project.prefix);
+        !f.split('/').any(|s| NEVER.contains(&s)) && !exclude.iter().any(|re| re.test(&logical))
+    };
+    let abs = |f: &String| npath::join(&[&project.root, f]);
+    let (files, others): (Vec<String>, Vec<String>) = files
         .into_iter()
-        .filter(|f| !f.split('/').any(|s| NEVER.contains(&s)))
-        .filter(|f| {
-            let logical = format!("{}{f}", project.prefix);
-            !exclude.iter().any(|re| re.test(&logical))
-        })
-        .collect();
-    js::sort_strings(&mut files);
-    files.dedup();
-    Ok(files)
+        .filter(wanted)
+        .partition(|f| contained_file(&project.root, &abs(f)));
+    let linked = others
+        .into_iter()
+        .filter(|f| is_env_file(f) && links_out(&project.root, &abs(f)));
+    let env = env.into_iter().filter(wanted).chain(linked).collect();
+    let sorted = |mut v: Vec<String>| {
+        js::sort_strings(&mut v);
+        v.dedup();
+        v
+    };
+    Ok(Listing {
+        files: sorted(files),
+        env: sorted(env),
+    })
 }
 
 #[cfg(test)]

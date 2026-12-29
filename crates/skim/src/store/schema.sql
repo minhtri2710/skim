@@ -40,7 +40,8 @@ CREATE TABLE file_stats (
   facts_key TEXT NOT NULL
 ) STRICT;
 
--- The files check scans for secrets that are not indexed (.env, .json, .yaml): machine-local, so left out of dumps. A
+-- The files that may declare secrets and are not indexed (.json, .yaml, .env, also one git ignores): machine-local, so
+-- left out of dumps. A
 -- file is read again under the rule of file_stats. secrets: whether it held a value concealed in every file when it was
 -- last read, never which; unread: it cannot be read now. No content hash: one of a short .env would help to guess what
 -- is in it.
