@@ -29,7 +29,7 @@ use crate::slice::taint_model::{CompiledTaint, TaintHit};
 use crate::slice::taint_syntax::{CallSites, SyntaxTaintAnalyzer};
 use crate::slice::taint_ts::{TsTaintAnalyzer, roots, source_lines, summaries};
 use crate::slice::target::display_target;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::workspace::Workspace;
 use skim_core::js::{Object, Value};
 use skim_core::model::{
@@ -38,13 +38,17 @@ use skim_core::model::{
 
 const SCOPE_TAINT_CAVEAT: &str = "tree-sitter flow: variables by lexical scope, calls followed along resolved edges (scope or lsp, confidence >= 0.75); other calls pass their arguments' taint through";
 
-fn se(e: crate::store::StoreError) -> String {
+fn se(e: StoreError) -> String {
     e.to_string()
 }
 
+const CALL_KINDS: [&str; 2] = ["calls", "instantiates"];
+
 fn call_edges(store: &Store) -> Result<Vec<EdgeFact>, String> {
-    let mut edges = store.list_edges(Some("calls")).map_err(se)?;
-    edges.extend(store.list_edges(Some("instantiates")).map_err(se)?);
+    let mut edges = Vec::new();
+    for kind in CALL_KINDS {
+        edges.extend(store.list_edges(Some(kind)).map_err(se)?);
+    }
     Ok(edges)
 }
 
@@ -458,6 +462,55 @@ fn to_cache(found: &[FindingFact]) -> Vec<Value> {
     found.iter().map(FindingFact::to_js).collect()
 }
 
+/// Per file a digest of all the analysis of a statement language reads of it: its text, its symbols and the calls the
+/// index resolved in it, with what decides whether each is followed. A callee's own file is one the analysis read.
+fn analysis_inputs(store: &Store) -> Result<HashMap<String, String>, StoreError> {
+    let mut texts: HashMap<String, String> = store
+        .files()?
+        .iter()
+        .map(|f| {
+            (
+                f.path.clone(),
+                format!("{} {}\n", f.language, f.content_hash),
+            )
+        })
+        .collect();
+    let symbols = store.list_symbols(None)?;
+    for s in &symbols {
+        if let Some(t) = texts.get_mut(&s.file) {
+            t.push_str(&format!("{s:?}\n"));
+        }
+    }
+    let by_id: HashMap<&str, &SymbolFact> = symbols.iter().map(|s| (s.id.as_str(), s)).collect();
+    for kind in CALL_KINDS {
+        for e in store.list_edges(Some(kind))? {
+            if let Some(t) = texts.get_mut(&e.provenance.file) {
+                let to = by_id
+                    .get(e.to_id.as_str())
+                    .map(|s| (&s.kind, &s.name, &s.file));
+                t.push_str(&format!("{e:?} {to:?}\n"));
+            }
+        }
+    }
+    Ok(texts.into_iter().map(|(f, t)| (f, sha256(&t))).collect())
+}
+
+/// The files of a statement language another index of the project found nothing in, where all the analysis read is the
+/// same in both, each with the files it read.
+fn clean_in(
+    cache: &CheckCache,
+    store: &Store,
+    other: &Store,
+) -> Result<HashMap<String, BTreeSet<String>>, StoreError> {
+    let (mut clean, theirs) = other.transaction(|| -> Result<_, StoreError> {
+        Ok((cache.empty_in(other)?, analysis_inputs(other)?))
+    })?;
+    let ours = analysis_inputs(store)?;
+    let same = |f: &String| ours.get(f).is_some_and(|d| theirs.get(f) == Some(d));
+    clean.retain(|f, read| same(f) && read.iter().all(same));
+    Ok(clean)
+}
+
 /// The taint hits of each file and the files its analysis read (or the first error of its analysis), in the order
 /// of `files`.
 type Analyzed = Result<(Vec<TaintHit>, Vec<String>), String>;
@@ -499,12 +552,14 @@ fn analyze_syntax_files(
         .collect()
 }
 
-/// Taint findings of the workspace, and the files analyzed because their results were not cached.
+/// Taint findings of the workspace, and the files analyzed because their results were not cached. beside: another index
+/// of the project, of another revision; what it found clean and is the same here is not analyzed again.
 pub fn taint_findings(
     ws: &Workspace,
     store: &Store,
     source: &SourceView,
     config: &RulesConfig,
+    beside: Option<&Store>,
 ) -> Result<PhaseFindings<FindingFact>, String> {
     if !taint_enabled(config) {
         return Ok(PhaseFindings {
@@ -527,6 +582,7 @@ pub fn taint_findings(
             .ok_or_else(|| format!("{f} has no facts key: the index is not current"))
     };
     let sites: OnceCell<CallSites> = OnceCell::new();
+    let clean: OnceCell<HashMap<String, BTreeSet<String>>> = OnceCell::new();
     let mut symbols_of: HashMap<String, Vec<SymbolFact>> = HashMap::new();
     let mut symbols = |file: &str| -> Result<Vec<SymbolFact>, String> {
         if let Some(l) = symbols_of.get(file) {
@@ -628,6 +684,18 @@ pub fn taint_findings(
                 Some(rows) => per_file[slots[&f.path]].extend(from_cache(rows)),
                 None => uncached.push(f),
             }
+        }
+        if let Some(other) = beside.filter(|_| !uncached.is_empty()) {
+            // an index that cannot be read saves no work
+            let clean = clean.get_or_init(|| clean_in(&cache, store, other).unwrap_or_default());
+            let mut left = Vec::new();
+            for f in uncached {
+                match clean.get(&f.path) {
+                    Some(read) => cache.set_empty(&f.path, key_of(&f.path)?, read, &keys),
+                    None => left.push(f),
+                }
+            }
+            uncached = left;
         }
         if uncached.is_empty() {
             continue;

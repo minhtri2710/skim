@@ -518,7 +518,7 @@ fn rev_of(r: &Repo) -> Rev {
 
 impl Rev {
     fn index(&self, rev: &Revision, name: &str, findings: bool) -> Result<Store, String> {
-        index_revision(&self.ws, &self.git, rev, name, findings)
+        index_revision(&self.ws, &self.git, rev, name, findings, None)
     }
 }
 

@@ -356,7 +356,7 @@ fn radar_settings_change_neither_check_findings_nor_the_index() {
     let ws = index(&root, &store);
     let findings = |ws: &Workspace, store: &Store| {
         let mut f: Vec<String> =
-            skim::rules::check::run_checks(ws, store, &ws.root, &CallGraph::new(store))
+            skim::rules::check::run_checks(ws, store, &ws.root, &CallGraph::new(store), None)
                 .unwrap()
                 .iter()
                 .map(|f| format!("{} {} {}", f.rule_id, f.location.file, f.id))

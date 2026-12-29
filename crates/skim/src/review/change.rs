@@ -126,11 +126,19 @@ pub fn analyze_change(
         &Revision::Commit(base.to_string()),
         "base",
         with_findings,
+        None,
     )?;
     let head_owned: Option<Store> = if *head == Revision::Worktree {
         None
     } else {
-        Some(index_revision(ws, &repo, head, "head", with_findings)?)
+        Some(index_revision(
+            ws,
+            &repo,
+            head,
+            "head",
+            with_findings,
+            Some(&base_store),
+        )?)
     };
     let head_store: &Store = head_owned.as_ref().unwrap_or(session.store);
     let moved = renames(&repo, &paths, base, head)?;
@@ -216,7 +224,7 @@ pub fn analyze_change(
     }
     let head_findings = if *head == Revision::Worktree {
         let graph = CallGraph::new(session.store);
-        crate::rules::check::run_checks(ws, session.store, &ws.root, &graph)?
+        crate::rules::check::run_checks(ws, session.store, &ws.root, &graph, Some(&base_store))?
     } else {
         head_store.list_findings()?
     };
@@ -256,6 +264,7 @@ pub fn base_findings(session: &ChangeContext, base: &str) -> Result<Vec<FindingF
         &Revision::Commit(base.to_string()),
         "base",
         true,
+        None,
     )?;
     Ok(store.list_findings()?)
 }

@@ -76,7 +76,7 @@ fn taint_findings_match_reference() {
             let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
             crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
             let source = SourceView::new(&ws, &store);
-            let got = taint_findings(&ws, &store, &source, &ws.config).unwrap();
+            let got = taint_findings(&ws, &store, &source, &ws.config, None).unwrap();
             let cached: Vec<Value> = store
                 .list_check_cache("taint")
                 .unwrap()

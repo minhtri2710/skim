@@ -3,11 +3,12 @@
 //! files it imports. A phase that records which files an analysis read (taint) keeps their names with the row and one
 //! digest of the keys they had then; the row is reused while the digest of their keys now matches: an edit to a file
 //! the analysis never read leaves it alone. Rows of files the phase did not visit this run are dropped on save.
+//! Another index of the project may know that a file has no result (empty_in, set_empty).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::scan::conceal::{Concealer, policy};
-use crate::store::{CheckCacheRow, Store};
+use crate::store::{CheckCacheRow, Store, StoreError};
 use crate::workspace::Workspace;
 use skim_core::js::{self, Value};
 use skim_core::model::sha256;
@@ -102,7 +103,20 @@ impl<'s> CheckCache<'s> {
         current: &HashMap<String, String>,
     ) -> Option<Vec<Value>> {
         self.visited.insert(file.to_string());
-        let (hash, results) = self.rows.get(file)?;
+        let (_, body) = self.current(self.rows.get(file)?, file_hash, current)?;
+        match js::parse_json(body) {
+            Ok(Value::Array(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The files a row's analysis read and its results as JSON, when it is of this hash and those files are as they were.
+    fn current<'r>(
+        &self,
+        (hash, results): &'r (String, String),
+        file_hash: &str,
+        keys: &HashMap<String, String>,
+    ) -> Option<(impl Iterator<Item = &'r str> + use<'r>, &'r str)> {
         if *hash != self.input_hash(file_hash) {
             return None;
         }
@@ -111,13 +125,36 @@ impl<'s> CheckCache<'s> {
         let mut lines = results.splitn(3, '\n');
         let (stored, read, body) = (lines.next()?, lines.next()?, lines.next()?);
         let names = read.split('\t').filter(|f| !f.is_empty());
-        if Some(stored) != digest(names, current).as_deref() {
-            return None;
+        (Some(stored) == digest(names.clone(), keys).as_deref()).then_some((names, body))
+    }
+
+    /// The files another index holds a row without results of, which is current there, each with the files its analysis
+    /// read. A row with results is left out: it says what that index conceals, which may be more or less than this one.
+    pub fn empty_in(&self, other: &Store) -> Result<HashMap<String, BTreeSet<String>>, StoreError> {
+        let keys = other.facts_keys()?;
+        let mut out = HashMap::new();
+        for r in other.list_check_cache(self.phase)? {
+            let row = (r.input_hash, r.results);
+            let Some(key) = keys.get(&r.file) else {
+                continue;
+            };
+            if let Some((read, "[]")) = self.current(&row, key, &keys) {
+                out.insert(r.file, read.map(String::from).collect());
+            }
         }
-        match js::parse_json(body) {
-            Ok(Value::Array(a)) => Some(a),
-            _ => None,
-        }
+        Ok(out)
+    }
+
+    /// Stores that a file has no results, as another index knows (see empty_in): it was not analyzed.
+    pub fn set_empty(
+        &mut self,
+        file: &str,
+        file_hash: &str,
+        read: &BTreeSet<String>,
+        keys: &HashMap<String, String>,
+    ) {
+        self.set_reading(file, file_hash, read, keys, vec![]);
+        self.analyzed.pop();
     }
 
     pub fn set(&mut self, file: &str, file_hash: &str, results: Vec<Value>) {
@@ -166,7 +203,7 @@ impl<'s> CheckCache<'s> {
             });
         }
         self.store
-            .transaction(|| -> Result<(), crate::store::StoreError> {
+            .transaction(|| -> Result<(), StoreError> {
                 for row in &rows {
                     self.store.upsert_check_cache(self.phase, row)?;
                 }

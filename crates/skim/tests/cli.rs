@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::Value;
-use support::{Fixture, age_index, skim, skim_env};
+use support::{Fixture, age_index, skim, skim_env, write_file};
 
 #[test]
 fn help_and_no_command_print_usage_with_distinct_exit_codes() {
@@ -911,4 +911,77 @@ fn an_index_of_another_build_is_rebuilt_by_the_first_command() {
             "kept"
         );
     }
+}
+
+/// The taint findings an index of .skim holds.
+fn taint_in(fx: &Fixture, name: &str) -> usize {
+    let dir = fx.root.join(".skim");
+    let db = names(&dir)
+        .into_iter()
+        .find(|n| n.starts_with(name))
+        .unwrap();
+    let store = skim::store::open_readonly(dir.join(db).to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let all = store.list_findings().unwrap();
+    all.iter()
+        .filter(|f| f.rule_id.starts_with("taint:"))
+        .count()
+}
+
+/// Makes the cached taint results of an index say that no file has a finding.
+fn say_clean(fx: &Fixture, name: &str) {
+    let dir = fx.root.join(".skim");
+    let db = names(&dir)
+        .into_iter()
+        .find(|n| n.starts_with(name))
+        .unwrap();
+    let store = skim::store::open_database(dir.join(db).to_str().unwrap()).unwrap();
+    for mut row in store.list_check_cache("taint").unwrap() {
+        let header: Vec<&str> = row.results.splitn(3, '\n').take(2).collect();
+        row.results = format!("{}\n[]", header.join("\n"));
+        store.upsert_check_cache("taint", &row).unwrap();
+    }
+}
+
+#[test]
+fn a_review_analyzes_a_file_once_for_both_revisions() {
+    let fx = Fixture::new("app");
+    write_file(
+        &fx.root,
+        "py/app.py",
+        "from flask import request\n\ndef view(cursor):\n    cursor.execute('SELECT ' + request.args.get('n'))\n",
+    );
+    write_file(&fx.root, "py/other.py", "def other(x):\n    return x\n");
+    fx.commit_all();
+    // what an index knows is told apart from a new analysis by making it wrong
+    skim(&fx.root, &["check"]);
+    assert_eq!(taint_in(&fx, "skim.db"), 1);
+    say_clean(&fx, "skim.db");
+    skim(&fx.root, &["review"]);
+    assert_eq!(
+        taint_in(&fx, "base-"),
+        0,
+        "the base takes over the live index"
+    );
+
+    std::fs::remove_dir_all(fx.root.join(".skim")).unwrap();
+    skim(&fx.root, &["review"]);
+    assert_eq!((taint_in(&fx, "skim.db"), taint_in(&fx, "base-")), (1, 1));
+    say_clean(&fx, "base-");
+    std::fs::remove_file(fx.root.join(".skim/skim.db")).unwrap();
+    skim(&fx.root, &["review"]);
+    assert_eq!(
+        taint_in(&fx, "skim.db"),
+        0,
+        "the live index takes over the base"
+    );
+    write_file(&fx.root, "py/other.py", "def other(x):\n    return x + 1\n");
+    fx.git(&["add", "-A"]);
+    skim(&fx.root, &["review", "--staged"]);
+    assert_eq!(
+        taint_in(&fx, "head-"),
+        0,
+        "the staged index takes over the base"
+    );
 }

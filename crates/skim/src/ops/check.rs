@@ -324,7 +324,7 @@ pub fn check(session: &Session, opts: &CheckOptions) -> Result<CheckResult> {
     let ws = &session.workspace;
     let graph = CallGraph::new(&session.store);
     let source = SourceView::new(ws, &session.store);
-    let current = run_checks(ws, &session.store, &ws.root, &graph)?;
+    let current = run_checks(ws, &session.store, &ws.root, &graph, None)?;
     let since = match &opts.new_since {
         None => None,
         Some(r) => Some(rev_parse(&session.root, r)?),
@@ -693,6 +693,7 @@ pub fn triage(
         &session.store,
         &session.workspace.root,
         &graph,
+        None,
     )?;
     // triaged findings that no longer exist can still be reopened
     let mut ids: Vec<String> = Vec::new();
@@ -790,6 +791,7 @@ pub fn audit(session: &Session, refresh: bool) -> Result<AuditResult> {
         &session.workspace.root,
         &graph,
         CheckPhases::VULN,
+        None,
     )?
     .into_iter()
     .filter(|f| f.rule_id.starts_with("vuln:"))
