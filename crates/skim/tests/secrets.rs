@@ -1485,3 +1485,57 @@ fn an_env_file_that_stays_unreadable_is_not_written_again() {
     indexed(&fx);
     assert!(before == state(), "an idle run wrote to the index");
 }
+
+/// No answer that quotes a line of a listed env file shows a value or the comment after it, whole or cut.
+#[test]
+fn a_comment_in_a_listed_env_file_is_shown_by_no_answer() {
+    let fx = project();
+    let long = "x".repeat(300);
+    for (n, note) in [
+        "was hunter2",
+        &format!("was {WORDY}"),
+        &format!("was hunter2 {long}"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        write_file(
+            &fx.root,
+            ".env",
+            &format!(
+                "KEY_A=shortpw # {note}\nKEY_B=shortpw # {note} too\nKEY_C=\"shortpw\" # {note}\nKEY_D=\"shortpw\"#{note}\n\
+                 # KEY_E=shortpw # {note}\nKEY_F= # {note}\nAPI_SECRET=shortpw # {note}\nKEY_G=\"one\nshortpw\" # {note}\n"
+            ),
+        );
+        indexed(&fx);
+        let quiet = |out: &str, what: &str| {
+            for v in ["shortpw", "was", "hunter2", WORDY] {
+                // the query itself is repeated
+                if !what.ends_with(v) {
+                    assert!(!out.contains(v), "{n} {what} prints {v}: {out}");
+                }
+            }
+        };
+        let mut mcp = Mcp::start(&fx.root);
+        mcp.initialize();
+        for query in ["KEY_", "API_SECRET", "was", "shortpw"] {
+            for args in [
+                &["discover", query][..],
+                &["discover", query, "--in", "all", "--json"],
+                &["explore", query],
+                &["explore", query, "--json"],
+            ] {
+                let r = skim(&fx.root, args);
+                assert!(r.stdout.contains(".env"), "{args:?}: {}", r.stdout);
+                quiet(&r.stdout, &format!("{} {query}", args[0]));
+            }
+            let a = mcp.call("skim_discover", json!({"query": query, "in": "all"}));
+            assert!(a.to_string().contains(".env"), "{a}");
+            quiet(&a.to_string(), &format!("skim_discover {query}"));
+            let a = mcp.call("skim_explore", json!({"query": query}));
+            quiet(&a.to_string(), &format!("skim_explore {query}"));
+        }
+        mcp.finish();
+        quiet(&skim(&fx.root, &["show", ".env"]).stdout, "show .env");
+    }
+}

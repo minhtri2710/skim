@@ -276,14 +276,15 @@ impl Secret {
             .then_some(n)
     }
 
-    /// s without the value where the text around it is the text around the value in its file.
-    fn in_context(&self, s: String) -> String {
+    /// Where s holds the value and the text around it is the text around the value in its file.
+    fn in_context(&self, s: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
         if self.line.is_empty() {
-            return s;
+            return out;
         }
         // a value alone on its line: only that line is the place
         if !self.before.contains(|c: char| c.is_alphanumeric()) {
-            let full = s.strip_suffix("...").unwrap_or(&s);
+            let full = s.strip_suffix("...").unwrap_or(s);
             let at = if s.ends_with(&self.line) {
                 Some(s.len() - self.line.len())
             } else if full.len() < s.len() {
@@ -295,26 +296,26 @@ impl Secret {
             };
             if let Some(at) = at.filter(|at| !word(s[..*at].chars().next_back())) {
                 let from = at + self.before.len();
-                if let Some(n) = self.here(&s, from) {
-                    return format!("{}{}{}", &s[..from], self.shown, &s[from + n..]);
+                if let Some(n) = self.here(s, from) {
+                    out.push(from..from + n);
+                    return out;
                 }
             }
         }
         let Some(first) = self.value.chars().next() else {
-            return s;
+            return out;
         };
-        let mut s = s;
         let mut from = 0;
         while let Some(at) = s[from..].find(first).map(|i| i + from) {
             from = at + first.len_utf8();
-            if let Some(n) = self.here(&s, at)
+            if let Some(n) = self.here(s, at)
                 && (self.follows(&s[..at], &self.before) || self.follows(&s[..at], &self.joined))
             {
-                s.replace_range(at..at + n, &self.shown);
-                from = at + self.shown.len();
+                out.push(at..at + n);
+                from = at + n;
             }
         }
-        s
+        out
     }
 
     /// Whether what stands before a value is the end of the text before it in its file: a part of a line, an
@@ -332,6 +333,22 @@ impl Secret {
                 || same.len() == shown.len()
                 || same.len() == before.len())
     }
+}
+
+/// s with these parts replaced; of parts that overlap the first is shown for all.
+fn replaced(s: &str, mut parts: Vec<(Range<usize>, &str)>) -> String {
+    parts.sort_by_key(|(at, _)| (at.start, std::cmp::Reverse(at.end)));
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    for (at, shown) in parts {
+        if at.start >= from {
+            out.push_str(&s[from..at.start]);
+            out.push_str(shown);
+        }
+        from = from.max(at.end);
+    }
+    out.push_str(&s[from..]);
+    out
 }
 
 /// s without a distinct value, wherever it stands, also where its end was cut off.
@@ -798,16 +815,19 @@ impl<'a> Concealer<'a> {
     }
 
     fn without(&self, s: &str, files: &Files) -> Result<String> {
-        let mut out = s.to_string();
+        let known = files.iter().map(|f| self.of(f));
+        let known = known.collect::<Result<Vec<_>>>()?;
         let mut distinct: Vec<String> = Vec::new();
-        for f in files {
-            for secret in self.of(f)?.iter().flat_map(|k| &k.secrets) {
-                out = secret.in_context(out);
-                if secret.distinct {
-                    distinct.push(secret.value.clone());
-                }
+        let mut parts = Vec::new();
+        for secret in known.iter().flat_map(|f| f.iter()).flat_map(|k| &k.secrets) {
+            // all in s as it is: beside a value that was replaced another is not recognized
+            let found = secret.in_context(s).into_iter();
+            parts.extend(found.map(|at| (at, secret.shown.as_str())));
+            if secret.distinct {
+                distinct.push(secret.value.clone());
             }
         }
+        let mut out = replaced(s, parts);
         for value in distinct.iter().chain(&self.values()?.0) {
             let head = value
                 .char_indices()
