@@ -647,6 +647,22 @@ fn an_index_beside_with_other_files_or_calls_gives_the_answer_of_a_run_alone() {
     );
 }
 
+/// A row taken over keeps the files its analysis read: a later edit to one of them is seen.
+#[test]
+fn a_row_taken_over_is_refused_when_a_file_it_read_changes_later() {
+    let root = quiet("tbes-later");
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(check(&root, &first).0, "");
+    let second = open_database(":memory:").unwrap();
+    let taken = check_beside(&root, &second, Some(&first));
+    assert_eq!(taken, (String::new(), vec![]), "every row is taken over");
+    write(&root, "py/run.py", SINK);
+    let (now, analyzed) = check(&root, &second);
+    assert!(now.contains("py/run.py"), "{now}");
+    assert_eq!(now, fresh(&root));
+    assert_eq!(analyzed, ["py/app.py", "py/repo.py", "py/run.py"]);
+}
+
 #[test]
 fn a_finding_is_not_taken_over_and_a_broken_index_beside_is_as_none() {
     let root = quiet("tbes-found");
