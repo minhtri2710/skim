@@ -452,11 +452,15 @@ impl Eye {
         values.retain(|v| js::utf16_len(v) >= 16);
         let allowed = |v: &str| self.allow.iter().any(|re| re.test(v));
         if is_env_file(file) {
-            spans.extend(env_values(text).into_iter().filter_map(|at| {
-                let value = text[at.clone()].trim_matches(['"', '\'']);
+            spans.extend(env_values(text).into_iter().filter_map(|part| {
+                let value = text[part.at.clone()].trim_matches(['"', '\'']);
                 (!value.is_empty() && !allowed(value)).then(|| Span {
-                    at,
-                    shown: redact(value),
+                    at: part.at,
+                    shown: if part.comment {
+                        format!("...[{} chars]", js::utf16_len(value))
+                    } else {
+                        redact(value)
+                    },
                 })
             }));
         }

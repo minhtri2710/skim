@@ -714,6 +714,8 @@ jobs:
     another name (`.envrc`, `local.yaml`) or in a directory git ignores as a whole; an env file outside the project, such
     as at the root of a monorepo when only a package is opened, or in the main checkout when skim runs in another git
     worktree; an earlier version of an ignored env file; a dependency that is not indexed.
+    Of a value in an env file that is a URL, JSON or a comma-separated list, the whole is known but not the password or
+    the item alone; nor is the value on the first line of a file that starts with a byte order mark.
   - A file that cannot be read, an env file over 1 MB and an env file that links out of the project are named in a caveat.
     A file edited or a revision indexed meanwhile is stored with the values that only such a file declares, until it can
     be read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and

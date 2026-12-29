@@ -1399,6 +1399,39 @@ fn a_failed_listing_of_ignored_files_stores_nothing() {
     unstored(&fx, &[WORDY], "the next run");
 }
 
+/// A comment after a value of an env file does not keep the value from being known, listed or ignored.
+#[test]
+fn a_value_with_a_comment_in_an_env_file_is_known() {
+    let fx = ignoring(WORDY);
+    let ignore = std::fs::read_to_string(fx.root.join(".gitignore")).unwrap();
+    for listed in [false, true] {
+        write_file(
+            &fx.root,
+            ".gitignore",
+            if listed { ".skim/\n" } else { &ignore },
+        );
+        for line in [
+            format!("A={WORDY} # a note"),
+            format!("export A=\"{WORDY}\" # a note"),
+            format!("A='{WORDY}' # a note"),
+            format!("A=\"first\n{WORDY}\" # a note"),
+        ] {
+            write_file(&fx.root, ".env", "A=1\n");
+            indexed(&fx);
+            assert!(symbol(&fx, "src/quote.ts#quote").signature.contains(WORDY));
+            write_file(&fx.root, ".env", &format!("{line}\nB=2\n"));
+            let r = skim(&fx.root, &["show", "src/quote.ts"]);
+            assert!(r.code == 0 && !r.stdout.contains(WORDY), "{}", r.stdout);
+            unstored(&fx, &[WORDY], &line);
+            if listed {
+                let r = skim(&fx.root, &["show", ".env"]).stdout;
+                assert!(r.contains("A=") || r.contains("A ="), "{r}");
+                assert!(!r.contains(WORDY) && !r.contains("a note"), "{r}");
+            }
+        }
+    }
+}
+
 /// A text that names a file and quotes a value of it is shown without the value, also when skim does not list the file.
 #[test]
 fn a_value_beside_the_name_of_an_excluded_env_file_is_not_shown() {

@@ -238,9 +238,18 @@ pub fn distinct(value: &str) -> bool {
     js::utf16_len(value) >= 16 && entropy(value) >= MIN_ENTROPY && !not_a_credential(value)
 }
 
-/// The byte range of every value of an env file, with its quotes: also of a commented-out one, and each further line of
-/// a value over several lines.
-pub fn env_values(text: &str) -> Vec<std::ops::Range<usize>> {
+/// A part of an env file that is not shown.
+#[derive(Debug, PartialEq)]
+pub struct EnvPart {
+    /// Its bytes: a value with its quotes, a comment without its #.
+    pub at: std::ops::Range<usize>,
+    /// Whether it is the comment after a value and not the value.
+    pub comment: bool,
+}
+
+/// Every value of an env file, also of a commented-out line, and each further line of a value over several lines; and
+/// the comments after them, which may name an earlier value.
+pub fn env_values(text: &str) -> Vec<EnvPart> {
     let mut out = Vec::new();
     let mut open: Option<char> = None;
     let mut start = 0;
@@ -251,34 +260,72 @@ pub fn env_values(text: &str) -> Vec<std::ops::Range<usize>> {
         if line.is_empty() {
             continue;
         }
-        if let Some(q) = open {
-            out.push(at..at + line.len());
-            if line.contains(q) {
-                open = None;
-            }
-            continue;
+        let mut from = 0;
+        if open.is_none() {
+            let re = if line.starts_with('#') {
+                skim_core::re!(r"^#[#\s]*(?:export\s+)?[\w.-]+\s*=\s*")
+            } else {
+                skim_core::re!(r"^(?:export\s+)?[\w.-]+\s*[=:]\s*")
+            };
+            from = match re.exec(line) {
+                Some(m) => m.get(0).unwrap_or_default().len(),
+                None if line.starts_with('#') => continue,
+                None => 0,
+            };
         }
-        let re = if line.starts_with('#') {
-            skim_core::re!(r"^#[#\s]*(?:export\s+)?[\w.-]+\s*=\s*")
-        } else {
-            skim_core::re!(r"^(?:export\s+)?[\w.-]+\s*[=:]\s*")
-        };
-        let key = re.exec(line).map(|m| m.get(0).unwrap_or_default().len());
-        let from = match key {
-            Some(n) => n,
-            None if line.starts_with('#') => continue,
-            None => 0,
-        };
-        let value = &line[from..];
-        if value.is_empty() {
-            continue;
-        }
-        out.push(at + from..at + line.len());
-        open = value.chars().next().filter(|q| {
-            matches!(q, '"' | '\'') && !line.starts_with('#') && !value[1..].contains(*q)
+        let quote = open.or_else(|| {
+            line[from..]
+                .chars()
+                .next()
+                .filter(|q| matches!(q, '"' | '\''))
         });
+        // where the text in quotes begins, and the end of the quotes on this line
+        let inner = from + usize::from(open.is_none() && quote.is_some());
+        let closed = quote.map(|q| closing(&line[inner..], q).map(|n| inner + n + 1));
+        let end = match closed {
+            // the value goes on in the next line
+            Some(None) => line.len(),
+            Some(Some(end)) if line[end..].trim_start().starts_with('#') => end,
+            Some(Some(end)) => comment_start(line, end),
+            None => comment_start(line, from),
+        };
+        let mut push = |a: usize, b: usize, comment: bool| {
+            if a < b {
+                out.push(EnvPart {
+                    at: at + a..at + b,
+                    comment,
+                });
+            }
+        };
+        push(from, from.max(line[..end].trim_end().len()), false);
+        let after = line[end..].trim_start_matches(|c: char| c == '#' || c.is_whitespace());
+        push(line.len() - after.len(), line.len(), true);
+        open = quote.filter(|_| closed == Some(None) && !line.starts_with('#'));
     }
     out
+}
+
+/// The offset of the quote that ends a quoted text: the first that no backslash stands before, as in double quotes, or
+/// the first at all where each has one.
+fn closing(s: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if c == quote && !escaped {
+            return Some(i);
+        }
+        escaped = quote == '"' && c == '\\' && !escaped;
+    }
+    s.find(quote)
+}
+
+/// Where the comment of an unquoted value begins: at a # after white space, as the shell reads it. Another # belongs to
+/// the value.
+fn comment_start(line: &str, from: usize) -> usize {
+    line[from..]
+        .match_indices('#')
+        .map(|(i, _)| from + i)
+        .find(|i| line[..*i].ends_with(char::is_whitespace))
+        .unwrap_or(line.len())
 }
 
 pub fn is_env_file(file: &str) -> bool {
@@ -636,5 +683,51 @@ mod tests {
             found.iter().map(|h| (h.line, h.col)).collect::<Vec<_>>(),
             [(3, 13)]
         );
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_after_an_env_value_is_no_part_of_it() {
+        for (text, values, comments) in [
+            ("K=ab # note", vec!["ab"], vec!["note"]),
+            ("K=ab\t#note", vec!["ab"], vec!["note"]),
+            ("export K=\"ab\" # note", vec!["\"ab\""], vec!["note"]),
+            ("K='ab' # it's", vec!["'ab'"], vec!["it's"]),
+            ("K=\"ab\"#note", vec!["\"ab\""], vec!["note"]),
+            ("# K=ab # old", vec!["ab"], vec!["old"]),
+            ("K=ab#cd", vec!["ab#cd"], vec![]),
+            ("K=#ab", vec!["#ab"], vec![]),
+            ("K= # none", vec![], vec!["none"]),
+            ("K=\"ab # cd\"", vec!["\"ab # cd\""], vec![]),
+            ("K='ab # cd' # note", vec!["'ab # cd'"], vec!["note"]),
+            (
+                "K=\"a\\\"b # c\" # note",
+                vec!["\"a\\\"b # c\""],
+                vec!["note"],
+            ),
+            (
+                "K=\"c:\\d\\\" # note\nL=x",
+                vec!["\"c:\\d\\\"", "x"],
+                vec!["note"],
+            ),
+            ("K=\"ab\"cd # note", vec!["\"ab\"cd"], vec!["note"]),
+            (
+                "K=\"ab # 1\n# 2\ncd\" # note\r\nL=x",
+                vec!["\"ab # 1", "# 2", "cd\"", "x"],
+                vec!["note"],
+            ),
+            ("K=ab #\n# only words\n", vec!["ab"], vec![]),
+        ] {
+            let parts = env_values(text);
+            let of = |comment: bool| -> Vec<&str> {
+                let own = parts.iter().filter(|p| p.comment == comment);
+                own.map(|p| &text[p.at.clone()]).collect()
+            };
+            assert_eq!((of(false), of(true)), (values, comments), "{text}");
+        }
     }
 }
