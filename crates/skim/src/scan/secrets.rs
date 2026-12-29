@@ -1,6 +1,7 @@
 //! Secret scanner (src/scan/secrets.ts): provider formats, generic credential assignments and committed env files.
 
 use super::{ScanHit, basename, entropy, redact};
+use percent_encoding::percent_decode_str;
 use skim_core::js::{self, Object, Value};
 use skim_core::jsre::{Captures, JsRegex};
 
@@ -328,6 +329,64 @@ fn comment_start(line: &str, from: usize) -> usize {
         .map(|(i, _)| from + i)
         .find(|i| line[..*i].ends_with(char::is_whitespace))
         .unwrap_or(line.len())
+}
+
+/// The secrets inside a value of an env file, as they stand and percent-decoded: the password of a URL, or its user name
+/// where there is none, the values of its query, and strings under a credential key in escaped JSON; other JSON is
+/// scanned as every text. Only what is distinct, so no host, port or word.
+pub fn env_parts(value: &str) -> Vec<String> {
+    let text = value
+        .replace("\\\"", "\"")
+        .replace("\\/", "/")
+        .replace("\\u0026", "&");
+    let mut out = Vec::new();
+    let mut take = |raw: &str, password: bool| {
+        let decoded = percent_decode_str(raw).decode_utf8().ok();
+        let decoded = decoded.filter(|d| distinct(d));
+        // an encoded address or path looks random: what it stands for decides, but a password is no address
+        if distinct(raw) && (password || decoded.is_some()) {
+            out.push(raw.to_string());
+        }
+        out.extend(decoded.filter(|d| d != raw).map(|d| d.into_owned()));
+    };
+    for word in text.split(|c: char| c.is_whitespace() || "\"'`<>\\".contains(c)) {
+        let word = word.trim_end_matches(['.', ',', ';', ':', ')', ']', '}']);
+        for (i, url) in word.split("://").skip(1).enumerate() {
+            // a password holds no raw /, ? or #: with one, nothing is taken rather than a wrong part
+            let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+            // one inside the query of another ends with its parameter
+            let authority = match authority.split_once('&') {
+                Some((own, _)) if i > 0 => own,
+                _ => authority,
+            };
+            let Some((userinfo, _host)) = authority.rsplit_once('@') else {
+                continue;
+            };
+            match userinfo.split_once(':') {
+                Some((_, password)) if !password.is_empty() => take(password, true),
+                Some((user, _)) => take(user, false),
+                None => take(userinfo, false),
+            }
+        }
+        let query = word
+            .split_once("://")
+            .and_then(|(_, url)| url.split_once('?'));
+        for param in query.map_or("", |q| q.1).split('&') {
+            if let Some((_, v)) = param.split('#').next().unwrap_or_default().split_once('=') {
+                take(v, false);
+            }
+        }
+    }
+    if text != value && !(plain(&text) && !may_assign_value(&text)) {
+        let strings = match_all(generic_quoted(), &text);
+        out.extend(
+            strings
+                .iter()
+                .filter_map(|m| m.get(3))
+                .filter(|v| distinct(v)),
+        );
+    }
+    out
 }
 
 pub fn is_env_file(file: &str) -> bool {
@@ -743,5 +802,66 @@ mod env_tests {
             };
             assert_eq!((of(false), of(true)), (values, comments), "{text}");
         }
+    }
+
+    #[test]
+    fn the_secrets_inside_an_env_value_are_known() {
+        const S: &str = "Zq7Kx2mWp9Tn4Rv8Lb3c";
+        const E: &str = "Zq7Kx2mW%40p9Tn4Rv8Lb3c";
+        const D: &str = "Zq7Kx2mW@p9Tn4Rv8Lb3c";
+        for (value, parts) in [
+            (format!("postgres://user:{S}@db:5432/app?sslmode=disable"), vec![S]),
+            (format!("redis://:{S}@cache:6379/0"), vec![S]),
+            (format!("mongodb+srv://u:{S}@c0.ab1cd.mongodb.net/db?retryWrites=true"), vec![S]),
+            (format!("mongodb://u:{S}@h1:27017,h2:27017/db"), vec![S]),
+            (format!("jdbc:postgresql://h/db?user=a&password={S}"), vec![S]),
+            (format!("https://{S}@h/x"), vec![S]),
+            (format!("https://{S}:@h/x"), vec![S]),
+            (format!("https://h/x?sig={S}&a=1#top"), vec![S]),
+            (format!("https://h/x?next=https://u:{S}@h2&sig={D}"), vec![S, "https://u:Zq7Kx2mWp9Tn4Rv8Lb3c@h2", D]),
+            (format!("postgres://user:{E}@h/db"), vec![E, D]),
+            (format!("was postgres://user:{S}@h/db, (https://h/x?a={S})."), vec![S, S]),
+            // a password with a raw @ is whole; with a raw /, ? or # none is known
+            (format!("postgres://user:{D}@h/db"), vec![D]),
+            (format!("postgres://user:ab/{S}@h/db"), vec![]),
+            (format!("postgres://user:ab#{S}@h/db"), vec![]),
+            (format!("postgres://user:ab?{S}@h/db"), vec![]),
+            // decoded it could be a part of a sentence, so only the text of the URL is known
+            ("postgres://u:Zq7Kx2mW%2Cp9Tn4Rv8Lb3c@h/db".into(), vec!["Zq7Kx2mW%2Cp9Tn4Rv8Lb3c"]),
+            // no percent sequence, and no UTF-8 after decoding
+            ("postgres://u:Zq7Kx2mW%zzp9Tn4Rv8%@h/db".into(), vec!["Zq7Kx2mW%zzp9Tn4Rv8%"]),
+            ("postgres://u:Zq7Kx2mW%FFp9Tn4Rv8Lb@h/db".into(), vec!["Zq7Kx2mW%FFp9Tn4Rv8Lb"]),
+            (format!(r#"{{\"password\":\"{S}\",\"k\":\"{D}\"}}"#), vec![S]),
+            (format!(r#"{{"url":"https:\/\/u:{S}@h\/x?a=1\u0026sig={D}"}}"#), vec![S, D]),
+            // hosts, ports, words, addresses, paths, identifiers and names beside a password
+            (format!("postgres://{S}:postgres@db-primary.eu-west-1.rds.amazonaws.com:5432/db"), vec![]),
+            ("https://app.example.com/a/b-20241231-x?redirect=https%3A%2F%2Fapp.example.com%2Fcb%3Fa%3D1&p=%2Fapi%2Fitems%2Flist".into(), vec![]),
+            ("ssh://first.last%40example.com@git.example.com/x".into(), vec![]),
+            ("http://localhost:3000,https://app.example.com".into(), vec![]),
+            (format!("one,{S}"), vec![]),
+            ("://@:?=&://:@".into(), vec![]),
+        ] {
+            assert_eq!(env_parts(&value), parts, "{value}");
+        }
+    }
+
+    /// Each word is read once: a megabyte of any of these takes no noticeable time.
+    #[test]
+    fn a_long_env_value_is_read_in_one_pass() {
+        let at = std::time::Instant::now();
+        for unit in [
+            "://",
+            "a://b:c@",
+            "?a=b&",
+            "%",
+            "@",
+            ":",
+            "\\\"",
+            "\\\"token\\\":",
+            "\u{e9}://",
+        ] {
+            env_parts(&unit.repeat(1_000_000 / unit.len()));
+        }
+        assert!(at.elapsed().as_secs() < 30, "{:?}", at.elapsed());
     }
 }

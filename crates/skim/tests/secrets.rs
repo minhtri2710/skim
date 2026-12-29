@@ -1556,3 +1556,108 @@ fn a_line_with_a_hash_inside_an_env_value_is_not_shown() {
         }
     }
 }
+
+/// A secret inside a value of an env file is known by itself: in every answer, the index and a revision index.
+#[test]
+fn a_secret_inside_an_env_value_is_neither_stored_nor_shown() {
+    const ENCODED: &str = "Q7wzxkvjqp%40gt4Rm8Wd3Kz5";
+    const DECODED: &str = "Q7wzxkvjqp@gt4Rm8Wd3Kz5";
+    for (n, (line, part)) in [
+        (format!("A=postgres://user:{WORDY}@db:5432/app"), WORDY),
+        (format!("A=redis://:{WORDY}@cache:6379 # a note"), WORDY),
+        (format!("A=postgres://user:{ENCODED}@db/app"), DECODED),
+        (format!("A=postgres://user:{ENCODED}@db/app"), ENCODED),
+        (format!("A=https://{WORDY}@git.example.com/x"), WORDY),
+        (
+            format!("A=jdbc:postgresql://db/app?user=a&password={WORDY}"),
+            WORDY,
+        ),
+        (format!("A=\"{{\\\"password\\\":\\\"{WORDY}\\\"}}\""), WORDY),
+        (
+            format!("A='{{\n\"url\": \"https://u:{WORDY}@h/x\"\n}}'"),
+            WORDY,
+        ),
+        (format!("A=1 # was postgres://user:{WORDY}@db/app"), WORDY),
+        (format!("# A=postgres://user:{WORDY}@db/app"), WORDY),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fx = ignoring(part);
+        if n % 2 == 1 {
+            write_file(&fx.root, ".gitignore", ".skim/\n");
+        }
+        // without the env file the index and that of the revision hold it
+        skim(&fx.root, &["blast", "--base", "HEAD"]);
+        assert!(
+            symbol(&fx, "src/quote.ts#quote").signature.contains(part),
+            "{line}"
+        );
+        write_file(&fx.root, ".env", &format!("{line}\n"));
+        // the same in a second file
+        write_file(&fx.root, ".env.local", &format!("{line}\n"));
+        let mut mcp = Mcp::start(&fx.root);
+        mcp.initialize();
+        for args in [
+            &["show", "src/quote.ts"][..],
+            &["explore", "quote"],
+            &["discover", "quote", "--in", "all", "--json"],
+            &["blast", "--base", "HEAD"],
+        ] {
+            let r = skim(&fx.root, args);
+            assert!(
+                !r.stdout.is_empty() && !r.stdout.contains(part),
+                "{line} {args:?}: {}",
+                r.stdout
+            );
+        }
+        for (tool, args) in [
+            ("skim_show", json!({"targets": "src/quote.ts"})),
+            ("skim_explore", json!({"query": "quote"})),
+            ("skim_discover", json!({"query": "quote", "in": "all"})),
+        ] {
+            let a = mcp.call(tool, args);
+            assert!(
+                !Mcp::is_error(&a) && !a.to_string().contains(part),
+                "{line} {tool}: {a}"
+            );
+        }
+        mcp.finish();
+        indexed(&fx);
+        unstored(&fx, &[part], &line);
+        as_fresh(&fx, &line);
+    }
+}
+
+/// Hosts, ports, user names, words and other harmless parts of an env value stay in the source, and so does a part
+/// that is the name of a symbol.
+#[test]
+fn harmless_parts_of_an_env_value_stay_visible() {
+    let fx = project();
+    let host = "db-primary.eu-west-1.rds.amazonaws.com";
+    write_file(
+        &fx.root,
+        ".env",
+        &format!(
+            "A=postgres://app_user_2024_readonly:postgres@{host}:5432/app_production\nB=https://u:{WORDY}@h/x\n\
+             C={{\"image\":\"team/app:2026.12.29-a1b2c3d4\"}}\nD=claude-opus-4-20250514,gpt-4o-mini-2024-07-18\n"
+        ),
+    );
+    let parts = [
+        "app_user_2024_readonly",
+        host,
+        "app_production",
+        "team/app:2026.12.29-a1b2c3d4",
+        "claude-opus-4-20250514",
+        WORDY,
+    ];
+    let mut source = format!("export const {WORDY} = 1;\n");
+    for (i, p) in parts.iter().enumerate() {
+        source += &format!("export const part{i} = \"{p}\";\n");
+    }
+    write_file(&fx.root, "src/parts.ts", &source);
+    let r = skim(&fx.root, &["show", "src/parts.ts"]);
+    for p in parts {
+        assert!(r.stdout.contains(&format!("\"{p}\"")), "{p}: {}", r.stdout);
+    }
+}

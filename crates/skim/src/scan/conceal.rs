@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::secrets::{SecretOptions, distinct, env_values, is_env_file, scan_secrets};
+use super::secrets::{SecretOptions, distinct, env_parts, env_values, is_env_file, scan_secrets};
 use super::{ScanHit, iac, redact};
 use crate::blast::git::{Revision, Texts, path_map, revision_label};
 use crate::cite::{lines_of, stale};
@@ -469,17 +469,19 @@ impl Eye {
         values.retain(|v| js::utf16_len(v) >= 16);
         let allowed = |v: &str| self.allow.iter().any(|re| re.test(v));
         if is_env_file(file) {
-            spans.extend(env_values(text).into_iter().filter_map(|part| {
+            for part in env_values(text) {
                 let value = text[part.at.clone()].trim_matches(['"', '\'']);
-                (!value.is_empty() && !allowed(value)).then(|| Span {
-                    at: part.at,
-                    shown: if part.comment {
-                        format!("...[{} chars]", js::utf16_len(value))
-                    } else {
-                        redact(value)
-                    },
-                })
-            }));
+                if value.is_empty() || allowed(value) {
+                    continue;
+                }
+                values.extend(env_parts(value).into_iter().filter(|v| !allowed(v)));
+                let shown = if part.comment {
+                    format!("...[{} chars]", js::utf16_len(value))
+                } else {
+                    redact(value)
+                };
+                spans.push(Span { at: part.at, shown });
+            }
         }
         if iac::is_dockerfile(file) {
             spans.extend(iac::dockerfile_secrets(text, &allowed));

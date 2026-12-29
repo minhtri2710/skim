@@ -714,8 +714,13 @@ jobs:
     another name (`.envrc`, `local.yaml`) or in a directory git ignores as a whole; an env file outside the project, such
     as at the root of a monorepo when only a package is opened, or in the main checkout when skim runs in another git
     worktree; an earlier version of an ignored env file; a dependency that is not indexed.
-    Of a value in an env file that is a URL, JSON or a comma-separated list, the whole is known but not the password or
-    the item alone; nor is the value on the first line of a file that starts with a byte order mark.
+  - Inside a value of an env file these are known by themselves, as written and percent-decoded, if they are 16 characters
+    or more and look random: the password of a URL, or its user name if it has no password, the values of its query, and
+    JSON strings under a key such as `password` or `token`. Not known: a shorter or plainer one; a URL password with an
+    unencoded `/`, `?` or `#`, and the decoded form of one with a comma, bracket, space or the like; a secret in the path
+    of a URL; JSON under another key; an item of a comma-separated list; `password=` in a connection string that is no
+    URL; the value on the first line of a file that starts with a byte order mark. A value over several lines is read
+    line by line, so a URL or a JSON key and its string that are split between two lines are not known either.
   - A file that cannot be read, an env file over 1 MB and an env file that links out of the project are named in a caveat.
     A file edited or a revision indexed meanwhile is stored with the values that only such a file declares, until it can
     be read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and
