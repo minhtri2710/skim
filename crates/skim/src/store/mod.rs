@@ -1515,14 +1515,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether it is one of them and was read.
-    pub fn is_other_file(&self, path: &str) -> Result<bool> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT 1 FROM other_files WHERE path = ?1 AND unread = 0")?
-            .exists([path])?)
-    }
-
     pub fn upsert_other_file(&self, f: &OtherFile) -> Result<()> {
         self.db
             .prepare_cached(

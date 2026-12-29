@@ -1398,3 +1398,57 @@ fn a_failed_listing_of_ignored_files_stores_nothing() {
     indexed(&fx);
     unstored(&fx, &[WORDY], "the next run");
 }
+
+/// A text that names a file and quotes a value of it is shown without the value, also when skim does not list the file.
+#[test]
+fn a_value_beside_the_name_of_an_excluded_env_file_is_not_shown() {
+    let fx = ignoring(WORDY);
+    write_file(&fx.root, ".skim-rules.yaml", "exclude: [\"^\\\\.env\"]\n");
+    let source = |k: &str| format!("export const note = \"{k}\";\n");
+    write_file(&fx.root, "src/note.ts", &source("x"));
+    write_file(
+        &fx.root,
+        "src/use.ts",
+        "import { note } from \"./note\";\nexport const used = () => note;\n",
+    );
+    fx.commit_all();
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    write_file(
+        &fx.root,
+        "src/note.ts",
+        &source(&format!(".env:1 has {WORDY}")),
+    );
+    for args in [&["blast", "--base", "HEAD"][..], &["review"]] {
+        let r = skim(&fx.root, args);
+        assert!(r.stdout.contains(".env:1 has "), "{args:?}: {}", r.stdout);
+        assert!(!r.stdout.contains(WORDY), "{args:?}: {}", r.stdout);
+    }
+}
+
+/// An env file that stays unreadable is noted once, not by each run.
+#[test]
+fn an_env_file_that_stays_unreadable_is_not_written_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = ignoring(WORDY);
+    let env = fx.root.join(".env");
+    write_file(&fx.root, ".env", &format!("A={WORDY}\n"));
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&env).is_ok() {
+        return;
+    }
+    indexed(&fx);
+    std::thread::sleep(std::time::Duration::from_millis(
+        skim::index::RACY_MS as u64 + 500,
+    ));
+    indexed(&fx);
+    let state = || {
+        ["skim.db", "skim.db-wal"].map(|f| {
+            let path = fx.root.join(".skim").join(f);
+            let at = std::fs::metadata(&path).ok().map(|m| m.modified().unwrap());
+            (at, std::fs::read(&path).ok())
+        })
+    };
+    let before = state();
+    indexed(&fx);
+    assert!(before == state(), "an idle run wrote to the index");
+}

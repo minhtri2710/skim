@@ -637,10 +637,7 @@ impl<'a> Concealer<'a> {
         }
         let mut out = Vec::new();
         let indexed = self.store.get_file(file)?;
-        // a text may name any file: one that is excluded or links out of the project is not opened
-        let ours =
-            indexed.is_some() || self.files.contains(file) || self.store.is_other_file(file)?;
-        let abs = self.ws.abs_path(file).ok().filter(|_| ours);
+        let abs = self.ws.abs_path(file).ok();
         if let Some(abs) = abs.filter(|a| Path::new(a).is_file()) {
             let bytes = match std::fs::read(abs) {
                 Ok(b) => b,
