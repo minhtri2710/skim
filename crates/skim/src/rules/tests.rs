@@ -237,6 +237,37 @@ fn a_remembered_definition_answers_as_the_first_time() {
     }
 }
 
+/// A method's summary is of the object it is called on: one of a clean object does not stand for a tainted one of the
+/// same class, nor the other way round.
+#[test]
+fn a_summary_is_of_its_receiver() {
+    let repo = "class Repo {\n  String q;\n  Repo(String q) { this.q = q; }\n  String get() { return this.q; }\n}\n";
+    let clean = "    Repo a = new Repo(\"x\");\n    st.executeQuery(\"SELECT \" + a.get());\n";
+    let tainted = "    Repo b = new Repo(request.getParameter(\"n\"));\n    st.executeQuery(\"SELECT \" + b.get());\n";
+    let hits = [("clean-first", [clean, tainted]), ("tainted-first", [tainted, clean])].map(
+        |(name, calls)| {
+            let app = format!(
+                "class App {{\n  void view(HttpServletRequest request, Statement st) throws Exception {{\n{}  }}\n}}\n",
+                calls.concat()
+            );
+            let texts = [("src/Repo.java", repo), ("src/App.java", app.as_str())];
+            let order = ["src/App.java".to_string()];
+            analyzed(&format!("taint-{name}"), "java", &texts, &order, "").0
+        },
+    );
+    assert_eq!(hits, [[Ok(1)], [Ok(1)]], "the tainted object's query only");
+}
+
+/// A function that comes back to itself with the values it is running with is not walked again below itself: each of
+/// the two sinks is hit once.
+#[test]
+fn a_recursive_call_is_not_walked_again() {
+    let text = "from flask import request\n\ndef a(c, x, n):\n    if n:\n        return b(c, x, n - 1)\n    c.execute(x)\n    return x\n\ndef b(c, x, n):\n    return a(c, x, n)\n\ndef v(c):\n    c.execute(a(c, request.args.get('a'), 3))\n";
+    let order = ["app.py".to_string()];
+    let (hits, _) = analyzed("taint-rec", "python", &[("app.py", text)], &order, "");
+    assert_eq!(hits, [Ok(2)]);
+}
+
 /// taint.test.ts "tree cache of the syntax taint analyzer": at most TREE_CACHE trees held, the helper parsed again
 /// after its eviction, the flow into it still found, and dispose frees every tree.
 #[test]
