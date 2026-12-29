@@ -122,6 +122,121 @@ fn taint_findings_match_reference() {
     );
 }
 
+/// Analyzes the files in order with one analyzer: the hits of each or its error, and the trees parsed. The read of a
+/// file fails from the time the last one is analyzed when it is the one named unread.
+fn analyzed(
+    name: &str,
+    lang: &str,
+    texts: &[(&str, &str)],
+    order: &[String],
+    unread: &str,
+) -> (Vec<Result<usize, String>>, usize) {
+    use crate::slice::taint_syntax::{CallSites, SyntaxTaintAnalyzer};
+    let tmp = TmpDir::new(name);
+    for (path, text) in texts {
+        std::fs::create_dir_all(tmp.join(path).parent().unwrap()).unwrap();
+        std::fs::write(tmp.join(path), text).unwrap();
+    }
+    let ws = crate::workspace::load_workspace(tmp.to_str().unwrap()).unwrap();
+    let store = crate::store::open_database(":memory:").unwrap();
+    crate::index::index_workspace(&ws, &store, &crate::index::frontend::Native).unwrap();
+    let mut edges = store.list_edges(Some("calls")).unwrap();
+    edges.extend(store.list_edges(Some("instantiates")).unwrap());
+    let sites = CallSites::new(edges, store.list_symbols(None).unwrap());
+    let cfg = super::taint_catalog::compile_taint(&ws.config).unwrap();
+    let last = std::cell::Cell::new(false);
+    let root = ws.root.clone();
+    let mut analyzer = SyntaxTaintAnalyzer::new(&cfg, &sites, |f| {
+        if last.get() && f == unread {
+            return Err(format!("{f}: unread"));
+        }
+        std::fs::read_to_string(Path::new(&root).join(f)).map_err(|e| e.to_string())
+    });
+    let mut out = Vec::new();
+    for (i, f) in order.iter().enumerate() {
+        last.set(i + 1 == order.len());
+        out.push(analyzer.analyze_file(f, lang).map(|h| h.len()));
+    }
+    (out, analyzer.parses)
+}
+
+/// A call whose summary is known does not parse the callee again after its tree was evicted; one whose summary is not
+/// known does, and fails when the callee cannot be read.
+#[test]
+fn a_known_summary_needs_no_tree() {
+    use crate::slice::taint_syntax::TREE_CACHE;
+    let repo = "from flask import request\n\nclass Repo:\n    def find(self, cursor, q):\n        cursor.execute('SELECT ' + q)\n\ndef run(cursor, n):\n    Repo().find(cursor, request.args.get('n'))\n";
+    let known = "from .repo import run\n\ndef view(cursor):\n    run(cursor, 1)\n";
+    let other = "from flask import request\nfrom .repo import run\n\ndef view(cursor):\n    run(cursor, request.args.get('n'))\n";
+    let between: Vec<String> = (0..TREE_CACHE + 2)
+        .map(|i| format!("py/between{i}.py"))
+        .collect();
+    let mut order = vec!["py/a.py".to_string()];
+    order.extend(between.iter().cloned());
+    order.push("py/z.py".to_string());
+    for (name, last, unread, want, parses) in [
+        // each file once, and repo.py, which both callers use, once
+        ("taint-known", known, "", Ok(1), order.len() + 1),
+        // the answer is of the text the index is of: that it cannot be read any more is not seen
+        ("taint-gone", known, "py/repo.py", Ok(1), order.len() + 1),
+        ("taint-other", other, "", Ok(1), order.len() + 2),
+        (
+            "taint-unread",
+            other,
+            "py/repo.py",
+            Err("py/repo.py: unread".to_string()),
+            order.len() + 1,
+        ),
+    ] {
+        let mut texts = vec![
+            ("py/__init__.py", ""),
+            ("py/repo.py", repo),
+            ("py/a.py", known),
+            ("py/z.py", last),
+        ];
+        texts.extend(
+            between
+                .iter()
+                .map(|f| (f.as_str(), "def apart(x):\n    return x\n")),
+        );
+        let (hits, parsed) = analyzed(name, "python", &texts, &order, unread);
+        assert_eq!(hits[0], Ok(1), "{name}");
+        assert_eq!(hits[order.len() - 1], want, "{name}");
+        assert_eq!(parsed, parses, "{name}");
+    }
+}
+
+/// What is remembered of a callee is the same for its second call: a trait method without a body passes its argument
+/// through, and a method takes its receiver before its arguments.
+#[test]
+fn a_remembered_definition_answers_as_the_first_time() {
+    let rust = "pub trait Port {\n    fn send(&self, m: &str) -> String;\n}\n\npub struct Db {}\n\nimpl Db {\n    fn run(&self, q: &str) {\n        std::process::Command::new(q).spawn();\n    }\n}\n\npub fn one(req: HttpRequest, port: &dyn Port, db: &Db) {\n    let t = port.send(req.query_string());\n    db.run(&t);\n}\n\npub fn two(req: HttpRequest, port: &dyn Port, db: &Db) {\n    let t = port.send(req.query_string());\n    db.run(&t);\n}\n";
+    let go = "package app\n\nimport (\n\t\"net/http\"\n\t\"os/exec\"\n)\n\ntype Db struct{}\n\nfunc (d *Db) run(q string) {\n\texec.Command(\"sh\", \"-c\", q).Run()\n}\n\nfunc one(w http.ResponseWriter, r *http.Request, d *Db) {\n\td.run(r.FormValue(\"a\"))\n}\n\nfunc two(w http.ResponseWriter, r *http.Request, d *Db) {\n\td.run(r.FormValue(\"b\"))\n}\n";
+    let python = "from flask import request\n\nclass Db:\n    def run(self, cursor, q):\n        cursor.execute('SELECT ' + q)\n\ndef one(cursor):\n    Db().run(cursor, request.args.get('a'))\n\ndef two(cursor):\n    Db().run(cursor, request.args.get('b'))\n";
+    for (lang, path, text) in [
+        ("rust", "src/lib.rs", rust),
+        ("go", "app.go", go),
+        ("python", "app.py", python),
+    ] {
+        let texts = [
+            (path, text),
+            ("go.mod", "module app\n\ngo 1.22\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+        ];
+        let (hits, _) = analyzed(
+            &format!("taint-again-{lang}"),
+            lang,
+            &texts,
+            &[path.to_string()],
+            "",
+        );
+        assert_eq!(hits, [Ok(2)], "{lang}");
+    }
+}
+
 /// taint.test.ts "tree cache of the syntax taint analyzer": at most TREE_CACHE trees held, the helper parsed again
 /// after its eviction, the flow into it still found, and dispose frees every tree.
 #[test]
