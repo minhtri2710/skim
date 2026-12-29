@@ -654,15 +654,9 @@ mod tests {
     impl Drop for Running {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            let started = Instant::now();
-            let joined = self.handle.take().unwrap().join();
+            // no time limit: a stop during a refresh waits for all of it, however slow the machine is
             if !std::thread::panicking() {
-                assert!(joined.is_ok());
-                assert!(
-                    started.elapsed() < Duration::from_secs(2),
-                    "stopping took {:?}",
-                    started.elapsed()
-                );
+                assert!(self.handle.take().unwrap().join().is_ok());
             }
         }
     }
@@ -679,6 +673,13 @@ mod tests {
         deliver(Ok(event), &[dir.to_path_buf()], &w.tx);
         let r = w.wait(Duration::from_secs(60), |r| r.len() > 1);
         assert_eq!(r[1..], ["refresh src/b.ts"], "{r:?}");
+        // no refresh is due for LONG, so only the wait for an event can keep the loop from seeing the stop
+        w.stop.store(true, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(60);
+        while !w.handle.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < end, "the idle loop did not see the stop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The wiring to the real file system. FSEvents delivers late and drops events without saying so, so what our
@@ -1331,6 +1332,39 @@ mod tests {
                     (1_300 + lag + QUIET_MS, "src/late.ts", ""),
                 ])
             );
+        }
+    }
+
+    /// A stop is seen within a slice of an idle loop and right after a running refresh, and no refresh starts after it,
+    /// also when one is due by then.
+    #[test]
+    fn a_stop_ends_an_idle_loop_within_a_slice_and_no_refresh_starts_after_it() {
+        // interval, how long a refresh takes, when the stop comes; when the loop ends
+        for (interval, took, stop, end) in [
+            (LONG, 0, 1_020, 1_050),
+            (6_000, 0, 5_980, 6_000),
+            (300, 5_000, 1_000, 5_000),
+        ] {
+            let dir = project(&format!("watch-stop-{stop}"));
+            let mut host = Sim::new(&dir, end, Vec::new());
+            let state = host.state.clone();
+            let store = crate::store::open(dir.str()).unwrap();
+            let mut session = Session::new(dir.str(), store).unwrap();
+            let mut started = Vec::new();
+            run(
+                dir.str(),
+                interval,
+                &mut host,
+                &|| state.borrow().clock >= stop,
+                || {
+                    let mut s = state.borrow_mut();
+                    started.push(s.clock);
+                    s.clock += took;
+                    session.refresh().map_err(|e| e.to_string())
+                },
+                &|_| {},
+            );
+            assert_eq!((started, state.borrow().clock), (vec![0], end));
         }
     }
 
