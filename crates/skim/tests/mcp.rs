@@ -723,37 +723,57 @@ fn stored_generation(root: &std::path::Path) -> u64 {
     .map_or(0, |g| g.parse().unwrap())
 }
 
-/// With a reconciling interval longer than the test, only the file system event can reindex an edit made between
-/// calls; reads stay correct beside a CLI process writing the same index, and a change no event reports (git's exclude
-/// file) is answered from the tree on disk though the watcher has not seen it.
+/// The server keeps the index current without a call: it listens for file system events and reconciles. The interval is
+/// short because the system may deliver an event late or never; what an event wakes is tested in watch.rs.
 #[test]
-fn watch_mode_reindexes_on_events_and_reads_never_wait_for_it() {
+fn a_watching_server_listens_for_events_and_reindexes_without_a_call() {
     let fx = Fixture::new("app");
-    fx.commit_all();
-    let mut mcp = Mcp::start_with(&fx.root, &["--watch", "--interval", "600000"]);
+    let mut mcp = Mcp::start_with(&fx.root, &["--watch", "--interval", "200"]);
     mcp.initialize();
-    mcp.call("skim_explore", json!({}));
-    let wait_generation = |above: u64| {
+    support::wait_for_event_watcher(mcp.pid());
+    // waits for the file itself, not for a higher generation: a run that lists the files before the write and reads the
+    // tsconfig's include after it extracts every file again and raises the generation without the new file; the next run
+    // finds it
+    let db = rusqlite::Connection::open(fx.root.join(".skim/skim.db")).unwrap();
+    let wait_for_file = |path: &str| {
         let started = std::time::Instant::now();
-        loop {
-            let g = stored_generation(&fx.root);
-            if g > above {
-                return g;
-            }
+        while !db
+            .query_row("SELECT count(*) FROM files WHERE path = ?1", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .is_ok_and(|n| n == 1)
+        {
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(30),
-                "the watcher did not reindex"
+                "the watcher did not index {path}"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     };
-    let before = stored_generation(&fx.root);
+    wait_for_file("src/db.ts");
     std::fs::write(
         fx.root.join("src/watched.ts"),
         "export function watchedFn() {}\n",
     )
     .unwrap();
-    let after = wait_generation(before);
+    wait_for_file("src/watched.ts");
+    assert_eq!(mcp.finish(), 0);
+}
+
+/// With a reconciling interval longer than the test, reads stay correct whether or not the watcher has seen an edit,
+/// beside a CLI process writing the same index, and after a change no event reports (git's exclude file).
+#[test]
+fn reads_of_a_watching_server_never_wait_for_the_watcher() {
+    let fx = Fixture::new("app");
+    fx.commit_all();
+    let mut mcp = Mcp::start_with(&fx.root, &["--watch", "--interval", "600000"]);
+    mcp.initialize();
+    mcp.call("skim_explore", json!({}));
+    std::fs::write(
+        fx.root.join("src/watched.ts"),
+        "export function watchedFn() {}\n",
+    )
+    .unwrap();
     assert!(
         Mcp::text(&mcp.call("skim_discover", json!({"query": "watchedFn"})))
             .contains("src/watched.ts:watchedFn")
@@ -781,7 +801,6 @@ fn watch_mode_reindexes_on_events_and_reads_never_wait_for_it() {
                 .contains(&format!("src/cli{i}.ts:cliFn{i}"))
         );
     }
-    wait_generation(after);
     std::fs::write(fx.root.join(".git/info/exclude"), "src/watched.ts\n").unwrap();
     let text = Mcp::text(&mcp.call("skim_discover", json!({"query": "watchedFn"})));
     assert!(!text.contains("src/watched.ts:watchedFn"), "{text}");
