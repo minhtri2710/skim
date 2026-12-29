@@ -260,16 +260,18 @@ pub fn env_values(text: &str) -> Vec<EnvPart> {
         if line.is_empty() {
             continue;
         }
+        // a further line of a value belongs to it, whatever it begins with
+        let commented = open.is_none() && line.starts_with('#');
         let mut from = 0;
         if open.is_none() {
-            let re = if line.starts_with('#') {
+            let re = if commented {
                 skim_core::re!(r"^#[#\s]*(?:export\s+)?[\w.-]+\s*=\s*")
             } else {
                 skim_core::re!(r"^(?:export\s+)?[\w.-]+\s*[=:]\s*")
             };
             from = match re.exec(line) {
                 Some(m) => m.get(0).unwrap_or_default().len(),
-                None if line.starts_with('#') => continue,
+                None if commented => continue,
                 None => 0,
             };
         }
@@ -300,7 +302,7 @@ pub fn env_values(text: &str) -> Vec<EnvPart> {
         push(from, from.max(line[..end].trim_end().len()), false);
         let after = line[end..].trim_start_matches(|c: char| c == '#' || c.is_whitespace());
         push(line.len() - after.len(), line.len(), true);
-        open = quote.filter(|_| closed == Some(None) && !line.starts_with('#'));
+        open = quote.filter(|_| closed == Some(None) && !commented);
     }
     out
 }
@@ -721,6 +723,18 @@ mod env_tests {
                 vec!["note"],
             ),
             ("K=ab #\n# only words\n", vec!["ab"], vec![]),
+            (
+                "K=\"ab\n# 1\n  #2\ncd\" # note\nL=x",
+                vec!["\"ab", "# 1", "#2", "cd\"", "x"],
+                vec!["note"],
+            ),
+            (
+                "K='ab\n# 1\n\t# 2\n# 3'\n# only words\nL=x",
+                vec!["'ab", "# 1", "# 2", "# 3'", "x"],
+                vec![],
+            ),
+            // a commented-out value ends with its line
+            ("# K=\"ab\n# 1\nL=x", vec!["\"ab", "x"], vec![]),
         ] {
             let parts = env_values(text);
             let of = |comment: bool| -> Vec<&str> {

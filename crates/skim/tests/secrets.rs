@@ -1539,3 +1539,20 @@ fn a_comment_in_a_listed_env_file_is_shown_by_no_answer() {
         quiet(&skim(&fx.root, &["show", ".env"]).stdout, "show .env");
     }
 }
+
+/// Lines of a quoted value that begin with # are a part of it, not comments.
+#[test]
+fn a_line_with_a_hash_inside_an_env_value_is_not_shown() {
+    let fx = project();
+    for text in [
+        "KEY_A=\"aa\n# one\n# hunter2\nbb\"\n",
+        "KEY_A='aa\n#one\n  # two\n  # hunter2'\n",
+    ] {
+        write_file(&fx.root, ".env", text);
+        for args in [["show", ".env"], ["explore", ".env"]] {
+            let r = skim(&fx.root, &args);
+            assert!(r.stdout.contains("KEY_A="), "{args:?}: {}", r.stdout);
+            assert!(!r.stdout.contains("hunter2"), "{args:?}: {}", r.stdout);
+        }
+    }
+}
