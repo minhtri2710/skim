@@ -30,5 +30,5 @@ On failure the test prints `seed <n> action <k>: <identity> <what>`, the actions
 ## Real file system events
 FSEvents delivers events late (seconds) and drops some without a rescan notice, so no test requires a delivery:
 - What wakes a refresh, how many and when: virtual time in `watch::tests`, with the event kinds notify 8.2.2 gives on macOS, recorded from real runs.
-- That the commands listen: the `watch` and `mcp --watch` tests look for notify's thread in the process.
-- The subscription: `our_watcher_hears_every_write_below_its_root_that_a_plain_watcher_hears` compares ours with a plain watcher of the same directory. When the system delivers nothing to the plain one either, it passes and prints `NOTHING JUDGED`; that run says nothing about the subscription.
+- That the commands turn events on: the `watch` and `mcp --watch` tests look for notify's thread in the process. It does not prove that the system accepted the watch.
+- The subscription: `our_watcher_hears_every_write_below_its_root_that_a_plain_watcher_hears` compares ours, started through the loop's host, with a plain watcher of the same directory. When the system delivers nothing to the plain one either, it passes and prints `NOTHING JUDGED`; that run says nothing about the subscription.

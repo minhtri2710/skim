@@ -293,8 +293,9 @@ fn thread_names(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// Waits until a process listens for file system events: notify runs its named thread only once a watcher with a path
-/// has started. Needs no event to be delivered.
+/// Waits until a process runs notify's named thread, which needs no event to be delivered: the process has turned
+/// events on. It does not prove that the system accepted the watch: on macOS the thread starts once a watcher has a
+/// path and then asks for the stream; on Linux it starts with the watcher, before any path is added.
 pub fn wait_for_event_watcher(pid: u32) {
     let end = Instant::now() + MCP_WAIT;
     while !thread_names(pid).iter().any(|n| n.starts_with("notify-rs")) {

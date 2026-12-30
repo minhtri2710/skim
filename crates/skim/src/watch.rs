@@ -710,9 +710,14 @@ mod tests {
         )
         .unwrap();
         control.watch(&dir, RecursiveMode::Recursive).unwrap();
-        // room for every event: the loop needs one, this test each
+        // through the host, as the loop does; room for every event: the loop needs one, this test each
         let (tx, rx) = sync_channel(10_000);
-        let _ours = subscribe(&[dir.to_path_buf()], tx).unwrap();
+        let mut host = System {
+            tx,
+            rx,
+            ..System::new(true)
+        };
+        assert!(host.follow(dir.str(), &|line| panic!("{line}")));
         let written: Vec<PathBuf> = (0..WRITES)
             .map(|i| dir.join(format!("src/w{i}.ts")))
             .collect();
@@ -724,7 +729,9 @@ mod tests {
         let last = Instant::now();
         let mut ours = std::collections::BTreeSet::new();
         let judged = loop {
-            ours.extend(rx.try_iter().flat_map(|e| e.unwrap().paths));
+            while let Some(e) = host.try_recv() {
+                ours.extend(e.unwrap().paths);
+            }
             let control: Vec<(PathBuf, Instant)> = {
                 let heard = heard.lock().unwrap();
                 let at = |p: &PathBuf| heard.get(p).map(|at| (p.clone(), *at));
