@@ -1,18 +1,21 @@
 //! Import edges and the import graph of TS/JS files (src/extract/modules.ts).
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_compiler::Checker;
 use tsrs_core::{ModuleKind, P, ResolutionMode};
 use tsrs_scanner::Scanner;
 
-use super::program::Project;
+use super::program::{Project, is_declaration};
 use super::symbols::Checkers;
 use super::util::{children, decl_name, line_of, start, text_of};
 use crate::config::DEPENDENCY_TYPES;
+use crate::lang::{is_typescript_family, language_of};
 use crate::manifests::ManifestIndex;
+use crate::npath;
 use skim_core::js;
-use skim_core::model::{EdgeFact, Provenance, module_id};
+use skim_core::model::{EdgeFact, Provenance, module_id, sha256};
 use skim_core::sort::sort_by;
 
 /// node:module's builtinModules without the internal (_-prefixed) ones, as the reference's runtime lists them.
@@ -440,6 +443,49 @@ fn specifier_nodes(
     out
 }
 
+/// What a file depends on besides project files. The NUL inside keeps the names apart from every path, and from the
+/// group nodes of the import graph, which start with one.
+const OUTSIDE: &str = "outside\0";
+const NOTHING: &str = "nothing\0";
+
+/// The path of a dependency that is no project file: a logical path, or relative to the project root when it lies
+/// outside the project.
+pub fn outside_file(dependency: &str) -> Option<&str> {
+    dependency.strip_prefix(OUTSIDE)
+}
+
+/// Whether a dependency is an import that resolved to no file.
+pub fn is_unresolved_import(dependency: &str) -> bool {
+    dependency.starts_with(NOTHING)
+}
+
+/// Whether imports have to be resolved again although neither the importing file nor the listing changed: one
+/// resolved to nothing or to a file that is not listed, or goes on through the imports of a file outside the programs.
+/// Listed declaration files are inputs of the whole project.
+pub fn resolves_anew(dependency: &str, listed: &HashSet<&str>) -> bool {
+    is_unresolved_import(dependency)
+        || outside_file(dependency).is_some_and(|f| {
+            !listed.contains(f) || is_typescript_family(language_of(f)) && !is_declaration(f)
+        })
+}
+
+/// The dependency on a resolved file, by its real path when it was found through node_modules (a linked package of the
+/// workspace); None for a file that really is in there.
+fn dependency_on(p: &Project, file_name: &str) -> Option<String> {
+    let in_node_modules = |f: &str| f.split('/').any(|s| s == "node_modules");
+    let mut file = file_name.to_string();
+    if in_node_modules(&file) {
+        file = p.fs().realpath(&file);
+        if in_node_modules(&file) {
+            return None;
+        }
+    }
+    Some(match p.rel_path(&file).filter(|f| p.is_project_file(f)) {
+        Some(f) => f,
+        None => format!("{OUTSIDE}{}", p.display_path(&file)),
+    })
+}
+
 fn is_relative(specifier: &str) -> bool {
     specifier.starts_with('.') || specifier.starts_with('/')
 }
@@ -525,17 +571,77 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
         })
     }
 
-    /// Project files a file imports, from a cheap pre-parse of its text (no program needed).
+    /// What a file imports, from a cheap pre-parse of its text (no program needed): the project files, and as
+    /// outside_file and is_unresolved_import tell the files that are none, with what those import in turn, and the
+    /// imports that resolve to nothing. Packages in node_modules are left out: the lockfile stands for them.
     pub fn imported_files(&self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let p = self.project;
         let mut out = HashSet::new();
-        for spec in pre_process_imports(text) {
-            if let Resolved::Project(f) = self.resolve(file, &spec, ModuleKind::NONE)? {
-                out.insert(f);
+        let mut pending = self.direct_imports(file, &p.abs_path(file)?, text)?;
+        while let Some(dependency) = pending.pop() {
+            if let Some(f) = outside_file(&dependency)
+                && !out.contains(&dependency)
+                && is_typescript_family(language_of(f))
+            {
+                let key = (p.program_index(file)?, f.to_string());
+                let known = p.followed.borrow().get(&key).cloned();
+                let imports = match known {
+                    Some(v) => v,
+                    None => {
+                        let abs = p.outside_path(f);
+                        let text = p.fs().read_file(&abs).unwrap_or_default();
+                        let v = Rc::new(self.direct_imports(file, &abs, &text)?);
+                        p.followed.borrow_mut().insert(key, Rc::clone(&v));
+                        v
+                    }
+                };
+                pending.extend(imports.iter().cloned());
             }
+            out.insert(dependency);
         }
         let mut v: Vec<String> = out.into_iter().collect();
         js::sort_strings(&mut v);
         Ok(v)
+    }
+
+    /// The dependencies the imports and reference paths of one text name; from is its file's absolute path, and the
+    /// options are those of file.
+    fn direct_imports(&self, file: &str, from: &str, text: &str) -> Result<Vec<String>, String> {
+        let p = self.project;
+        // only a digest is stored: the text can be that of a file git ignores
+        let nothing = |spec: &str| {
+            format!(
+                "{NOTHING}{}",
+                sha256(&format!("{}\0{spec}", p.display_path(from)))
+            )
+        };
+        let mut out = Vec::new();
+        for spec in pre_process_imports(text) {
+            match p.resolve_from(file, from, &spec, ModuleKind::NONE)? {
+                Some(r) => out.extend(dependency_on(p, r.resolved_file_name)),
+                // a name of the project's own, which a new file can satisfy; a package comes with the lockfile
+                None if is_relative(&spec) || spec.starts_with('#') || p.maps(file, &spec)? => {
+                    out.push(nothing(&spec));
+                }
+                None => {}
+            }
+        }
+        if text.contains("<reference") {
+            let path = skim_core::re!("^\\s*///\\s*<reference\\s+path\\s*=\\s*[\"']([^\"']+)[\"']");
+            for m in text.lines().filter_map(|l| path.exec(l)) {
+                let name = m.get(1).unwrap_or_default();
+                let abs = npath::resolve(&[&npath::dirname(from), &name]);
+                let found = ["", ".ts", ".tsx", ".d.ts"]
+                    .iter()
+                    .map(|e| format!("{abs}{e}"))
+                    .find(|f| p.fs().file_exists(f));
+                match found {
+                    Some(f) => out.extend(dependency_on(p, &f)),
+                    None => out.push(nothing(&name)),
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Sorted imports edges from a module to project modules and ext:<pkg>#<module>.

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::blast::git::remove_revisions;
+use crate::extract::{modules, program::outside_path};
 use crate::lang::{
     self, Lang,
     layout::{PackageGroup, PackageLayout},
@@ -20,13 +21,13 @@ use crate::workspace::{Workspace, WorkspaceProject, discover_files, unlisted_env
 use crate::{fsx, lsp, npath};
 use skim_core::js::{self, Value};
 use skim_core::jsre::JsRegex;
-use skim_core::merkle::{Hashes, is_group_node, merkle_hashes};
+use skim_core::merkle::{Hashes, merkle_hashes};
 use skim_core::model::{
     EdgeFact, EffectFact, EntryPointFact, FileFact, ProjectFact, RefFact, SymbolFact, sha256,
 };
 
 /// Bump when extraction output changes for unchanged input, so every file is re-extracted once.
-pub const EXTRACTOR_VERSION: i64 = 29;
+pub const EXTRACTOR_VERSION: i64 = 30;
 const LOCKFILES: &[&str] = &[
     "package-lock.json",
     "bun.lock",
@@ -123,7 +124,7 @@ pub trait ProjectFrontend {
     fn ambient_files(&self) -> Vec<String>;
     /// Inputs of the programs outside the project (configs its configs extend) as sorted absolute paths.
     fn outer_files(&self) -> Vec<String>;
-    /// Project files a file imports; text is the file's content when the indexer read it this run.
+    /// What a file imports: project files, and what extract::modules names besides them; text is the file's content when the indexer read it this run.
     fn imported_files(
         &mut self,
         file: &str,
@@ -200,7 +201,8 @@ struct ProjectPlan<'a> {
 /// What decides whether a file's facts are current: the import graph with the hashes it is keyed by.
 struct KeyGraph {
     salt: String,
-    /// Content hash of every node: the files, and the package group nodes (see merkle::is_group_node).
+    /// Content hash of every node: the files, what they import besides them (see extract::modules), and the package
+    /// group nodes (see merkle::is_group_node).
     nodes: BTreeMap<String, String>,
     /// What other files see of each node: its interface hash, or its content hash for files that show all of it.
     interface: BTreeMap<String, String>,
@@ -482,6 +484,7 @@ fn plan_project<'a>(
         json_strings(&all),
         json_strings(&files)
     ));
+    let listed: HashSet<&str> = all.iter().map(String::as_str).collect();
     let mut content_hashes: BTreeMap<String, String> = BTreeMap::new();
     let mut imports: HashMap<String, Vec<String>> = HashMap::new();
     let mut stats = Vec::new();
@@ -516,7 +519,13 @@ fn plan_project<'a>(
         };
         let l = languages[file];
         let deps = match prev {
-            Some(p) if Some(&hash) == prev_hash && p.deps_key == deps_key => p.deps.clone(),
+            Some(p)
+                if Some(&hash) == prev_hash
+                    && p.deps_key == deps_key
+                    && !p.deps.iter().any(|d| modules::resolves_anew(d, &listed)) =>
+            {
+                p.deps.clone()
+            }
             _ if lang::is_typescript_family(Some(l)) || lang::is_syntax_language(Some(l)) => {
                 if text.is_none() && lang::is_typescript_family(Some(l)) {
                     text = Some(fsx::read_utf8(Path::new(&abs))?);
@@ -597,6 +606,20 @@ fn plan_project<'a>(
         nodes.insert(node.clone(), String::new());
         interface.insert(node.clone(), String::new());
     }
+    // an import that leads out of the project files: the text it leads to, which the key names only in a digest
+    // with others, as a file git ignores may hold a secret
+    let outside: BTreeSet<&String> = imports
+        .values()
+        .flatten()
+        .filter(|d| modules::outside_file(d).is_some() || modules::is_unresolved_import(d))
+        .collect();
+    for &d in &outside {
+        let text = modules::outside_file(d)
+            .and_then(|f| fsx::read_utf8(Path::new(&outside_path(&wp.root, &wp.prefix, f))).ok());
+        let hash = text.map_or(String::new(), |t: String| sha256(&t));
+        nodes.insert(d.clone(), hash.clone());
+        interface.insert(d.clone(), hash);
+    }
     let mut succ: HashMap<String, Vec<String>> = file_edges
         .into_iter()
         .map(|(f, e)| (f.to_string(), e))
@@ -604,6 +627,7 @@ fn plan_project<'a>(
     for (node, g) in &groups {
         succ.insert(node.clone(), layout.group_members(g));
     }
+    succ.extend(outside.into_iter().map(|d| (d.clone(), Vec::new())));
     let keys = KeyGraph {
         salt,
         nodes,
@@ -615,7 +639,7 @@ fn plan_project<'a>(
         mut merkle,
         facts_key,
     } = keys.hashes();
-    merkle.retain(|n, _| !is_group_node(n));
+    merkle.retain(|n, _| languages.contains_key(n));
     let changed = keys.pending(&facts_key, &files, &BTreeSet::new());
     let moved: Vec<String> = files
         .iter()

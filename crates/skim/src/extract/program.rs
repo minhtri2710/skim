@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -33,7 +34,7 @@ use crate::workspace::WorkspaceProject;
 use skim_core::keys;
 use skim_core::sort::sort_by;
 
-fn is_declaration(path: &str) -> bool {
+pub fn is_declaration(path: &str) -> bool {
     skim_core::re!(r"\.d\.[mc]?ts$").test(path)
 }
 
@@ -340,6 +341,8 @@ pub struct Project {
     /// The programs (by config index) whose checker is held: they are not released while it is.
     checking: RefCell<HashSet<usize>>,
     resolver: resolver::ModuleResolverFactory,
+    /// What a file outside the programs imports, by the config that resolves it (ModuleResolver::imported_files).
+    pub(super) followed: RefCell<HashMap<(usize, String), Rc<Vec<String>>>>,
     /// Last: freed after everything that points into it.
     region: Region,
 }
@@ -534,6 +537,7 @@ impl Project {
             programs: RefCell::default(),
             checking: RefCell::default(),
             resolver,
+            followed: RefCell::default(),
             region,
         })
     }
@@ -583,8 +587,18 @@ impl Project {
         specifier: &str,
         mode: ResolutionMode,
     ) -> Result<Option<P<ResolvedModule>>, String> {
+        self.resolve_from(file, &self.abs_path(file)?, specifier, mode)
+    }
+
+    /// resolve_module for an import in the file containing, which may be outside the programs, with the options file has.
+    pub fn resolve_from(
+        &self,
+        file: &str,
+        containing: &str,
+        specifier: &str,
+        mode: ResolutionMode,
+    ) -> Result<Option<P<ResolvedModule>>, String> {
         let i = self.owner_of(file)?;
-        let containing = self.abs_path(file)?;
         let _scope = self.region.enter();
         let mut resolvers = self.resolvers.borrow_mut();
         let r = resolvers.entry(i).or_insert_with(|| {
@@ -592,8 +606,20 @@ impl Project {
             let host: &'static dyn ResolutionHost = unsafe { &*Arc::as_ptr(&self.host) };
             (self.resolver)(ResolverOptions::new(host, self.parsed[i].1.options))
         });
-        let (m, _) = r.resolve_module_name(specifier, &containing, mode, None)?;
+        let (m, _) = r.resolve_module_name(specifier, containing, mode, None)?;
         Ok(m.is_resolved().then_some(m))
+    }
+
+    /// Whether the "paths" of a project file's config map a module name.
+    pub fn maps(&self, file: &str, specifier: &str) -> Result<bool, String> {
+        let options = self.options(file)?;
+        let patterns = tsrs_module::try_parse_patterns(options.paths.as_deref());
+        Ok(tsrs_module::match_pattern_or_exact(&patterns, specifier).is_valid())
+    }
+
+    /// The file system of the programs.
+    pub fn fs(&self) -> &dyn FS {
+        &*self.host.fs
     }
 
     /// Position of the config owning a project file among the programs; files of one program share it.
@@ -681,6 +707,11 @@ impl Project {
         }
     }
 
+    /// Absolute path of a modules::outside_file.
+    pub fn outside_path(&self, path: &str) -> String {
+        outside_path(&self.root, &self.prefix, path)
+    }
+
     /// Machine-independent path for any file: logical, "node_modules/...", or a lib file name.
     pub fn display_path(&self, file_name: &str) -> String {
         if let Some(n) = lib_name(file_name) {
@@ -703,6 +734,11 @@ impl Drop for Project {
             unsafe { tsrs_compiler::free_unshared_program(p) };
         }
     }
+}
+
+/// See Project::outside_path.
+pub fn outside_path(root: &str, prefix: &str, path: &str) -> String {
+    npath::join(&[root, path.strip_prefix(prefix).unwrap_or(path)])
 }
 
 fn rel_path(root: &str, prefix: &str, file_name: &str) -> Option<String> {

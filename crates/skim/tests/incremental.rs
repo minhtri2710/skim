@@ -441,8 +441,8 @@ fn a_declaration_no_config_lists_is_an_input() {
         }
         write(&root, "src/use.ts", USE);
         let store = open_database(":memory:").unwrap();
-        index(&root, &store);
-        for returns in [Some("number"), Some("string"), None] {
+        // the first index has the file, so that each step is one the stored facts do not already fit
+        for returns in [Some("number"), None, Some("string"), Some("number")] {
             match returns {
                 Some(t) => write(
                     &root,
@@ -459,6 +459,194 @@ fn a_declaration_no_config_lists_is_an_input() {
             );
         }
     }
+}
+
+/// A file an import leads to is an input of the importing file though it is no project file: JSON, a source outside
+/// "include", one git ignores, also behind another, a linked package, one above the root, one of another project of
+/// the workspace, a reference path. Added,
+/// edited or removed, the index equals a fresh one, and a run after it finds nothing to do.
+#[test]
+fn a_file_an_import_leads_to_is_an_input() {
+    const NUMBER: &str = "export function late(n: number): number { return n; }\n";
+    const STRING: &str = "export function late(n: number): string { return String(n); }\n";
+    const GLOBAL: [&str; 2] = [
+        "declare function late(n: number): number;\n",
+        "declare function late(n: number): string;\n",
+    ];
+    let import = |from: &str| {
+        format!(
+            "import {{ late }} from '{from}';\nexport function total(n: number) {{\n  return late(n);\n}}\n"
+        )
+    };
+    let paths = FILES[0].1.replace(
+        "\"strict\":true",
+        "\"strict\":true,\"paths\":{\"@gen/*\":[\"./gen/*\"]}",
+    );
+    let json = "import data from './data.json';\nexport function total() {\n  return data;\n}\n";
+    let reference = "/// <reference path=\"../glob/g.ts\" />\nexport function total() {\n  return late(1);\n}\n";
+    let cases = [
+        (
+            "json",
+            json.to_string(),
+            "src/data.json",
+            ["{\"a\":1}\n", "{\"a\":\"x\"}\n"],
+        ),
+        (
+            "outside",
+            import("../lib/late"),
+            "lib/late.ts",
+            [NUMBER, STRING],
+        ),
+        (
+            "ignored",
+            import("../gen/late"),
+            "gen/late.ts",
+            [NUMBER, STRING],
+        ),
+        (
+            "paths",
+            import("@gen/late"),
+            "gen/late.ts",
+            [NUMBER, STRING],
+        ),
+        (
+            "behind",
+            import("../gen/index"),
+            "gen/late.ts",
+            [NUMBER, STRING],
+        ),
+        (
+            "linked",
+            import("@a/core"),
+            "packages/core/late.ts",
+            [NUMBER, STRING],
+        ),
+        (
+            "above",
+            import("../../above/late"),
+            "../above/late.ts",
+            [NUMBER, STRING],
+        ),
+        ("reference", reference.to_string(), "glob/g.ts", GLOBAL),
+    ];
+    for (name, text, file, versions) in cases {
+        let dir = TmpDir::canonical(&format!("inc-leads-{name}"));
+        let root = dir.join("w");
+        write(&root, "src/use.ts", &text);
+        write(
+            &root,
+            "tsconfig.json",
+            if name == "paths" { &paths } else { FILES[0].1 },
+        );
+        write(&root, ".gitignore", "gen/\nnode_modules\n");
+        git_init(&root);
+        if name == "behind" {
+            write(&root, "gen/index.ts", "export * from './late';\n");
+        }
+        if name == "linked" {
+            write(
+                &root,
+                "packages/core/package.json",
+                "{\"name\":\"@a/core\",\"types\":\"late.ts\"}\n",
+            );
+            std::fs::create_dir_all(root.join("node_modules/@a")).unwrap();
+            std::os::unix::fs::symlink("../../packages/core", root.join("node_modules/@a/core"))
+                .unwrap();
+        }
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        for text in [Some(versions[0]), Some(versions[1]), None] {
+            match text {
+                Some(t) => write(&root, file, t),
+                None => std::fs::remove_file(root.join(file)).unwrap(),
+            }
+            let report = index(&root, &store);
+            assert_eq!(report.reextracted, ["src/use.ts"], "{name}: {text:?}");
+            assert_eq!(
+                store.dump().unwrap().to_json(),
+                fresh_dump(&root),
+                "{name}: {text:?}"
+            );
+            assert!(
+                index(&root, &store).reextracted.is_empty(),
+                "{name}: {text:?}"
+            );
+        }
+    }
+}
+
+/// The same for a file of another project of the workspace.
+#[test]
+fn a_file_of_another_project_is_an_input() {
+    for file in ["two/types/late.d.ts", "two/src/late.ts"] {
+        let root = TmpDir::canonical("inc-other-project");
+        let from = file.trim_end_matches(".ts").trim_end_matches(".d");
+        write(
+            &root,
+            "skim.workspace.yaml",
+            "projects: [{name: one, path: one}, {name: two, path: two}]\n",
+        );
+        write(&root, "one/tsconfig.json", FILES[0].1);
+        write(&root, "two/tsconfig.json", FILES[0].1);
+        write(&root, "two/src/own.ts", "export const own = 1;\n");
+        write(
+            &root,
+            "one/src/use.ts",
+            &format!(
+                "import {{ late }} from '../../{from}';\nexport function total(n: number) {{\n  return late(n);\n}}\n"
+            ),
+        );
+        let store = open_database(":memory:").unwrap();
+        for returns in [Some("number"), None, Some("string"), Some("number")] {
+            match returns {
+                Some(t) => write(
+                    &root,
+                    file,
+                    &format!("export declare function late(n: number): {t};\n"),
+                ),
+                None => std::fs::remove_file(root.join(file)).unwrap(),
+            }
+            index(&root, &store);
+            assert_eq!(
+                store.dump().unwrap().to_json(),
+                fresh_dump(&root),
+                "{file}: late returns {returns:?}"
+            );
+        }
+    }
+}
+
+/// An import that resolves to nothing is no dependency on the project file its text is the path of.
+#[test]
+fn an_unresolved_import_is_not_the_file_it_reads_like() {
+    let root = TmpDir::canonical("inc-reads-like");
+    let paths =
+        "{\"compilerOptions\":{\"paths\":{\"src/*\":[\"./none/*\"]}},\"include\":[\"src\"]}\n";
+    write(&root, "tsconfig.json", paths);
+    write(
+        &root,
+        "src/a.ts",
+        "import { b } from 'src/b.ts';\nexport const a = b;\n",
+    );
+    write(&root, "src/b.ts", "export const b = 1;\n");
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    write(&root, "src/b.ts", "export const b = 'x';\n");
+    assert_eq!(index(&root, &store).reextracted, ["src/b.ts"]);
+    write(&root, "none/b.ts", "export const b = 2;\n");
+    assert_eq!(index(&root, &store).reextracted, ["src/a.ts"]);
+    assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+}
+
+fn git_init(root: &Path) {
+    let done = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(done.success());
 }
 
 /// Runs another index of the same file inside the plan of the first: the plan is stale when it comes to write.

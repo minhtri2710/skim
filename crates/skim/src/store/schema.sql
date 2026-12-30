@@ -23,7 +23,8 @@ CREATE INDEX files_project ON files(project);
 -- inode match and whose mtime is older than checked_ms by the racy margin skips reading, hashing and import resolution.
 -- ctime and inode catch what size and mtime cannot: a rewrite that restores the mtime, a rename over the file.
 -- deps (a JSON array) are the project files it depends on (resolved imports, and same-package files for the
--- tree-sitter languages), valid while deps_key (salt and file listing) is unchanged.
+-- tree-sitter languages) and what its imports lead to besides them, valid while deps_key (salt and file listing) is
+-- unchanged and, for what no listing shows, resolved again on every run.
 -- interface_hash is what other files can see of this one (its content for languages whose files see each other's
 -- text), and facts_key hashes the file's own content with the interface hashes of everything it imports,
 -- transitively: the file's facts are current while its facts_key is.
