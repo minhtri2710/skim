@@ -861,6 +861,84 @@ mod tests {
         }
     }
 
+    /// Waits until the host's start arrives (true) or is said to have failed.
+    fn outcome(host: &mut System, said: &RefCell<Vec<String>>) -> bool {
+        let before = said.borrow().len();
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
+            if host.arrived(&|line| said.borrow_mut().push(line.to_string())) {
+                return true;
+            }
+            if said.borrow().len() > before {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the start had no outcome");
+    }
+
+    /// Roots asked for while a start runs wait for it; then only the newest are started, whether it failed or not.
+    #[test]
+    fn of_the_requests_made_during_a_start_only_the_newest_is_served() {
+        let limit = Duration::from_secs(60);
+        for fails in [false, true] {
+            let (began, begun) = channel();
+            let (go, gate) = channel::<Result<(), String>>();
+            let gate = std::sync::Mutex::new(gate);
+            let mut host = System::starting(sync_channel(1), move |roots, _| {
+                began.send(roots.to_vec()).unwrap();
+                gate.lock().unwrap().recv().unwrap()
+            });
+            let mut follow = |root: &str| host.watching.follow(vec![root.into()], Instant::now());
+            follow("/a");
+            assert_eq!(begun.recv_timeout(limit).unwrap(), [PathBuf::from("/a")]);
+            follow("/b");
+            follow("/c");
+            let first = if fails { Err("no".into()) } else { Ok(()) };
+            go.send(first).unwrap();
+            assert_eq!(begun.recv_timeout(limit).unwrap(), [PathBuf::from("/c")]);
+            go.send(Ok(())).unwrap();
+            let said = RefCell::new(Vec::new());
+            assert!(outcome(&mut host, &said), "{said:?}");
+            assert!(begun.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_on_the_host_thread_is_said_and_the_next_one_can_arrive() {
+        let failed = AtomicBool::new(false);
+        let mut host = System::starting(sync_channel(1), move |_, _| {
+            if failed.swap(true, Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err("no more streams".to_string())
+            }
+        });
+        let said = RefCell::new(Vec::new());
+        for arrives in [false, true] {
+            host.watching.follow(vec!["/a".into()], Instant::now());
+            assert_eq!(outcome(&mut host, &said), arrives, "{said:?}");
+        }
+        let said = said.into_inner();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("no more streams"), "{said:?}");
+    }
+
+    /// Without its thread the host says so, and still lets the time of a wait pass: else the loop would spin.
+    #[test]
+    fn a_host_whose_thread_ended_says_so_and_still_waits() {
+        let mut host = System::starting(sync_channel(1), |_, _| -> Result<(), String> {
+            panic!("the thread ends here")
+        });
+        let said = RefCell::new(Vec::new());
+        host.watching.follow(vec!["/a".into()], Instant::now());
+        assert!(!outcome(&mut host, &said));
+        assert!(said.borrow()[0].contains("its thread ended"), "{said:?}");
+        let (wait, begin) = (Duration::from_millis(50), Instant::now());
+        assert!(host.recv(wait).is_none());
+        assert!(begin.elapsed() >= wait);
+    }
+
     /// The wiring to the real file system. FSEvents delivers late and drops events without saying so, so what our
     /// watcher must hear is what a plain watcher of the same directory hears: a write the control hears and ours does
     /// not within LIMIT fails. When the control hears no write, the system delivered nothing to judge, and a line on
