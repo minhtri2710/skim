@@ -70,10 +70,15 @@ fn replace(root: &Path, path: &str, from: &str, to: &str) {
 
 /// Indexes and checks the project; returns the findings (as JSON) and the files analyzed.
 fn check(root: &Path, store: &Store) -> (String, Vec<String>) {
+    check_beside(root, store, None)
+}
+
+/// The same with the index of another revision beside.
+fn check_beside(root: &Path, store: &Store, beside: Option<&Store>) -> (String, Vec<String>) {
     let ws = load_workspace(&root.to_string_lossy()).unwrap();
     index_workspace(&ws, store, &Native).unwrap();
     let source = SourceView::new(&ws, store);
-    let out = taint_findings(&ws, store, &source, &ws.config).unwrap();
+    let out = taint_findings(&ws, store, &source, &ws.config, beside).unwrap();
     let json = out
         .findings
         .iter()
@@ -519,4 +524,180 @@ def view(cursor, box, flag):
     let (after, _) = check(&root, &store);
     assert!(after.is_empty(), "{after}");
     assert_eq!(after, fresh(&root));
+}
+
+/// A project without a finding: a caller, its callee, the callee's callee and a file apart.
+fn quiet(label: &str) -> TmpDir {
+    let root = TmpDir::new(label);
+    for (path, text) in [
+        ("py/__init__.py", ""),
+        (
+            "py/app.py",
+            "from flask import request\nfrom .repo import find\n\ndef view(cursor):\n    find(cursor, request.args.get('n'))\n",
+        ),
+        (
+            "py/repo.py",
+            "from .run import run\n\ndef find(cursor, name):\n    run(cursor, name)\n",
+        ),
+        ("py/run.py", "def run(cursor, q):\n    return 1\n"),
+        ("py/other.py", "def other(x):\n    return x\n"),
+    ] {
+        write(&root, path, text);
+    }
+    root
+}
+
+/// Checks the project, applies the edit, and checks it again on an empty index beside the first: the findings, which
+/// must be those of a run alone, and the files analyzed.
+fn beside_after(label: &str, edit: impl Fn(&Path)) -> (String, Vec<String>) {
+    let root = quiet(label);
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(
+        check(&root, &first).0,
+        "",
+        "{label}: the first run is clean"
+    );
+    edit(&root);
+    let second = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &second, Some(&first));
+    assert_eq!(now, fresh(&root), "{label}: another answer than alone");
+    // what was taken over is kept: the next run analyzes nothing, and gives the same
+    assert_eq!(check(&root, &second), (now.clone(), vec![]), "{label}");
+    (now, analyzed)
+}
+
+const SINK: &str = "def run(cursor, q):\n    cursor.execute('SELECT ' + q)\n";
+
+#[test]
+fn an_index_beside_leaves_only_what_differs_to_analyze() {
+    let (_, none) = beside_after("tbes-same", |_| {});
+    assert!(none.is_empty(), "{none:?}");
+    let (_, one) = beside_after("tbes-apart", |root| {
+        replace(root, "py/other.py", "return x", "return x + 1");
+    });
+    assert_eq!(one, ["py/other.py"]);
+    let (_, readers) = beside_after("tbes-callee", |root| {
+        replace(
+            root,
+            "py/repo.py",
+            "    run(",
+            "    name = name + 'x'\n    run(",
+        );
+    });
+    assert_eq!(readers, ["py/app.py", "py/repo.py"]);
+    let (found, all) = beside_after("tbes-sink", |root| write(root, "py/run.py", SINK));
+    assert!(found.contains("py/run.py"), "{found}");
+    assert_eq!(all, ["py/app.py", "py/repo.py", "py/run.py"]);
+}
+
+#[test]
+fn an_index_beside_with_other_files_or_calls_gives_the_answer_of_a_run_alone() {
+    // a callee that did not exist: the text of its caller is the same
+    let root = quiet("tbes-late");
+    std::fs::remove_file(root.join("py/run.py")).unwrap();
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(check(&root, &first).0, "");
+    write(&root, "py/run.py", SINK);
+    let second = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &second, Some(&first));
+    assert_eq!(now, fresh(&root));
+    assert!(now.contains("py/run.py"), "{now}");
+    assert!(analyzed.contains(&"py/app.py".to_string()), "{analyzed:?}");
+    // and the other way round: it is gone
+    let third = open_database(":memory:").unwrap();
+    std::fs::remove_file(root.join("py/run.py")).unwrap();
+    let (now, _) = check_beside(&root, &third, Some(&second));
+    assert_eq!(now, fresh(&root));
+
+    let (found, _) = beside_after("tbes-caller", |root| {
+        write(
+            root,
+            "py/new.py",
+            "from flask import request\nfrom .last import last\n\ndef new(cursor):\n    last(cursor, request.args.get('z'))\n",
+        );
+        write(root, "py/last.py", &SINK.replace("run", "last"));
+    });
+    assert!(found.contains("py/last.py"), "{found}");
+    let (found, _) = beside_after("tbes-import", |root| {
+        write(root, "py/sql.py", SINK);
+        replace(root, "py/repo.py", "from .run", "from .sql");
+    });
+    assert!(found.contains("py/sql.py"), "{found}");
+    let (found, _) = beside_after("tbes-rename", |root| {
+        std::fs::remove_file(root.join("py/run.py")).unwrap();
+        write(root, "py/sql.py", SINK);
+        replace(root, "py/repo.py", "from .run", "from .sql");
+    });
+    assert!(found.contains("py/sql.py"), "{found}");
+    // a package in the place of the module: neither the text of the caller nor that of the module changed
+    beside_after("tbes-package", |root| {
+        write(root, "py/run/__init__.py", SINK)
+    });
+    let (_, analyzed) = beside_after("tbes-settings", |root| {
+        write(
+            root,
+            ".skim-rules.yaml",
+            "taint:\n  - id: audit\n    severity: warning\n    sources: [{ pattern: \"^readTicket$\" }]\n    sinks: [{ pattern: \"^audit$\", arg: 0 }]\n",
+        );
+    });
+    assert_eq!(
+        analyzed.len(),
+        5,
+        "other rules analyze every file: {analyzed:?}"
+    );
+}
+
+/// An edge that cannot be read, after others that can: no file is taken over on what was read before it.
+#[test]
+fn an_index_beside_with_an_unreadable_edge_is_as_none() {
+    let root = quiet("tbes-edge");
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(check(&root, &first).0, "");
+    first
+        .db
+        .execute_batch(
+            "CREATE TABLE loose AS SELECT * FROM edges;
+             DROP TABLE edges;
+             ALTER TABLE loose RENAME TO edges;
+             UPDATE edges SET prov_start_line = 'x' WHERE kind = 'calls' AND prov_file = 'py/repo.py';",
+        )
+        .unwrap();
+    assert_eq!(first.db.changes(), 1);
+    let second = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &second, Some(&first));
+    assert_eq!((now.as_str(), analyzed.len()), ("", 5), "{analyzed:?}");
+}
+
+/// A row taken over keeps the files its analysis read: a later edit to one of them is seen.
+#[test]
+fn a_row_taken_over_is_refused_when_a_file_it_read_changes_later() {
+    let root = quiet("tbes-later");
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(check(&root, &first).0, "");
+    let second = open_database(":memory:").unwrap();
+    let taken = check_beside(&root, &second, Some(&first));
+    assert_eq!(taken, (String::new(), vec![]), "every row is taken over");
+    write(&root, "py/run.py", SINK);
+    let (now, analyzed) = check(&root, &second);
+    assert!(now.contains("py/run.py"), "{now}");
+    assert_eq!(now, fresh(&root));
+    assert_eq!(analyzed, ["py/app.py", "py/repo.py", "py/run.py"]);
+}
+
+#[test]
+fn a_finding_is_not_taken_over_and_a_broken_index_beside_is_as_none() {
+    let root = quiet("tbes-found");
+    write(&root, "py/run.py", SINK);
+    let first = open_database(":memory:").unwrap();
+    let (found, _) = check(&root, &first);
+    assert!(!found.is_empty());
+    let second = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &second, Some(&first));
+    assert_eq!(now, found);
+    // the row of a file with a finding holds what its own index conceals of it
+    assert_eq!(analyzed, ["py/app.py"]);
+    first.db.execute_batch("DROP TABLE check_cache").unwrap();
+    let third = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &third, Some(&first));
+    assert_eq!((now, analyzed.len()), (found, 5));
 }

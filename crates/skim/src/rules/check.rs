@@ -127,6 +127,7 @@ pub fn run_check_phases(
     cache_root: &str,
     graph: &CallGraph,
     phases: CheckPhases,
+    beside: Option<&Store>,
 ) -> Result<Vec<FindingFact>, String> {
     if phases.is_empty() {
         return Ok(Vec::new());
@@ -149,7 +150,7 @@ pub fn run_check_phases(
         let unused = unused_reader.map(|s| scope.spawn(move || unused_findings(ws, &s, config)));
         let packages =
             packages_reader.map(|s| scope.spawn(move || package_findings(&s, ws, config)));
-        let rest = run_rest(ws, store, cache_root, graph, &source, phases);
+        let rest = run_rest(ws, store, cache_root, graph, &source, phases, beside);
         (
             unused.map(|h| h.join().expect("unused phase")),
             packages.map(|h| h.join().expect("packages phase")),
@@ -194,14 +195,16 @@ pub fn run_check_phases(
 
 /// Evaluates every rule on the current index and replaces the stored findings in one transaction. Vulnerability
 /// findings come from the OSV cache under cache_root (the workspace's own .skim; skim audit fills it), never the
-/// network. graph is the call graph of the store's current facts (a session passes the one it keeps).
+/// network. graph is the call graph of the store's current facts (a session passes the one it keeps). beside: the index
+/// of another revision, whose results are taken where they are the same (see taint_findings).
 pub fn run_checks(
     ws: &Workspace,
     store: &Store,
     cache_root: &str,
     graph: &CallGraph,
+    beside: Option<&Store>,
 ) -> Result<Vec<FindingFact>, String> {
-    let findings = run_check_phases(ws, store, cache_root, graph, CheckPhases::ALL)?;
+    let findings = run_check_phases(ws, store, cache_root, graph, CheckPhases::ALL, beside)?;
     store
         .transaction(|| -> Result<(), StoreError> {
             store.delete_all_findings()?;
@@ -232,10 +235,11 @@ fn run_rest(
     graph: &CallGraph,
     source: &SourceView,
     phases: CheckPhases,
+    beside: Option<&Store>,
 ) -> Result<Rest, String> {
     let config = &ws.config;
     let taint = if phases.taint {
-        taint_findings(ws, store, source, config)?.findings
+        taint_findings(ws, store, source, config, beside)?.findings
     } else {
         Vec::new()
     };
@@ -332,12 +336,13 @@ mod tests {
         let graph = CallGraph::new(&store);
 
         // Full run populates the store.
-        let full = run_checks(&ws, &store, &ws.root, &graph).unwrap();
+        let full = run_checks(&ws, &store, &ws.root, &graph, None).unwrap();
         assert!(!full.is_empty(), "expected at least one unused finding");
         assert_eq!(store.list_findings().unwrap().len(), full.len());
 
         // Running only the vuln phase returns no vuln findings and leaves stored findings intact.
-        let only_vuln = run_check_phases(&ws, &store, &ws.root, &graph, CheckPhases::VULN).unwrap();
+        let only_vuln =
+            run_check_phases(&ws, &store, &ws.root, &graph, CheckPhases::VULN, None).unwrap();
         assert!(only_vuln.is_empty());
         assert_eq!(store.list_findings().unwrap().len(), full.len());
 
@@ -351,6 +356,7 @@ mod tests {
                 unused: true,
                 ..CheckPhases::NONE
             },
+            None,
         )
         .unwrap();
         assert!(only_unused.iter().all(|f| f.rule_id.starts_with("unused:")));

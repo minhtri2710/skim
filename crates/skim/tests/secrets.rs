@@ -1557,6 +1557,83 @@ fn a_line_with_a_hash_inside_an_env_value_is_not_shown() {
     }
 }
 
+/// The findings an index holds, as JSON lines.
+fn findings_of(fx: &Fixture, name: &str) -> String {
+    let dir = fx.root.join(".skim");
+    let mut dbs = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+    let db = dbs
+        .find(|p| {
+            let n = p.file_name().unwrap().to_str().unwrap();
+            n.starts_with(name) && n.ends_with(".db")
+        })
+        .unwrap();
+    let store = skim::store::open_readonly(db.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let all = store.list_findings().unwrap();
+    all.iter().map(|f| f.to_js().to_json() + "\n").collect()
+}
+
+#[test]
+fn two_revisions_with_other_secrets_do_not_pass_them_on() {
+    let (old, new) = ("J4bnrtqyvzwkc8Hs2Lf6Xm1", "V9gkdwxhqzptj3Nb5Rc7Yl2");
+    for staged in [false, true] {
+        for warm in [false, true] {
+            let fx = ignoring(WORDY);
+            write_file(&fx.root, ".gitignore", ".skim/\n.env\n");
+            write_file(
+                &fx.root,
+                "py/app.py",
+                &format!(
+                    "from flask import request\n\ndef view(cursor):\n    cursor.execute('{old}' + request.args.get('n') + '{new}')\n"
+                ),
+            );
+            write_file(&fx.root, "py/plain.py", "def plain(x):\n    return x\n");
+            write_file(&fx.root, "old/.env", &format!("OLD_KEY='{old}'\n"));
+            fx.git(&["add", "-A", "-f", "old/.env"]);
+            fx.git(&["add", "-A"]);
+            fx.git(&["commit", "-q", "-m", "chore: an env file"]);
+            std::fs::remove_file(fx.root.join("old/.env")).unwrap();
+            fx.git(&["add", "-A"]);
+            write_file(&fx.root, ".env", &format!("NEW_KEY='{new}'\n"));
+            skim(&fx.root, &["check"]);
+            let alone = findings_of(&fx, "skim.db");
+            assert!(alone.contains(old) && !alone.contains(new), "{alone}");
+            if !warm {
+                std::fs::remove_dir_all(fx.root.join(".skim")).unwrap();
+            }
+            let args: &[&str] = if staged {
+                &["review", "--staged"]
+            } else {
+                &["review"]
+            };
+            let out = skim(&fx.root, args);
+            assert!(!out.stdout.contains(new), "{}", out.stdout);
+            let when = format!("staged {staged}, warm {warm}");
+            unstored(&fx, &[new], &when);
+            let base = findings_of(&fx, "base-");
+            assert!(
+                base.contains("taint:") && !base.contains(old),
+                "{when}: {base}"
+            );
+            for e in std::fs::read_dir(fx.root.join(".skim")).unwrap() {
+                let p = e.unwrap().path();
+                if p.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("base-")
+                {
+                    let bytes = std::fs::read(&p).unwrap();
+                    assert!(!String::from_utf8_lossy(&bytes).contains(old), "{when}");
+                }
+            }
+            skim(&fx.root, &["check"]);
+            assert_eq!(findings_of(&fx, "skim.db"), alone, "{when}");
+        }
+    }
+}
+
 /// A secret inside a value of an env file is known by itself: in every answer, the index and a revision index.
 #[test]
 fn a_secret_inside_an_env_value_is_neither_stored_nor_shown() {

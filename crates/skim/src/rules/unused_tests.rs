@@ -42,7 +42,7 @@ fn unused(name: &str, files: &Files) -> Vec<String> {
     let root = workspace(name, files);
     let (ws, store) = indexed(root.str());
     let graph = CallGraph::new(&store);
-    let mut out: Vec<String> = run_checks(&ws, &store, &ws.root, &graph)
+    let mut out: Vec<String> = run_checks(&ws, &store, &ws.root, &graph, None)
         .unwrap()
         .into_iter()
         .filter(|f| f.rule_id.starts_with("unused:"))
@@ -974,7 +974,7 @@ fn go_exports_report_whether_the_package_or_only_its_tests_use_them() {
     let root = workspace("goviz", &go_module());
     let (ws, store) = indexed(root.str());
     let graph = CallGraph::new(&store);
-    let mut seen: Vec<String> = run_checks(&ws, &store, &ws.root, &graph)
+    let mut seen: Vec<String> = run_checks(&ws, &store, &ws.root, &graph, None)
         .unwrap()
         .into_iter()
         .filter(|x| x.rule_id == "unused:export")

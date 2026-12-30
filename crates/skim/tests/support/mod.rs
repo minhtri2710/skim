@@ -162,6 +162,10 @@ impl Mcp {
         }
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn send(&mut self, message: &Value) {
         let stdin = self.stdin.as_mut().expect("stdin is open");
         writeln!(stdin, "{message}").unwrap();
@@ -244,6 +248,63 @@ impl Drop for Mcp {
         if matches!(self.child.try_wait(), Ok(None)) {
             self.reap();
         }
+    }
+}
+
+/// The names of a process's threads.
+#[cfg(target_os = "macos")]
+fn thread_names(pid: u32) -> Vec<String> {
+    // sys/proc_info.h; libc has the other flavor only
+    const PROC_PIDLISTTHREADS: libc::c_int = 6;
+    let info = |flavor, arg, buffer: *mut libc::c_void, size: usize| {
+        // SAFETY: the kernel writes at most size bytes to buffer, which its caller owns.
+        unsafe { libc::proc_pidinfo(pid as i32, flavor, arg, buffer, size as i32) as usize }
+    };
+    let mut ids = [0u64; 256];
+    let filled = info(
+        PROC_PIDLISTTHREADS,
+        0,
+        ids.as_mut_ptr().cast(),
+        size_of_val(&ids),
+    );
+    ids[..filled / size_of::<u64>()]
+        .iter()
+        .map(|id| {
+            // SAFETY: a struct of integers, for which zeroes are a value.
+            let mut t: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+            let size = size_of_val(&t);
+            info(
+                libc::PROC_PIDTHREADINFO,
+                *id,
+                std::ptr::from_mut(&mut t).cast(),
+                size,
+            );
+            let name: Vec<u8> = t.pth_name.iter().map(|c| *c as u8).collect();
+            String::from_utf8_lossy(name.split(|b| *b == 0).next().unwrap()).into_owned()
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn thread_names(pid: u32) -> Vec<String> {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .filter_map(|t| std::fs::read_to_string(t.unwrap().path().join("comm")).ok())
+        .collect()
+}
+
+/// Waits until a process runs notify's named thread, which needs no event to be delivered: the process has turned
+/// events on. It does not prove that the system accepted the watch: on macOS the thread starts once a watcher has a
+/// path and then asks for the stream; on Linux it starts with the watcher, before any path is added.
+pub fn wait_for_event_watcher(pid: u32) {
+    let end = Instant::now() + MCP_WAIT;
+    while !thread_names(pid).iter().any(|n| n.starts_with("notify-rs")) {
+        assert!(
+            Instant::now() < end,
+            "no event watcher runs: {:?}",
+            thread_names(pid)
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

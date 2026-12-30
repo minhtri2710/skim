@@ -251,6 +251,15 @@ fn static_lang(lang: &str) -> Option<&'static str> {
     sl::STATEMENT_LANGUAGES.iter().copied().find(|l| *l == lang)
 }
 
+/// What a call needs to know of its callee's definition to ask for a summary, without the callee's tree.
+#[derive(Clone)]
+struct Definition {
+    /// Where the function starts; None for a definition that is none.
+    start: Option<usize>,
+    /// The name of its first parameter, empty without one.
+    first: String,
+}
+
 pub struct SyntaxTaintAnalyzer<'c> {
     cfg: &'c CompiledTaint,
     sites: &'c CallSites,
@@ -260,6 +269,8 @@ pub struct SyntaxTaintAnalyzer<'c> {
     pinned: HashMap<String, usize>,
     /// Trees parsed so far (a file evicted and needed again counts twice).
     pub parses: usize,
+    /// Per language and symbol id; None for a symbol declared without a definition.
+    definitions: HashMap<(&'static str, &'c str), Option<Definition>>,
     sums: Summaries<Run>,
     hits: Vec<TaintHit>,
     failure: Option<String>,
@@ -278,6 +289,7 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
             parsed: IndexMap::new(),
             pinned: HashMap::new(),
             parses: 0,
+            definitions: HashMap::new(),
             sums: Summaries::new(MAX_DEPTH),
             hits: Vec::new(),
             failure: None,
@@ -401,12 +413,35 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         }
     }
 
+    /// The definition of a symbol, read from its file's tree the first time; Err when the file cannot be read.
+    fn definition(
+        &mut self,
+        symbol: &'c SymbolFact,
+        lang: &'static str,
+    ) -> Result<Option<Definition>, ()> {
+        if let Some(d) = self.definitions.get(&(lang, symbol.id.as_str())) {
+            return Ok(d.clone());
+        }
+        let t = self.tree(&symbol.file, lang).ok_or(())?;
+        let node = definition_node(lang, t.root(), symbol).map_err(|e| self.fail(e))?;
+        let d = node.map(|f| Definition {
+            start: (sl::is_function(lang, f) || vocab(lang).is_lambda(f.kind())).then(|| f.start()),
+            first: sl::parameter_nodes(lang, f)
+                .first()
+                .map(|p| p.name.text())
+                .unwrap_or_default(),
+        });
+        self.definitions
+            .insert((lang, symbol.id.as_str()), d.clone());
+        Ok(d)
+    }
+
     /// Runs a project function with its parameters' values (by position) and its receiver; None for a function
     /// declared without a body, whose call is then followed no further than an external one.
     #[allow(clippy::too_many_arguments)]
     fn analyze(
         &mut self,
-        symbol: &SymbolFact,
+        symbol: &'c SymbolFact,
         lang: &'static str,
         params: &[Val],
         keywords: &IndexMap<String, Val>,
@@ -414,7 +449,21 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         confidence: f64,
         slf: Val,
     ) -> Option<Run> {
-        let Some(t) = self.tree(&symbol.file, lang) else {
+        let Ok(definition) = self.definition(symbol, lang) else {
+            return Some(Run { ret: clean(), slf });
+        };
+        let Some(start) = definition?.start else {
+            return Some(Run { ret: clean(), slf });
+        };
+        let file = &symbol.file;
+        // the summary first: most calls need no tree
+        let (key, ident) = match self.known(
+            start, file, lang, params, keywords, frames, confidence, &slf,
+        ) {
+            Ok(done) => return Some(done),
+            Err(k) => k,
+        };
+        let Some(t) = self.tree(file, lang) else {
             return Some(Run { ret: clean(), slf });
         };
         let f = match definition_node(lang, t.root(), symbol) {
@@ -424,19 +473,8 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 return Some(Run { ret: clean(), slf });
             }
         };
-        let v = vocab(lang);
-        if !sl::is_function(lang, f) && !v.is_lambda(f.kind()) {
-            return Some(Run { ret: clean(), slf });
-        }
-        Some(self.run(
-            f,
-            &symbol.file,
-            lang,
-            params,
-            keywords,
-            frames,
-            confidence,
-            slf,
+        Some(self.walk_run(
+            f, key, ident, file, lang, params, keywords, frames, confidence, slf,
         ))
     }
 
@@ -452,11 +490,38 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         confidence: f64,
         slf: Val,
     ) -> Run {
-        let receiver = if EXPLICIT_RECEIVER.contains(&lang) {
-            None
-        } else {
-            Some(slf)
-        };
+        match self.known(
+            f.start(),
+            file,
+            lang,
+            params,
+            keywords,
+            frames,
+            confidence,
+            &slf,
+        ) {
+            Ok(done) => done,
+            Err((key, ident)) => self.walk_run(
+                f, key, ident, file, lang, params, keywords, frames, confidence, slf,
+            ),
+        }
+    }
+
+    /// What a run of the function that starts here gives without a walk: its summary, or nothing for a call that is not
+    /// followed. Else the run's key and ident.
+    #[allow(clippy::too_many_arguments)]
+    fn known(
+        &mut self,
+        start: usize,
+        file: &str,
+        lang: &'static str,
+        params: &[Val],
+        keywords: &IndexMap<String, Val>,
+        frames: &[Frame],
+        confidence: f64,
+        slf: &Val,
+    ) -> Result<Run, (String, String)> {
+        let receiver = (!EXPLICIT_RECEIVER.contains(&lang)).then_some(slf);
         let mut kw: Vec<String> = keywords
             .iter()
             .map(|(k, v)| format!("{k}={}", val_key(Some(v))))
@@ -469,45 +534,57 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
         js::sort_strings(&mut kwi);
         let ident = format!(
             "{file}:{}:{}:{}:{}:{}",
-            f.start(),
+            start,
             params
                 .iter()
                 .map(|p| val_ident(Some(p)))
                 .collect::<Vec<_>>()
                 .join("|"),
             kwi.join("|"),
-            receiver
-                .as_ref()
-                .map_or("^".to_string(), |r| val_ident(Some(r))),
+            receiver.map_or("^".to_string(), |r| val_ident(Some(r))),
             js::number_to_string(confidence)
         );
         let key = format!(
             "{file}:{}:{}:{}:{}:{}",
-            f.start(),
+            start,
             params
                 .iter()
                 .map(|p| val_key(Some(p)))
                 .collect::<Vec<_>>()
                 .join("|"),
             kw.join("|"),
-            receiver
-                .as_ref()
-                .map_or("^".to_string(), |r| val_key(Some(r))),
+            receiver.map_or("^".to_string(), |r| val_key(Some(r))),
             js::number_to_string(confidence)
         );
         if let Some(done) = self.sums.lookup(&key, &ident, frames, &mut self.hits) {
-            return done.run;
+            return Ok(done.run);
         }
         // a recursive or too deep call is not followed: it leaves its receiver as it was
         if self.sums.is_active(&key) || frames.len() >= MAX_DEPTH {
             self.sums.cut();
-            return Run {
+            return Ok(Run {
                 ret: clean(),
-                slf: receiver
-                    .or_else(|| params.first().cloned())
-                    .unwrap_or_default(),
-            };
+                slf: receiver.or(params.first()).cloned().unwrap_or_default(),
+            });
         }
+        Err((key, ident))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_run(
+        &mut self,
+        f: Node,
+        key: String,
+        ident: String,
+        file: &str,
+        lang: &'static str,
+        params: &[Val],
+        keywords: &IndexMap<String, Val>,
+        frames: &[Frame],
+        confidence: f64,
+        slf: Val,
+    ) -> Run {
+        let receiver = (!EXPLICIT_RECEIVER.contains(&lang)).then_some(slf);
         self.sums.enter(&key, file);
         self.pin(file);
         let out = self.run_pinned(
@@ -1244,20 +1321,10 @@ impl<'c> SyntaxTaintAnalyzer<'c> {
                 .map_or_else(|| val(all), |r| r.ret);
         }
         // self, cls, Rust self and Go receivers take the receiver; the arguments fill the remaining parameters
-        let first = {
-            let Some(t) = self.tree(&target.file, lang) else {
-                return clean();
-            };
-            match definition_node(lang, t.root(), target) {
-                Ok(d) => d
-                    .and_then(|d| sl::parameter_nodes(lang, d).first().map(|p| p.name.text()))
-                    .unwrap_or_default(),
-                Err(e) => {
-                    self.fail(e);
-                    return clean();
-                }
-            }
+        let Ok(definition) = self.definition(target, lang) else {
+            return clean();
         };
+        let first = definition.map(|d| d.first).unwrap_or_default();
         let bound = (lang == "python" && is_self_name(&first))
             || lang == "go"
             || (lang == "rust" && first == "self");

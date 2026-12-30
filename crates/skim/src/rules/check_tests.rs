@@ -58,7 +58,7 @@ fn index(root: &Path) -> (crate::workspace::Workspace, Store) {
 
 fn run(ws: &crate::workspace::Workspace, store: &Store) -> Vec<FindingFact> {
     let graph = CallGraph::new(store);
-    run_checks(ws, store, &ws.root, &graph).unwrap()
+    run_checks(ws, store, &ws.root, &graph, None).unwrap()
 }
 
 fn check(root: &Path) -> Vec<FindingFact> {

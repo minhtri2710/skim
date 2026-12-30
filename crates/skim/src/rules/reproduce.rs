@@ -118,6 +118,7 @@ fn current(session: &Session) -> Result<Vec<FindingFact>> {
         &session.store,
         &session.workspace.root,
         &graph,
+        None,
     )?)
 }
 
@@ -130,6 +131,7 @@ fn current_for_rule(session: &Session, rule_id: &str) -> Result<Vec<FindingFact>
             &session.workspace.root,
             &graph,
             phases,
+            None,
         )?),
         None => current(session),
     }

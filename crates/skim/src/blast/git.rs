@@ -1019,6 +1019,7 @@ fn evict_revisions(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
 /// and current against the OSV cache; without, no rule runs. A cached index serves a request only when its inputs
 /// match now and, for findings, they are complete (an index-only one is built again with them, so review and CI never
 /// read a partial result).
+/// The rules take over what another index knows already (see taint_findings): beside, else the live one.
 ///
 /// A miss materializes the revision into a private temporary directory (see materialize), loads the workspace and
 /// its .skim-rules.yaml from there, indexes it, runs the rules while the sources exist, and builds the cache under a
@@ -1030,6 +1031,7 @@ pub fn index_revision(
     rev: &Revision,
     name: &str,
     with_findings: bool,
+    beside: Option<&Store>,
 ) -> Result<Store, String> {
     assert!(
         *rev != Revision::Worktree,
@@ -1094,7 +1096,12 @@ pub fn index_revision(
         if with_findings {
             // the OSV cache of the live workspace: a revision's lockfile is matched against the same records
             let graph = CallGraph::new(&store);
-            crate::rules::check::run_checks(&at, &store, &ws.root, &graph)?;
+            let live = match beside {
+                Some(_) => None,
+                None => open_readonly(&npath::join(&[&dir, "skim.db"])).unwrap_or(None),
+            };
+            let beside = beside.or(live.as_ref());
+            crate::rules::check::run_checks(&at, &store, &ws.root, &graph, beside)?;
         }
         store
             .set_meta("values", &digest)
