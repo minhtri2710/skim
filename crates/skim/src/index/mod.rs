@@ -124,7 +124,8 @@ pub trait ProjectFrontend {
     fn ambient_files(&self) -> Vec<String>;
     /// Inputs of the programs outside the project (configs its configs extend) as sorted absolute paths.
     fn outer_files(&self) -> Vec<String>;
-    /// What a file imports: project files, and what extract::modules names besides them; text is the file's content when the indexer read it this run.
+    /// What a file imports: project files, and what extract::modules names besides them; text is the file's
+    /// content when the indexer read it this run.
     fn imported_files(
         &mut self,
         file: &str,

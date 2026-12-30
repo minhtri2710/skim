@@ -470,9 +470,14 @@ pub fn resolves_anew(dependency: &str, listed: &HashSet<&str>) -> bool {
 }
 
 /// The dependency on a resolved file, by its real path when it was found through node_modules (a linked package of the
-/// workspace); None for a file that really is in there.
+/// workspace); None for a file that really is in there. A project can itself lie in node_modules, so its own files are
+/// judged by their path in it.
 fn dependency_on(p: &Project, file_name: &str) -> Option<String> {
-    let in_node_modules = |f: &str| f.split('/').any(|s| s == "node_modules");
+    let in_node_modules = |f: &str| {
+        let rel = p.rel_path(f);
+        let path = rel.as_deref().unwrap_or(f);
+        path.split('/').any(|s| s == "node_modules")
+    };
     let mut file = file_name.to_string();
     if in_node_modules(&file) {
         file = p.fs().realpath(&file);
@@ -480,9 +485,10 @@ fn dependency_on(p: &Project, file_name: &str) -> Option<String> {
             return None;
         }
     }
-    Some(match p.rel_path(&file).filter(|f| p.is_project_file(f)) {
-        Some(f) => f,
-        None => format!("{OUTSIDE}{}", p.display_path(&file)),
+    Some(match p.rel_path(&file) {
+        Some(f) if p.is_project_file(&f) => f,
+        Some(f) => format!("{OUTSIDE}{f}"),
+        None => format!("{OUTSIDE}{}", npath::relative(&p.root, &file)),
     })
 }
 

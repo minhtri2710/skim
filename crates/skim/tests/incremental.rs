@@ -616,6 +616,51 @@ fn a_file_of_another_project_is_an_input() {
     }
 }
 
+/// A project that itself lies in a node_modules directory has the dependencies it has elsewhere, and a package in its
+/// own node_modules is still none.
+#[test]
+fn a_project_inside_node_modules_keeps_its_dependencies() {
+    let dir = TmpDir::canonical("inc-in-modules");
+    let root = dir.join("node_modules/pkg");
+    write(&root, "tsconfig.json", FILES[0].1);
+    write(
+        &root,
+        "src/use.ts",
+        "import { late } from './late';\nimport data from './data.json';\nimport { dep } from 'dep';\nexport function total(n: number) {\n  return late(n);\n}\nexport function all() {\n  return [data, dep];\n}\n",
+    );
+    let package = "node_modules/dep/index.d.ts";
+    write(&root, package, "export declare const dep: number;\n");
+    let late = |t: &str| format!("export declare function late(n: number): {t};\n");
+    write(&root, "src/late.ts", &late("number"));
+    write(&root, "src/data.json", "{\"a\":1}\n");
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    let edits = [
+        ("src/late.ts", Some(late("string"))),
+        ("src/data.json", Some("{\"a\":\"x\"}\n".to_string())),
+        ("src/data.json", None),
+        ("src/late.ts", None),
+    ];
+    for (file, text) in edits {
+        match &text {
+            Some(t) => write(&root, file, t),
+            None => std::fs::remove_file(root.join(file)).unwrap(),
+        }
+        let report = index(&root, &store);
+        assert!(
+            report.reextracted.contains(&"src/use.ts".to_string()),
+            "{file}: {text:?}"
+        );
+        assert_eq!(
+            store.dump().unwrap().to_json(),
+            fresh_dump(&root),
+            "{file}: {text:?}"
+        );
+    }
+    write(&root, package, "export declare const dep: string;\n");
+    assert!(index(&root, &store).reextracted.is_empty());
+}
+
 /// An import that resolves to nothing is no dependency on the project file its text is the path of.
 #[test]
 fn an_unresolved_import_is_not_the_file_it_reads_like() {
