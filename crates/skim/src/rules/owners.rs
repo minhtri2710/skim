@@ -686,8 +686,8 @@ impl History {
         })
     }
 
-    /// The key of a file's stored answer, without the commit; None when the file cannot be read, is not in both HEAD and the index, or a
-    /// filter, a program of its own, decides how it compares.
+    /// The key of a file's stored answer, without the commit; None when the file cannot be read, is not in both HEAD
+    /// and the index, or a filter, a program of its own, decides how it compares.
     fn key(&self, abs: &str, repo_path: &str) -> Option<String> {
         let attributes = self.attributes.get(repo_path).map_or("", String::as_str);
         if is_outside(repo_path) || attributes.split('\0').any(|a| a.starts_with("filter=")) {
