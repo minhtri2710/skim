@@ -1783,6 +1783,17 @@ impl Store {
         self.edges_at("to_id", to_id, kinds)
     }
 
+    /// Calls f with every edge of a kind, in the order of list_edges, one held at a time.
+    pub fn each_edge(&self, kind: &str, mut f: impl FnMut(EdgeFact)) -> Result<()> {
+        let mut st = self
+            .db
+            .prepare_cached(&format!("SELECT * FROM edges WHERE kind = ?1 {EDGE_ORDER}"))?;
+        for e in st.query_map([kind], to_edge)? {
+            f(e?);
+        }
+        Ok(())
+    }
+
     pub fn list_edges(&self, kind: Option<&str>) -> Result<Vec<EdgeFact>> {
         let rows = match kind {
             None => {

@@ -647,6 +647,27 @@ fn an_index_beside_with_other_files_or_calls_gives_the_answer_of_a_run_alone() {
     );
 }
 
+/// An edge that cannot be read, after others that can: no file is taken over on what was read before it.
+#[test]
+fn an_index_beside_with_an_unreadable_edge_is_as_none() {
+    let root = quiet("tbes-edge");
+    let first = open_database(":memory:").unwrap();
+    assert_eq!(check(&root, &first).0, "");
+    first
+        .db
+        .execute_batch(
+            "CREATE TABLE loose AS SELECT * FROM edges;
+             DROP TABLE edges;
+             ALTER TABLE loose RENAME TO edges;
+             UPDATE edges SET prov_start_line = 'x' WHERE kind = 'calls' AND prov_file = 'py/repo.py';",
+        )
+        .unwrap();
+    assert_eq!(first.db.changes(), 1);
+    let second = open_database(":memory:").unwrap();
+    let (now, analyzed) = check_beside(&root, &second, Some(&first));
+    assert_eq!((now.as_str(), analyzed.len()), ("", 5), "{analyzed:?}");
+}
+
 /// A row taken over keeps the files its analysis read: a later edit to one of them is seen.
 #[test]
 fn a_row_taken_over_is_refused_when_a_file_it_read_changes_later() {

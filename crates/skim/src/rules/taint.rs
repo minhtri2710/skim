@@ -464,35 +464,32 @@ fn to_cache(found: &[FindingFact]) -> Vec<Value> {
 
 /// Per file a digest of all the analysis of a statement language reads of it: its text, its symbols and the calls the
 /// index resolved in it, with what decides whether each is followed. A callee's own file is one the analysis read.
+/// Each record is hashed into its file's digest as it is read: the text of all of them is large.
 fn analysis_inputs(store: &Store) -> Result<HashMap<String, String>, StoreError> {
-    let mut texts: HashMap<String, String> = store
+    let mut digests: HashMap<String, String> = store
         .files()?
         .iter()
-        .map(|f| {
-            (
-                f.path.clone(),
-                format!("{} {}\n", f.language, f.content_hash),
-            )
-        })
+        .map(|f| (f.path.clone(), format!("{} {}", f.language, f.content_hash)))
         .collect();
+    let mut add = |file: &str, record: std::fmt::Arguments| {
+        if let Some(d) = digests.get_mut(file) {
+            *d = sha256(&format!("{d}\n{record}"));
+        }
+    };
     let symbols = store.list_symbols(None)?;
     for s in &symbols {
-        if let Some(t) = texts.get_mut(&s.file) {
-            t.push_str(&format!("{s:?}\n"));
-        }
+        add(&s.file, format_args!("{s:?}"));
     }
     let by_id: HashMap<&str, &SymbolFact> = symbols.iter().map(|s| (s.id.as_str(), s)).collect();
     for kind in CALL_KINDS {
-        for e in store.list_edges(Some(kind))? {
-            if let Some(t) = texts.get_mut(&e.provenance.file) {
-                let to = by_id
-                    .get(e.to_id.as_str())
-                    .map(|s| (&s.kind, &s.name, &s.file));
-                t.push_str(&format!("{e:?} {to:?}\n"));
-            }
-        }
+        store.each_edge(kind, |e| {
+            let to = by_id
+                .get(e.to_id.as_str())
+                .map(|s| (&s.kind, &s.name, &s.file));
+            add(&e.provenance.file, format_args!("{e:?} {to:?}"));
+        })?;
     }
-    Ok(texts.into_iter().map(|(f, t)| (f, sha256(&t))).collect())
+    Ok(digests)
 }
 
 /// The files of a statement language another index of the project found nothing in, where all the analysis read is the
@@ -503,8 +500,17 @@ fn clean_in(
     other: &Store,
 ) -> Result<HashMap<String, BTreeSet<String>>, StoreError> {
     let (mut clean, theirs) = other.transaction(|| -> Result<_, StoreError> {
-        Ok((cache.empty_in(other)?, analysis_inputs(other)?))
+        let clean = cache.empty_in(other)?;
+        let theirs = if clean.is_empty() {
+            HashMap::new()
+        } else {
+            analysis_inputs(other)?
+        };
+        Ok((clean, theirs))
     })?;
+    if clean.is_empty() {
+        return Ok(clean);
+    }
     let ours = analysis_inputs(store)?;
     let same = |f: &String| ours.get(f).is_some_and(|d| theirs.get(f) == Some(d));
     clean.retain(|f, read| same(f) && read.iter().all(same));
