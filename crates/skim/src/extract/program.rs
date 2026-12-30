@@ -626,13 +626,6 @@ impl Project {
         Ok(m.is_resolved().then_some(m))
     }
 
-    /// Whether the "paths" of a project file's config map a module name.
-    pub fn maps(&self, file: &str, specifier: &str) -> Result<bool, String> {
-        let options = self.options(file)?;
-        let patterns = tsrs_module::try_parse_patterns(options.paths.as_deref());
-        Ok(tsrs_module::match_pattern_or_exact(&patterns, specifier).is_valid())
-    }
-
     /// The file system of the programs.
     pub fn fs(&self) -> &dyn FS {
         &*self.host.fs

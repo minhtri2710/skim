@@ -454,7 +454,7 @@ pub fn outside_file(dependency: &str) -> Option<&str> {
     dependency.strip_prefix(OUTSIDE)
 }
 
-/// Whether a dependency is an import that resolved to no file.
+/// Whether a dependency stands for the imports of a file that resolved to no file.
 pub fn is_unresolved_import(dependency: &str) -> bool {
     dependency.starts_with(NOTHING)
 }
@@ -610,22 +610,17 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
     /// options are those of file.
     fn direct_imports(&self, file: &str, from: &str, text: &str) -> Result<Vec<String>, String> {
         let p = self.project;
-        // only a digest is stored: the text can be that of a file git ignores
-        let nothing = |spec: &str| {
-            format!(
-                "{NOTHING}{}",
-                sha256(&format!("{}\0{spec}", p.display_path(from)))
-            )
-        };
         let mut out = Vec::new();
+        let mut nothing = String::new();
+        let mut leads_nowhere = |name: &str| {
+            nothing.push('\0');
+            nothing.push_str(name);
+        };
         for spec in pre_process_imports(text) {
             match p.resolve_from(file, from, &spec, ModuleKind::NONE)? {
                 Some(r) => out.extend(dependency_on(p, r.resolved_file_name)),
-                // a name of the project's own, which a new file can satisfy; a package comes with the lockfile
-                None if is_relative(&spec) || spec.starts_with('#') || p.maps(file, &spec)? => {
-                    out.push(nothing(&spec));
-                }
-                None => {}
+                // any name: a linked package and the project's own name come without a change of the lockfile
+                None => leads_nowhere(&spec),
             }
         }
         if text.contains("<reference") {
@@ -639,9 +634,15 @@ impl<'p, 'w> ModuleResolver<'p, 'w> {
                     .find(|f| p.fs().file_exists(f));
                 match found {
                     Some(f) => out.extend(dependency_on(p, &f)),
-                    None => out.push(nothing(&name)),
+                    None => leads_nowhere(&name),
                 }
             }
+        }
+        // one for all of them, as a project without its packages has many, and only a digest: the text can be that of a
+        // file git ignores
+        if !nothing.is_empty() {
+            let names = format!("{}{nothing}", p.display_path(from));
+            out.push(format!("{NOTHING}{}", sha256(&names)));
         }
         Ok(out)
     }

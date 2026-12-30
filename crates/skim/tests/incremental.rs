@@ -575,6 +575,136 @@ fn a_file_an_import_leads_to_is_an_input() {
     }
 }
 
+/// A package name that resolves to nothing is resolved again on every run: neither the listing nor the lockfile tells
+/// when a linked package is built, the project's own name gets its file, or an install comes after the first index.
+#[test]
+fn a_package_that_was_not_there_is_resolved_again() {
+    use std::os::unix::fs::symlink;
+    const LATE: &str = "export declare function late(n: number): number;\n";
+    type Step = fn(&Path);
+    // what brings the package, and what takes it away; None where only the lockfile tells that it is gone
+    let cases: [(&str, &str, Step, Option<Step>); 5] = [
+        (
+            "linked outside",
+            "lib",
+            |r| write(r, "../outer/lib/a.d.ts", LATE),
+            Some(|r| std::fs::remove_file(r.join("../outer/lib/a.d.ts")).unwrap()),
+        ),
+        (
+            "linked inside, ignored",
+            "inner",
+            |r| write(r, "gen/inner/a.d.ts", LATE),
+            Some(|r| std::fs::remove_file(r.join("gen/inner/a.d.ts")).unwrap()),
+        ),
+        (
+            "the link",
+            "again",
+            |r| symlink("../../outer/again", r.join("node_modules/again")).unwrap(),
+            Some(|r| std::fs::remove_file(r.join("node_modules/again")).unwrap()),
+        ),
+        (
+            "own name",
+            "me/late",
+            |r| write(r, "gen/late.ts", LATE),
+            Some(|r| std::fs::remove_file(r.join("gen/late.ts")).unwrap()),
+        ),
+        (
+            "install",
+            "dep",
+            |r| write(r, "node_modules/dep/index.d.ts", LATE),
+            None,
+        ),
+    ];
+    for (name, import, come, go) in cases {
+        let dir = TmpDir::canonical("inc-comes-back");
+        let root = dir.join("w");
+        write(&root, "tsconfig.json", FILES[0].1);
+        write(&root, ".gitignore", "gen/\nnode_modules\n");
+        write(&root, "package-lock.json", "{\"lockfileVersion\":3}\n");
+        write(
+            &root,
+            "package.json",
+            "{\"name\":\"me\",\"exports\":{\"./late\":\"./gen/late.ts\"}}\n",
+        );
+        git_init(&root);
+        let types = "{\"types\":\"a.d.ts\"}\n";
+        write(&root, "../outer/lib/package.json", types);
+        write(&root, "gen/inner/package.json", types);
+        write(&root, "../outer/again/package.json", types);
+        write(&root, "../outer/again/a.d.ts", LATE);
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        symlink("../../outer/lib", root.join("node_modules/lib")).unwrap();
+        symlink("../gen/inner", root.join("node_modules/inner")).unwrap();
+        write(
+            &root,
+            "src/use.ts",
+            &format!(
+                "import {{ late }} from '{import}';\nexport function total(n: number) {{\n  return late(n);\n}}\n"
+            ),
+        );
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        let mut steps = vec![come];
+        steps.extend(go.into_iter().flat_map(|go| [go, come]));
+        for (i, step) in steps.iter().enumerate() {
+            step(&root);
+            assert_eq!(
+                index(&root, &store).reextracted,
+                ["src/use.ts"],
+                "{name} {i}"
+            );
+            assert_eq!(
+                store.dump().unwrap().to_json(),
+                fresh_dump(&root),
+                "{name}: step {i}"
+            );
+        }
+    }
+}
+
+/// A linked package that names another file as its types is read there, though both files were there all along.
+#[test]
+fn a_linked_package_can_change_its_types_file() {
+    let dir = TmpDir::canonical("inc-types-field");
+    let root = dir.join("w");
+    write(&root, "tsconfig.json", FILES[0].1);
+    write(
+        &root,
+        "src/use.ts",
+        "import { late } from 'lib';\nexport function total(n: number) {\n  return late(n);\n}\n",
+    );
+    for (file, returns) in [("a", "number"), ("b", "string")] {
+        let text = format!("export declare function late(n: number): {returns};\n");
+        write(&root, &format!("../lib/{file}.d.ts"), &text);
+    }
+    write(&root, "../lib/package.json", "{\"types\":\"a.d.ts\"}\n");
+    std::fs::create_dir_all(root.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink("../../lib", root.join("node_modules/lib")).unwrap();
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    write(&root, "../lib/package.json", "{\"types\":\"b.d.ts\"}\n");
+    assert_eq!(index(&root, &store).reextracted, ["src/use.ts"]);
+    assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+}
+
+/// A run with nothing changed writes nothing, though the imports that resolve to nothing are resolved again.
+#[test]
+fn unresolved_imports_do_not_make_a_run_write() {
+    let root = TmpDir::canonical("inc-unresolved-clean");
+    write(&root, "tsconfig.json", FILES[0].1);
+    write(
+        &root,
+        "src/use.ts",
+        "import fs from 'node:fs';\nimport path from 'path';\nimport React from 'react';\nimport './a.css';\nexport const all = [fs, path, React];\n",
+    );
+    settle(&root);
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    let changes = store.db.total_changes();
+    assert!(index(&root, &store).reextracted.is_empty());
+    assert_eq!(store.db.total_changes(), changes);
+}
+
 /// The same for a file of another project of the workspace, by a relative path and through "paths", renames included.
 #[test]
 fn a_file_of_another_project_is_an_input() {
