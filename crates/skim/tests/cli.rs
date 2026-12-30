@@ -986,3 +986,110 @@ fn a_review_analyzes_a_file_once_for_both_revisions() {
         "the staged index takes over the base"
     );
 }
+
+/// A commit made while git blame runs is in its answer and not in what was read before: the answer is shown, not kept.
+#[test]
+fn an_owner_found_while_its_inputs_move_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    // while git runs the command, and what takes it back afterwards
+    let cases = [
+        (
+            "a commit",
+            "blame",
+            "git -c user.name=Bob -c user.email=b@t commit -qam 'chore: more'",
+            "git reset -q --soft HEAD^",
+        ),
+        (
+            "a commit of the same text",
+            "blame",
+            "git -c user.name=x -c user.email=x@t commit -q --amend --no-edit --author 'Cid <c@t>'",
+            "git reset -q --soft HEAD@{1}",
+        ),
+        (
+            "an edit",
+            "blame",
+            "cp src/ui/view.ts .skim/whole; head -n 520 .skim/whole > src/ui/view.ts",
+            "cp .skim/whole src/ui/view.ts",
+        ),
+        (
+            "other parents",
+            "log",
+            "mkdir -p .git/info; git rev-parse HEAD HEAD@{1} | xargs > .git/info/grafts",
+            "rm .git/info/grafts",
+        ),
+    ];
+    for (what, command, act, back) in cases {
+        let fx = Fixture::new("app");
+        let file = fx.root.join("src/ui/view.ts");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let more = "// more\n".repeat(600);
+        if what == "an edit" {
+            std::fs::write(&file, text.clone() + &more).unwrap();
+        }
+        fx.commit_all();
+        if what == "a commit" {
+            std::fs::write(&file, text + &more).unwrap();
+        }
+        let bin = fx.root.join(".skim/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let git = bin.join("git");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\nPATH=\"$REAL_PATH\"\ncase \" $* \" in *\" {command} \"*)\n\
+                 if mkdir \"$ONCE\" 2>/dev/null; then\n(cd \"$ROOT\"; {act}); : > \"$ONCE/done\"\nfi\n\
+                 while [ ! -e \"$ONCE/done\" ]; do sleep 0.1; done;;\nesac\nexec git \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real = std::env::var("PATH").unwrap();
+        let path = format!("{}:{real}", bin.display());
+        let once = fx.root.join(".skim/once");
+        let plain = [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        let check = |env: &[(&str, &str)]| {
+            skim_env(
+                &fx.root,
+                &["check", "--all", "--json"],
+                &[&plain[..], env].concat(),
+            )
+            .stdout
+        };
+        if what == "other parents" {
+            check(&[]);
+            fx.git(&[
+                "commit",
+                "-q",
+                "--amend",
+                "--no-edit",
+                "--author",
+                "Cid <c@t>",
+            ]);
+        }
+        let during = check(&[
+            ("PATH", &path),
+            ("REAL_PATH", &real),
+            ("ROOT", fx.root.to_str().unwrap()),
+            ("ONCE", once.to_str().unwrap()),
+        ]);
+        assert!(once.join("done").exists(), "{what}");
+        assert!(what != "a commit" || during.contains("Bob"), "{during}");
+        assert!(
+            what != "a commit of the same text" || during.contains("Cid"),
+            "{during}"
+        );
+        let undone = std::process::Command::new("sh")
+            .args(["-c", back])
+            .current_dir(&fx.root)
+            .status()
+            .unwrap();
+        assert!(undone.success(), "{what}");
+        let warm = check(&[]);
+        let _ = std::fs::remove_dir_all(fx.root.join(".skim/owners"));
+        assert_eq!(warm, check(&[]), "{what}");
+        assert!(!warm.contains("Bob"), "{what}");
+    }
+}

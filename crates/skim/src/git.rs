@@ -165,7 +165,7 @@ impl Hardened {
         command
     }
 
-    fn git_with(
+    pub fn git_with(
         &self,
         args: &[&str],
         env: &[(&str, &str)],
