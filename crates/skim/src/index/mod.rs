@@ -768,12 +768,14 @@ fn plan<'a>(
     Ok((plan, frontends))
 }
 
+/// Whether the stored stat a serves as well as b, the one of this run. When only the time of reading moved, b is worth a
+/// write once the file is old enough to be trusted by it; until then the file is read again after either.
 fn same_stat(a: &FileStat, b: &FileStat) -> bool {
     a.size == b.size
         && a.mtime_ms == b.mtime_ms
         && a.ctime_ms == b.ctime_ms
         && a.ino == b.ino
-        && a.checked_ms == b.checked_ms
+        && (a.checked_ms == b.checked_ms || b.mtime_ms + RACY_MS > b.checked_ms)
         && a.deps_key == b.deps_key
         && a.deps == b.deps
         && a.interface_hash == b.interface_hash
@@ -1185,7 +1187,7 @@ pub fn index_workspace(
         }
     }
     Err(format!(
-        "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them"
+        "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them; run this again"
     ))
 }
 

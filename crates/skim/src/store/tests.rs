@@ -1031,6 +1031,72 @@ fn a_writer_waits_for_another_only_so_long_and_says_why() {
     );
 }
 
+/// A database that gets its tables while it is looked at is empty or a skim index, never someone else's.
+#[test]
+fn a_new_index_is_not_taken_for_a_foreign_database() {
+    let dir = TmpDir::new("store-new-race");
+    for i in 0..200 {
+        let path = dir.join(format!("{i}.db")).to_string_lossy().into_owned();
+        let maker = Connection::open(&path).unwrap();
+        maker
+            .query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+            .unwrap();
+        let looker = Connection::open(&path).unwrap();
+        let making = std::thread::spawn(move || {
+            maker
+                .execute_batch(&format!("BEGIN IMMEDIATE; {DDL}; COMMIT"))
+                .unwrap();
+        });
+        while !making.is_finished() {
+            assert!(schema_of(&looker).unwrap() != Schema::Foreign, "round {i}");
+        }
+        making.join().unwrap();
+        assert!(schema_of(&looker).unwrap() == Schema::Current);
+    }
+}
+
+/// SQLite does not wait by itself to give a file its log while another process writes to it.
+#[test]
+fn a_new_index_waits_for_the_process_that_makes_it() {
+    let dir = TmpDir::new("store-new-busy");
+    let path = dir.join("i.db").to_string_lossy().into_owned();
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut other = Connection::open(&path).unwrap();
+    let started = Instant::now();
+    let e = use_log(&mut other, &path, Duration::from_millis(300));
+    assert!(matches!(e, Err(StoreError::Busy)));
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
+        "{waited:?}"
+    );
+    for (sql, ours) in [
+        ("COMMIT", true),
+        ("CREATE TABLE notes (body TEXT); COMMIT", false),
+    ] {
+        let path = dir
+            .join(format!("{ours}.db"))
+            .to_string_lossy()
+            .into_owned();
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let at = path.clone();
+        let opening = std::thread::spawn(move || open_database(&at).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!opening.is_finished(), "it waits");
+        holder.execute_batch(sql).unwrap();
+        let made = std::fs::read(&path).unwrap();
+        let opened = opening.join().unwrap();
+        if ours {
+            opened.unwrap();
+        } else {
+            assert!(matches!(opened, Err(StoreError::NotOurs(_))), "{opened:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), made);
+        }
+    }
+}
+
 /// Clearing a note after the commit neither waits for a writer nor fails: the note stays for the next run.
 #[test]
 fn a_note_waits_for_no_writer() {
