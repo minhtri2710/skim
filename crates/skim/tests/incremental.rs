@@ -889,6 +889,7 @@ fn a_file_saved_under_every_plan_keeps_the_previous_index() {
     let ws = load_workspace(&root.to_string_lossy()).unwrap();
     let err = index_workspace(&ws, &store, &fe).unwrap_err();
     assert!(err.contains("changed under 8 plans"), "{err}");
+    assert!(err.ends_with("run this again"), "{err}");
     assert_eq!(store.dump().unwrap().to_json(), before);
     assert_eq!(search_state(&store), searched);
     index(&root, &store);

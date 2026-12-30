@@ -1097,7 +1097,7 @@ pub fn index_workspace(
         }
     }
     Err(format!(
-        "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them"
+        "the index or its files changed under {PLAN_ATTEMPTS} plans in a row: other processes are writing them; run this again"
     ))
 }
 
