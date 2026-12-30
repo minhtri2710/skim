@@ -7,7 +7,9 @@
 //! not proof of no change (delivery lags the write, and not every input is watched).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel,
+};
 use std::time::{Duration, Instant};
 
 use notify::event::{AccessKind, AccessMode, MetadataKind, ModifyKind};
@@ -27,6 +29,8 @@ const MAX_DELAY_MS: u64 = 2_000;
 const RETRY_MS: u64 = 1_000;
 /// Longest the loop waits without looking at stopped().
 const SLICE_MS: u64 = 50;
+/// Time a watcher may take to start before the log says that changes are found by the interval only.
+const START_NOTICE_MS: u64 = 5_000;
 
 /// Directories whose events wake no refresh: those discovery never lists (workspace::NEVER, among them .skim, which
 /// a refresh writes), and git's internals, which git rewrites on its own; a discovery change only git's index shows
@@ -229,34 +233,158 @@ trait Host {
     fn recv(&mut self, timeout: Duration) -> Option<notify::Result<Event>>;
     /// An event already delivered, without waiting.
     fn try_recv(&mut self) -> Option<notify::Result<Event>>;
-    /// Watches the roots of the workspace at root. True when a new watcher started: a change made before it was
-    /// listening is only found by a refresh that starts after it.
-    fn follow(&mut self, root: &str, log: &dyn Fn(&str)) -> bool;
+    /// Asks for a watcher of the roots of the workspace at root, without waiting for it.
+    fn follow(&mut self, root: &str);
+    /// Whether the watcher asked for has started since the last call: a change made before it was listening is only
+    /// found by a refresh that starts after it.
+    fn arrived(&mut self, log: &dyn Fn(&str)) -> bool;
     /// The roots watched now.
     fn roots(&self) -> &[PathBuf];
 }
 
-/// The monotonic clock and the watcher of the current roots, if it could start (and events are enabled).
-struct System {
-    events: bool,
-    tx: SyncSender<notify::Result<Event>>,
-    rx: Receiver<notify::Result<Event>>,
+/// A start the loop asks for: its number and the roots to watch.
+type Request = (u64, Vec<PathBuf>);
+/// How the start of that number ended.
+type Started = (u64, Result<(), String>);
+
+/// Starts and drops the watchers, on a thread of its own, since both may wait for the system without a limit: notify
+/// waits until FSEvents accepts a stream and until it has ended one. One watcher at a time, of the newest request. Ends
+/// when the requests do; nobody waits for it.
+fn start_watchers<W>(
+    requests: &Receiver<Request>,
+    started: &Sender<Started>,
+    mut start: impl FnMut(&[PathBuf]) -> Result<W, String>,
+) {
+    let mut watcher = None;
+    while let Ok(mut request) = requests.recv() {
+        while let Ok(newer) = requests.try_recv() {
+            request = newer;
+        }
+        drop(watcher.take());
+        let (number, roots) = request;
+        let result = start(&roots).map(|w| watcher = Some(w));
+        if started.send((number, result)).is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Start {
+    /// Not asked for, or failed: the next follow asks.
+    Needed,
+    Pending(Instant),
+    Done,
+}
+
+/// The loop's side of start_watchers: which roots it asked for and what came of it.
+struct Watching {
+    requests: Sender<Request>,
+    started: Receiver<Started>,
     roots: Vec<PathBuf>,
-    watcher: Option<RecommendedWatcher>,
+    /// The number of the last request; the answer to an earlier one is of roots no longer wanted.
+    number: u64,
+    start: Start,
     /// Why the last start failed, logged once.
     failure: String,
+    /// The log said that the start is pending for long.
+    noticed: bool,
+}
+
+impl Watching {
+    fn new(requests: Sender<Request>, started: Receiver<Started>) -> Watching {
+        Watching {
+            requests,
+            started,
+            roots: Vec::new(),
+            number: 0,
+            start: Start::Needed,
+            failure: String::new(),
+            noticed: false,
+        }
+    }
+
+    /// Asks for a watcher of the roots unless they have one or it is pending.
+    fn follow(&mut self, roots: Vec<PathBuf>, now: Instant) {
+        if self.start != Start::Needed && roots == self.roots {
+            return;
+        }
+        self.roots = roots;
+        self.number += 1;
+        // without the thread no answer comes either, which arrived reports
+        let _ = self.requests.send((self.number, self.roots.clone()));
+        if !matches!(self.start, Start::Pending(_)) {
+            self.start = Start::Pending(now);
+        }
+    }
+
+    fn arrived(&mut self, now: Instant, log: &dyn Fn(&str)) -> bool {
+        let Start::Pending(since) = self.start else {
+            return false;
+        };
+        let failure = loop {
+            match self.started.try_recv() {
+                Ok((number, _)) if number != self.number => {}
+                Ok((_, Ok(()))) => {
+                    self.start = Start::Done;
+                    self.failure.clear();
+                    self.noticed = false;
+                    return true;
+                }
+                Ok((_, Err(e))) => break e,
+                Err(TryRecvError::Disconnected) => break "its thread ended".to_string(),
+                Err(TryRecvError::Empty) => {
+                    if !self.noticed && now - since >= Duration::from_millis(START_NOTICE_MS) {
+                        self.noticed = true;
+                        log(
+                            "the system has not started file system events yet; until it does, changes are found \
+                             every interval",
+                        );
+                    }
+                    return false;
+                }
+            }
+        };
+        self.start = Start::Needed;
+        if failure != self.failure {
+            log(&format!(
+                "file system events unavailable ({failure}); changes are found every interval"
+            ));
+        }
+        self.failure = failure;
+        false
+    }
+}
+
+/// The monotonic clock and the watcher of the current roots, if it could start.
+struct System {
+    rx: Receiver<notify::Result<Event>>,
+    watching: Watching,
 }
 
 impl System {
-    fn new(events: bool) -> System {
-        let (tx, rx) = sync_channel(1);
+    fn new() -> System {
+        System::starting(sync_channel(1), subscribe)
+    }
+
+    /// A host whose watchers start starts, to deliver to the channel.
+    fn starting<W>(
+        (tx, rx): (
+            SyncSender<notify::Result<Event>>,
+            Receiver<notify::Result<Event>>,
+        ),
+        start: impl Fn(&[PathBuf], SyncSender<notify::Result<Event>>) -> Result<W, String>
+        + Send
+        + 'static,
+    ) -> System {
+        let (requests, asked) = channel();
+        let (answer, started) = channel();
+        std::thread::spawn(move || {
+            start_watchers(&asked, &answer, |roots| start(roots, tx.clone()));
+        });
         System {
-            events,
-            tx,
             rx,
-            roots: Vec::new(),
-            watcher: None,
-            failure: String::new(),
+            watching: Watching::new(requests, started),
         }
     }
 }
@@ -270,7 +398,11 @@ impl Host for System {
         match self.rx.recv_timeout(timeout) {
             Ok(e) => Some(e),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => unreachable!("the host holds a sender"),
+            // the thread that starts watchers ended: only time passes
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(timeout);
+                None
+            }
         }
     }
 
@@ -278,42 +410,22 @@ impl Host for System {
         self.rx.try_recv().ok()
     }
 
-    /// Keeps the watcher when the roots did not change.
-    fn follow(&mut self, root: &str, log: &dyn Fn(&str)) -> bool {
-        if !self.events {
-            return false;
-        }
+    fn follow(&mut self, root: &str) {
         let roots = match roots_of(root) {
             Ok(r) => r,
-            Err(_) if self.watcher.is_some() => return false,
+            Err(_) if self.watching.start != Start::Needed => return,
             // events name real paths
             Err(_) => vec![std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root))],
         };
-        if self.watcher.is_some() && roots == self.roots {
-            return false;
-        }
-        self.watcher = None;
-        self.roots = roots;
-        match subscribe(&self.roots, self.tx.clone()) {
-            Ok(w) => {
-                self.watcher = Some(w);
-                self.failure.clear();
-                true
-            }
-            Err(e) => {
-                if e != self.failure {
-                    log(&format!(
-                        "file system events unavailable ({e}); changes are found every interval"
-                    ));
-                }
-                self.failure = e;
-                false
-            }
-        }
+        self.watching.follow(roots, Instant::now());
+    }
+
+    fn arrived(&mut self, log: &dyn Fn(&str)) -> bool {
+        self.watching.arrived(Instant::now(), log)
     }
 
     fn roots(&self) -> &[PathBuf] {
-        &self.roots
+        &self.watching.roots
     }
 }
 
@@ -326,14 +438,7 @@ pub fn watch_loop(
     refresh: impl FnMut() -> Result<IndexReport, String>,
     log: &dyn Fn(&str),
 ) {
-    run(
-        root,
-        interval_ms,
-        &mut System::new(true),
-        stopped,
-        refresh,
-        log,
-    );
+    run(root, interval_ms, &mut System::new(), stopped, refresh, log);
 }
 
 /// watch_loop on a host.
@@ -345,12 +450,14 @@ fn run(
     mut refresh: impl FnMut() -> Result<IndexReport, String>,
     log: &dyn Fn(&str),
 ) {
-    // subscribed before the first refresh, so whatever changes while it runs wakes the next one
-    host.follow(root, log);
+    host.follow(root);
     let mut due = Due::new(Duration::from_millis(interval_ms), host.now());
     let mut last_error = String::new();
     let mut first = true;
     while !stopped() {
+        if host.arrived(log) {
+            due.force(host.now());
+        }
         let now = host.now();
         let at = due.at();
         if at > now {
@@ -371,10 +478,6 @@ fn run(
                     log(&watch_summary(&report));
                 }
                 first = false;
-                // the workspace file may have added or moved a project root
-                if host.follow(root, log) {
-                    due.force(host.now());
-                }
             }
             Err(message) => {
                 if message != last_error {
@@ -382,9 +485,10 @@ fn run(
                 }
                 last_error = message;
                 due.failed(host.now());
-                host.follow(root, log);
             }
         }
+        // the workspace file may have added or moved a project root
+        host.follow(root);
     }
 }
 
@@ -415,8 +519,8 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let link = link.to_str().unwrap();
         assert!(roots_of(link).is_err());
-        let mut host = System::new(true);
-        host.follow(link, &|_| {});
+        let mut host = System::new();
+        host.follow(link);
         assert_eq!(host.roots(), std::slice::from_ref(&real));
         assert!(ignored(&real.join(".skim/skim.db"), host.roots()));
     }
@@ -596,10 +700,19 @@ mod tests {
 
     impl Running {
         fn start(root: &str, interval_ms: u64) -> Running {
+            let (tx, rx) = sync_channel(1);
+            let host = System::starting((tx.clone(), rx), |_, _| Err::<(), _>("off".to_string()));
+            Running::on(host, tx, root, interval_ms)
+        }
+
+        fn on(
+            mut host: System,
+            tx: SyncSender<notify::Result<Event>>,
+            root: &str,
+            interval_ms: u64,
+        ) -> Running {
             let stop = std::sync::Arc::new(AtomicBool::new(false));
             let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let mut host = System::new(false);
-            let tx = host.tx.clone();
             let (s, l, root) = (stop.clone(), log.clone(), root.to_string());
             let handle = std::thread::spawn(move || {
                 let store = crate::store::open(&root).unwrap();
@@ -638,6 +751,16 @@ mod tests {
                 .collect()
         }
 
+        /// Stops the loop and requires it to end; the time is no claim about speed.
+        fn ends(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let end = Instant::now() + Duration::from_secs(60);
+            while !self.handle.as_ref().unwrap().is_finished() {
+                assert!(Instant::now() < end, "the idle loop did not see the stop");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
         /// Waits up to limit for a refresh that satisfies f, returning the refreshes so far.
         fn wait(&self, limit: Duration, f: impl Fn(&[String]) -> bool) -> Vec<String> {
             let end = Instant::now() + limit;
@@ -674,11 +797,67 @@ mod tests {
         let r = w.wait(Duration::from_secs(60), |r| r.len() > 1);
         assert_eq!(r[1..], ["refresh src/b.ts"], "{r:?}");
         // no refresh is due for LONG, so only the wait for an event can keep the loop from seeing the stop
-        w.stop.store(true, Ordering::SeqCst);
-        let end = Instant::now() + Duration::from_secs(60);
-        while !w.handle.as_ref().unwrap().is_finished() {
-            assert!(Instant::now() < end, "the idle loop did not see the stop");
-            std::thread::sleep(Duration::from_millis(20));
+        w.ends();
+    }
+
+    /// The host's own thread takes the wait: a start that never returns holds up no refresh and no stop, and is not
+    /// asked for again.
+    #[test]
+    fn a_start_that_never_returns_holds_up_neither_refreshes_nor_the_stop() {
+        let dir = project("watch-hung-start");
+        let (tx, rx) = sync_channel(1);
+        let (hung, starts) = channel();
+        let (_never, wait) = channel::<()>();
+        let host = System::starting((tx.clone(), rx), move |_, _| {
+            hung.send(()).unwrap();
+            wait.recv().map_err(|e| e.to_string())
+        });
+        let w = Running::on(host, tx, dir.str(), 100);
+        let r = w.wait(Duration::from_secs(60), |r| r.len() > 3);
+        assert!(r.len() > 3, "{r:?}");
+        w.ends();
+        assert_eq!(starts.try_iter().count(), 1);
+    }
+
+    /// Dropping a watcher waits for the system too: neither other roots nor the end of the host wait for that.
+    #[test]
+    fn a_watcher_that_does_not_end_holds_up_neither_other_roots_nor_the_end() {
+        struct Stuck(Sender<()>, Receiver<()>);
+        impl Drop for Stuck {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+        }
+        let limit = Duration::from_secs(60);
+        for moved in [true, false] {
+            let (dropping, dropped) = channel();
+            let (never, wait) = channel::<()>();
+            let wait = std::sync::Mutex::new(Some(wait));
+            let mut host = System::starting(sync_channel(1), move |_, _| {
+                let wait = wait.lock().unwrap().take().ok_or("a second start")?;
+                Ok(Stuck(dropping.clone(), wait))
+            });
+            host.watching.follow(vec!["/a".into()], Instant::now());
+            let end = Instant::now() + limit;
+            while !host.arrived(&|line| panic!("{line}")) {
+                assert!(Instant::now() < end, "the watcher did not arrive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (done, returned) = channel();
+            std::thread::spawn(move || {
+                if moved {
+                    host.watching.follow(vec!["/b".into()], Instant::now());
+                    assert!(!host.arrived(&|line| panic!("{line}")));
+                }
+                drop(host);
+                done.send(()).unwrap();
+            });
+            returned
+                .recv_timeout(limit)
+                .expect("the loop waited for the old watcher");
+            dropped.recv_timeout(limit).expect("the watcher was kept");
+            drop(never);
         }
     }
 
@@ -697,7 +876,7 @@ mod tests {
         std::fs::create_dir(dir.join(".skim")).unwrap();
         let heard: Arc<Mutex<BTreeMap<PathBuf, Instant>>> = Arc::default();
         let sink = heard.clone();
-        let mut control = RecommendedWatcher::new(
+        let mut watcher = RecommendedWatcher::new(
             move |event: notify::Result<Event>| {
                 for path in event.into_iter().flat_map(|e| e.paths) {
                     sink.lock()
@@ -709,15 +888,29 @@ mod tests {
             notify::Config::default(),
         )
         .unwrap();
-        control.watch(&dir, RecursiveMode::Recursive).unwrap();
+        // the handle itself: the output macros are captured when a test passes
+        let mut stderr = std::io::stderr();
+        // the system may take any time to accept a watcher, also the control
+        let (ready, control) = channel();
+        let root = dir.to_path_buf();
+        std::thread::spawn(move || {
+            watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+            let _ = ready.send(watcher);
+        });
         // through the host, as the loop does; room for every event: the loop needs one, this test each
-        let (tx, rx) = sync_channel(10_000);
-        let mut host = System {
-            tx,
-            rx,
-            ..System::new(true)
-        };
-        assert!(host.follow(dir.str(), &|line| panic!("{line}")));
+        let mut host = System::starting(sync_channel(10_000), subscribe);
+        host.follow(dir.str());
+        let begun = Instant::now();
+        let control = control.recv_timeout(LIMIT);
+        let mut ours_started = false;
+        while !ours_started && begun.elapsed() < LIMIT {
+            ours_started = host.arrived(&|line| panic!("{line}"));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if control.is_err() || !ours_started {
+            writeln!(stderr, "NOTHING JUDGED: within {LIMIT:?} the system started the control: {}, our watcher: {ours_started}", control.is_ok()).unwrap();
+            return;
+        }
         let written: Vec<PathBuf> = (0..WRITES)
             .map(|i| dir.join(format!("src/w{i}.ts")))
             .collect();
@@ -755,8 +948,6 @@ mod tests {
             !ours.iter().any(|p| p.starts_with(dir.join(".skim"))),
             "{ours:?}"
         );
-        // the handle itself: the output macros are captured when a test passes
-        let mut stderr = std::io::stderr();
         if judged == 0 {
             writeln!(stderr, "NOTHING JUDGED: the system delivered none of {WRITES} writes to the control watcher within {LIMIT:?}").unwrap();
         } else {
@@ -846,7 +1037,6 @@ mod tests {
         made: Vec<(u64, usize, Delivery, String)>,
         /// Each refresh: when it started and whether it failed.
         refreshes: Vec<(u64, bool)>,
-        followed: bool,
     }
 
     impl SimState {
@@ -933,14 +1123,25 @@ mod tests {
     struct Sim {
         state: Rc<RefCell<SimState>>,
         epoch: Instant,
-        roots: Vec<PathBuf>,
         tx: SyncSender<notify::Result<Event>>,
         rx: Receiver<notify::Result<Event>>,
+        watching: Watching,
+        requests: Receiver<Request>,
+        answer: Sender<Started>,
+        /// When each start asked for ends and how; one not listed ends at once.
+        starts: VecDeque<(u64, Result<(), String>)>,
+        pending: VecDeque<(u64, Started)>,
+        /// From when on the workspace has other roots.
+        moved: Option<(u64, PathBuf)>,
+        /// The roots of each start asked for.
+        asked: Vec<Vec<PathBuf>>,
     }
 
     impl Sim {
         fn new(root: &Path, end: u64, plan: Vec<Planned>) -> Sim {
             let (tx, rx) = sync_channel(1);
+            let (ask, requests) = channel();
+            let (answer, started) = channel();
             Sim {
                 state: Rc::new(RefCell::new(SimState {
                     root: root.to_path_buf(),
@@ -951,19 +1152,28 @@ mod tests {
                     queue: VecDeque::new(),
                     made: Vec::new(),
                     refreshes: Vec::new(),
-                    followed: false,
                 })),
                 epoch: Instant::now(),
-                roots: vec![root.to_path_buf()],
                 tx,
                 rx,
+                watching: Watching::new(ask, started),
+                requests,
+                answer,
+                starts: VecDeque::new(),
+                pending: VecDeque::new(),
+                moved: None,
+                asked: Vec::new(),
             }
         }
 
         /// The callback runs for every event due by now.
         fn call_back(&self, s: &mut SimState) {
             while s.queue.front().is_some_and(|q| q.0 <= s.clock) {
-                deliver(s.queue.pop_front().unwrap().1, &self.roots, &self.tx);
+                deliver(
+                    s.queue.pop_front().unwrap().1,
+                    &self.watching.roots,
+                    &self.tx,
+                );
             }
         }
     }
@@ -975,6 +1185,7 @@ mod tests {
 
         fn recv(&mut self, timeout: Duration) -> Option<notify::Result<Event>> {
             let mut s = self.state.borrow_mut();
+            assert!(s.clock < s.end + LONG, "the loop does not stop");
             let deadline = s.clock + timeout.as_millis() as u64;
             loop {
                 self.call_back(&mut s);
@@ -1007,12 +1218,33 @@ mod tests {
             self.rx.try_recv().ok()
         }
 
-        fn follow(&mut self, _: &str, _: &dyn Fn(&str)) -> bool {
-            !std::mem::replace(&mut self.state.borrow_mut().followed, true)
+        fn follow(&mut self, _: &str) {
+            let s = self.state.borrow();
+            let root = match &self.moved {
+                Some((at, root)) if s.clock >= *at => root.clone(),
+                _ => s.root.clone(),
+            };
+            let now = self.epoch + Duration::from_millis(s.clock);
+            self.watching.follow(vec![root], now);
+            for (number, roots) in self.requests.try_iter() {
+                let (at, result) = self.starts.pop_front().unwrap_or((s.clock, Ok(())));
+                self.pending.push_back((at, (number, result)));
+                self.asked.push(roots);
+            }
+        }
+
+        fn arrived(&mut self, log: &dyn Fn(&str)) -> bool {
+            let clock = self.state.borrow().clock;
+            while self.pending.front().is_some_and(|p| p.0 <= clock) {
+                self.answer
+                    .send(self.pending.pop_front().unwrap().1)
+                    .unwrap();
+            }
+            self.watching.arrived(self.now(), log)
         }
 
         fn roots(&self) -> &[PathBuf] {
-            &self.roots
+            &self.watching.roots
         }
     }
 
@@ -1117,15 +1349,24 @@ mod tests {
         end: u64,
         plan: Vec<Planned>,
     ) -> Vec<(u64, String, String)> {
-        let mut host = Sim::new(dir, end, plan);
+        play_on(&mut Sim::new(dir, end, plan), dir, interval, &|_| {})
+    }
+
+    fn play_on(
+        host: &mut Sim,
+        dir: &TmpDir,
+        interval: u64,
+        log: &dyn Fn(&str),
+    ) -> Vec<(u64, String, String)> {
         let state = host.state.clone();
+        let end = state.borrow().end;
         let store = crate::store::open(dir.str()).unwrap();
         let mut session = Session::new(dir.str(), store).unwrap();
         let mut out = Vec::new();
         run(
             dir.str(),
             interval,
-            &mut host,
+            host,
             &|| state.borrow().clock >= end,
             || {
                 let r = session.refresh().map_err(|e| e.to_string())?;
@@ -1141,7 +1382,7 @@ mod tests {
                 }
                 Ok(r)
             },
-            &|_| {},
+            log,
         );
         let s = state.borrow();
         assert_eq!(s.invalid, None);
@@ -1340,6 +1581,111 @@ mod tests {
                 ])
             );
         }
+    }
+
+    fn lost(at: u64, rel: &str) -> Planned {
+        Planned {
+            at: Some(at),
+            change: write(rel, "export {};\n"),
+            delivery: Delivery::Lost,
+        }
+    }
+
+    /// Runs the loop over starts that end as given: its refreshes, its log without the summaries, and the host.
+    fn play_starts(
+        dir: &TmpDir,
+        interval: u64,
+        end: u64,
+        plan: Vec<Planned>,
+        starts: Vec<(u64, Result<(), String>)>,
+        moved: Option<(u64, PathBuf)>,
+    ) -> (Vec<(u64, String, String)>, Vec<String>, Sim) {
+        let mut host = Sim::new(dir, end, plan);
+        host.starts = starts.into();
+        host.moved = moved;
+        let said = RefCell::new(Vec::new());
+        let r = play_on(&mut host, dir, interval, &|line| {
+            if !line.starts_with("reindexed") {
+                said.borrow_mut().push(line.to_string());
+            }
+        });
+        (r, said.into_inner(), host)
+    }
+
+    const NEVER_STARTS: u64 = u64::MAX;
+
+    #[test]
+    fn while_a_start_is_pending_the_loop_refreshes_reconciles_and_stops_and_says_so_once() {
+        let dir = project("watch-pending");
+        let plan = vec![lost(1_000, "src/b.ts")];
+        let starts = vec![(NEVER_STARTS, Ok(()))];
+        let (r, said, host) = play_starts(&dir, 3_000, 13_000, plan, starts, None);
+        assert_eq!(
+            r,
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (3_000, "src/b.ts", ""),
+                (6_000, "", ""),
+                (9_000, "", ""),
+                (12_000, "", ""),
+            ])
+        );
+        assert_eq!(host.state.borrow().clock, 13_000);
+        assert_eq!(host.asked.len(), 1);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("has not started"), "{said:?}");
+    }
+
+    #[test]
+    fn a_watcher_that_starts_late_forces_one_refresh() {
+        let dir = project("watch-late-start");
+        let plan = vec![lost(1_000, "src/b.ts")];
+        let (r, said, _) = play_starts(&dir, LONG, 10_000, plan, vec![(1_500, Ok(()))], None);
+        assert_eq!(
+            r,
+            refreshes(&[(0, "src/a.ts", ""), (1_500, "src/b.ts", "")])
+        );
+        assert_eq!(said, [""; 0]);
+    }
+
+    /// The roots change at 1000 and are asked for after the refresh at 2000. The old watcher starts at 5000 and is not
+    /// taken for the new one, which can only start after it.
+    #[test]
+    fn a_watcher_of_roots_no_longer_wanted_is_not_taken_for_the_new_one() {
+        let dir = project("watch-moved-start");
+        let other = PathBuf::from("/other");
+        let (r, _, host) = play_starts(
+            &dir,
+            2_000,
+            8_000,
+            vec![lost(4_500, "src/b.ts"), lost(5_300, "src/c.ts")],
+            vec![(5_000, Ok(())), (5_700, Ok(()))],
+            Some((1_000, other.clone())),
+        );
+        assert_eq!(
+            r,
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (2_000, "", ""),
+                (4_000, "", ""),
+                (5_700, "src/b.ts,src/c.ts", ""),
+                (7_700, "", ""),
+            ])
+        );
+        assert_eq!(host.asked, [vec![dir.to_path_buf()], vec![other]]);
+    }
+
+    #[test]
+    fn a_failed_start_is_said_once_and_tried_again_after_each_refresh() {
+        let dir = project("watch-failed-start");
+        let off = || Err("no more streams".to_string());
+        let starts = vec![(0, off()), (1_000, off()), (2_000, off()), (3_500, Ok(()))];
+        let (r, said, host) = play_starts(&dir, 1_000, 4_200, vec![], starts, None);
+        let at: Vec<u64> = r.iter().map(|r| r.0).collect();
+        assert_eq!(at, [0, 1_000, 2_000, 3_000, 3_500]);
+        assert_eq!(host.asked.len(), 4);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("no more streams"), "{said:?}");
     }
 
     /// A stop is seen within a slice of an idle loop and right after a running refresh, and no refresh starts after it,
