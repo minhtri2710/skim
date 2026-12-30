@@ -720,11 +720,11 @@ jobs:
     name with digits or a region (`production-eu-west-1`) is redacted in source too. `secrets.allow` lets such a part
     through; where it matches the whole value, the parts are shown as well.
     Not known: a shorter or plainer one; a URL password with an unencoded `/`, `?`, `#`, comma, semicolon, bracket of
-    any kind, `|`, quote, backtick, backslash or space, and the decoded form of one with these other than `/`, `?` and
-    `#`; a secret in the path of a URL; JSON under another key; an item of a comma-separated list; `password=` in a
-    connection string that is no URL; the value on the first line of a file that starts with a byte order mark. A value
-    over several lines is read line by line, so a URL or a JSON key and its string that are split between two lines are
-    not known either.
+    any kind, `|`, quote, backtick, backslash or space, and the decoded form of one with a comma, semicolon, bracket, `|`,
+    backslash or space; a secret in the path of a URL; JSON under another key; an item of a comma-separated list;
+    `password=` in a connection string that is no URL; the value on the first line of a file that starts with a byte
+    order mark. A value over several lines is read line by line, so a URL or a JSON key and its string that are split
+    between two lines are not known either.
   - A file that cannot be read, an env file over 1 MB and an env file that links out of the project are named in a caveat.
     A file edited or a revision indexed meanwhile is stored with the values that only such a file declares, until it can
     be read and skim has indexed again. Meanwhile `review` can fail, `blast` too if git tracks the unreadable file, and
