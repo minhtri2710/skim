@@ -552,6 +552,7 @@ fn watch_reindexes_a_changed_file_and_stops_when_stdin_ends() {
     };
     assert!(wait_for("watching").contains("reconciling every 100 ms"));
     wait_for("reindexed");
+    support::wait_for_event_watcher(child.id());
     std::fs::write(fx.root.join("src/extra.ts"), "export const extra = 1;\n").unwrap();
     assert!(wait_for("re-extracted").contains("1 re-extracted (src/extra.ts)"));
     drop(child.stdin.take());

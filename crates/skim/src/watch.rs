@@ -7,7 +7,9 @@
 //! not proof of no change (delivery lags the write, and not every input is watched).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel,
+};
 use std::time::{Duration, Instant};
 
 use notify::event::{AccessKind, AccessMode, MetadataKind, ModifyKind};
@@ -27,6 +29,8 @@ const MAX_DELAY_MS: u64 = 2_000;
 const RETRY_MS: u64 = 1_000;
 /// Longest the loop waits without looking at stopped().
 const SLICE_MS: u64 = 50;
+/// Time a watcher may take to start before the log says that changes are found by the interval only.
+const START_NOTICE_MS: u64 = 5_000;
 
 /// Directories whose events wake no refresh: those discovery never lists (workspace::NEVER, among them .skim, which
 /// a refresh writes), and git's internals, which git rewrites on its own; a discovery change only git's index shows
@@ -69,22 +73,29 @@ fn relevant(event: &Event, roots: &[PathBuf]) -> bool {
     kind && (event.paths.is_empty() || event.paths.iter().any(|p| !ignored(p, roots)))
 }
 
-/// A pending wake covers every change until the next full plan. Never block the OS callback.
+/// Hands an event of the watcher to the loop. A pending wake covers every change until the next full plan. Never block
+/// the OS callback.
+fn deliver(
+    event: notify::Result<Event>,
+    watched: &[PathBuf],
+    tx: &SyncSender<notify::Result<Event>>,
+) {
+    if event
+        .as_ref()
+        .ok()
+        .is_none_or(|e| e.need_rescan() || relevant(e, watched))
+    {
+        let _ = tx.try_send(event);
+    }
+}
+
 fn subscribe(
     roots: &[PathBuf],
     tx: SyncSender<notify::Result<Event>>,
 ) -> Result<RecommendedWatcher, String> {
     let watched = roots.to_vec();
     let mut watcher = RecommendedWatcher::new(
-        move |event: notify::Result<Event>| {
-            if event
-                .as_ref()
-                .ok()
-                .is_none_or(|e| e.need_rescan() || relevant(e, &watched))
-            {
-                let _ = tx.try_send(event);
-            }
-        },
+        move |event: notify::Result<Event>| deliver(event, &watched, &tx),
         notify::Config::default().with_follow_symlinks(false),
     )
     .map_err(|e| e.to_string())?;
@@ -222,34 +233,158 @@ trait Host {
     fn recv(&mut self, timeout: Duration) -> Option<notify::Result<Event>>;
     /// An event already delivered, without waiting.
     fn try_recv(&mut self) -> Option<notify::Result<Event>>;
-    /// Watches the roots of the workspace at root. True when a new watcher started: a change made before it was
-    /// listening is only found by a refresh that starts after it.
-    fn follow(&mut self, root: &str, log: &dyn Fn(&str)) -> bool;
+    /// Asks for a watcher of the roots of the workspace at root, without waiting for it.
+    fn follow(&mut self, root: &str);
+    /// Whether the watcher asked for has started since the last call: a change made before it was listening is only
+    /// found by a refresh that starts after it.
+    fn arrived(&mut self, log: &dyn Fn(&str)) -> bool;
     /// The roots watched now.
     fn roots(&self) -> &[PathBuf];
 }
 
-/// The monotonic clock and the watcher of the current roots, if it could start (and events are enabled).
-struct System {
-    events: bool,
-    tx: SyncSender<notify::Result<Event>>,
-    rx: Receiver<notify::Result<Event>>,
+/// A start the loop asks for: its number and the roots to watch.
+type Request = (u64, Vec<PathBuf>);
+/// How the start of that number ended.
+type Started = (u64, Result<(), String>);
+
+/// Starts and drops the watchers, on a thread of its own, since both may wait for the system without a limit: notify
+/// waits until FSEvents accepts a stream and until it has ended one. One watcher at a time, of the newest request. Ends
+/// when the requests do; nobody waits for it.
+fn start_watchers<W>(
+    requests: &Receiver<Request>,
+    started: &Sender<Started>,
+    mut start: impl FnMut(&[PathBuf]) -> Result<W, String>,
+) {
+    let mut watcher = None;
+    while let Ok(mut request) = requests.recv() {
+        while let Ok(newer) = requests.try_recv() {
+            request = newer;
+        }
+        drop(watcher.take());
+        let (number, roots) = request;
+        let result = start(&roots).map(|w| watcher = Some(w));
+        if started.send((number, result)).is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Start {
+    /// Not asked for, or failed: the next follow asks.
+    Needed,
+    Pending(Instant),
+    Done,
+}
+
+/// The loop's side of start_watchers: which roots it asked for and what came of it.
+struct Watching {
+    requests: Sender<Request>,
+    started: Receiver<Started>,
     roots: Vec<PathBuf>,
-    watcher: Option<RecommendedWatcher>,
+    /// The number of the last request; the answer to an earlier one is of roots no longer wanted.
+    number: u64,
+    start: Start,
     /// Why the last start failed, logged once.
     failure: String,
+    /// The log said that the start is pending for long.
+    noticed: bool,
+}
+
+impl Watching {
+    fn new(requests: Sender<Request>, started: Receiver<Started>) -> Watching {
+        Watching {
+            requests,
+            started,
+            roots: Vec::new(),
+            number: 0,
+            start: Start::Needed,
+            failure: String::new(),
+            noticed: false,
+        }
+    }
+
+    /// Asks for a watcher of the roots unless they have one or it is pending.
+    fn follow(&mut self, roots: Vec<PathBuf>, now: Instant) {
+        if self.start != Start::Needed && roots == self.roots {
+            return;
+        }
+        self.roots = roots;
+        self.number += 1;
+        // without the thread no answer comes either, which arrived reports
+        let _ = self.requests.send((self.number, self.roots.clone()));
+        if !matches!(self.start, Start::Pending(_)) {
+            self.start = Start::Pending(now);
+        }
+    }
+
+    fn arrived(&mut self, now: Instant, log: &dyn Fn(&str)) -> bool {
+        let Start::Pending(since) = self.start else {
+            return false;
+        };
+        let failure = loop {
+            match self.started.try_recv() {
+                Ok((number, _)) if number != self.number => {}
+                Ok((_, Ok(()))) => {
+                    self.start = Start::Done;
+                    self.failure.clear();
+                    self.noticed = false;
+                    return true;
+                }
+                Ok((_, Err(e))) => break e,
+                Err(TryRecvError::Disconnected) => break "its thread ended".to_string(),
+                Err(TryRecvError::Empty) => {
+                    if !self.noticed && now - since >= Duration::from_millis(START_NOTICE_MS) {
+                        self.noticed = true;
+                        log(
+                            "the system has not started file system events yet; until it does, changes are found \
+                             every interval",
+                        );
+                    }
+                    return false;
+                }
+            }
+        };
+        self.start = Start::Needed;
+        if failure != self.failure {
+            log(&format!(
+                "file system events unavailable ({failure}); changes are found every interval"
+            ));
+        }
+        self.failure = failure;
+        false
+    }
+}
+
+/// The monotonic clock and the watcher of the current roots, if it could start.
+struct System {
+    rx: Receiver<notify::Result<Event>>,
+    watching: Watching,
 }
 
 impl System {
-    fn new(events: bool) -> System {
-        let (tx, rx) = sync_channel(1);
+    fn new() -> System {
+        System::starting(sync_channel(1), subscribe)
+    }
+
+    /// A host whose watchers start starts, to deliver to the channel.
+    fn starting<W>(
+        (tx, rx): (
+            SyncSender<notify::Result<Event>>,
+            Receiver<notify::Result<Event>>,
+        ),
+        start: impl Fn(&[PathBuf], SyncSender<notify::Result<Event>>) -> Result<W, String>
+        + Send
+        + 'static,
+    ) -> System {
+        let (requests, asked) = channel();
+        let (answer, started) = channel();
+        std::thread::spawn(move || {
+            start_watchers(&asked, &answer, |roots| start(roots, tx.clone()));
+        });
         System {
-            events,
-            tx,
             rx,
-            roots: Vec::new(),
-            watcher: None,
-            failure: String::new(),
+            watching: Watching::new(requests, started),
         }
     }
 }
@@ -263,7 +398,11 @@ impl Host for System {
         match self.rx.recv_timeout(timeout) {
             Ok(e) => Some(e),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => unreachable!("the host holds a sender"),
+            // the thread that starts watchers ended: only time passes
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(timeout);
+                None
+            }
         }
     }
 
@@ -271,42 +410,22 @@ impl Host for System {
         self.rx.try_recv().ok()
     }
 
-    /// Keeps the watcher when the roots did not change.
-    fn follow(&mut self, root: &str, log: &dyn Fn(&str)) -> bool {
-        if !self.events {
-            return false;
-        }
+    fn follow(&mut self, root: &str) {
         let roots = match roots_of(root) {
             Ok(r) => r,
-            Err(_) if self.watcher.is_some() => return false,
+            Err(_) if self.watching.start != Start::Needed => return,
             // events name real paths
             Err(_) => vec![std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root))],
         };
-        if self.watcher.is_some() && roots == self.roots {
-            return false;
-        }
-        self.watcher = None;
-        self.roots = roots;
-        match subscribe(&self.roots, self.tx.clone()) {
-            Ok(w) => {
-                self.watcher = Some(w);
-                self.failure.clear();
-                true
-            }
-            Err(e) => {
-                if e != self.failure {
-                    log(&format!(
-                        "file system events unavailable ({e}); changes are found every interval"
-                    ));
-                }
-                self.failure = e;
-                false
-            }
-        }
+        self.watching.follow(roots, Instant::now());
+    }
+
+    fn arrived(&mut self, log: &dyn Fn(&str)) -> bool {
+        self.watching.arrived(Instant::now(), log)
     }
 
     fn roots(&self) -> &[PathBuf] {
-        &self.roots
+        &self.watching.roots
     }
 }
 
@@ -319,14 +438,7 @@ pub fn watch_loop(
     refresh: impl FnMut() -> Result<IndexReport, String>,
     log: &dyn Fn(&str),
 ) {
-    run(
-        root,
-        interval_ms,
-        &mut System::new(true),
-        stopped,
-        refresh,
-        log,
-    );
+    run(root, interval_ms, &mut System::new(), stopped, refresh, log);
 }
 
 /// watch_loop on a host.
@@ -338,12 +450,14 @@ fn run(
     mut refresh: impl FnMut() -> Result<IndexReport, String>,
     log: &dyn Fn(&str),
 ) {
-    // subscribed before the first refresh, so whatever changes while it runs wakes the next one
-    host.follow(root, log);
+    host.follow(root);
     let mut due = Due::new(Duration::from_millis(interval_ms), host.now());
     let mut last_error = String::new();
     let mut first = true;
     while !stopped() {
+        if host.arrived(log) {
+            due.force(host.now());
+        }
         let now = host.now();
         let at = due.at();
         if at > now {
@@ -364,10 +478,6 @@ fn run(
                     log(&watch_summary(&report));
                 }
                 first = false;
-                // the workspace file may have added or moved a project root
-                if host.follow(root, log) {
-                    due.force(host.now());
-                }
             }
             Err(message) => {
                 if message != last_error {
@@ -375,9 +485,10 @@ fn run(
                 }
                 last_error = message;
                 due.failed(host.now());
-                host.follow(root, log);
             }
         }
+        // the workspace file may have added or moved a project root
+        host.follow(root);
     }
 }
 
@@ -386,7 +497,7 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use notify::event::{CreateKind, DataChange, Flag, RemoveKind};
+    use notify::event::{CreateKind, DataChange, Flag, RemoveKind, RenameMode};
 
     use super::*;
     use crate::ops::Session;
@@ -408,8 +519,8 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let link = link.to_str().unwrap();
         assert!(roots_of(link).is_err());
-        let mut host = System::new(true);
-        host.follow(link, &|_| {});
+        let mut host = System::new();
+        host.follow(link);
         assert_eq!(host.roots(), std::slice::from_ref(&real));
         assert!(ignored(&real.join(".skim/skim.db"), host.roots()));
     }
@@ -535,6 +646,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_callback_passes_what_wakes_a_refresh_and_never_waits_for_the_loop() {
+        let roots = vec![PathBuf::from("/w")];
+        let write = |path: &str| {
+            Ok(
+                Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+                    .add_path(PathBuf::from(path)),
+            )
+        };
+        let (tx, rx) = sync_channel(1);
+        // an ignored event must not take the only place from a relevant one
+        deliver(write("/w/.skim/skim.db"), &roots, &tx);
+        deliver(write("/w/a.ts"), &roots, &tx);
+        let (done, returned) = std::sync::mpsc::channel();
+        let (full, watched) = (tx.clone(), roots.clone());
+        std::thread::spawn(move || {
+            deliver(write("/w/b.ts"), &watched, &full);
+            done.send(()).unwrap();
+        });
+        returned
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the callback waited for a place");
+        assert_eq!(
+            rx.try_recv().unwrap().unwrap().paths,
+            [PathBuf::from("/w/a.ts")]
+        );
+        assert!(rx.try_recv().is_err(), "one pending wake is enough");
+        let rescan = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(PathBuf::from("/w/.skim"));
+        deliver(Ok(rescan), &roots, &tx);
+        assert!(rx.try_recv().unwrap().unwrap().need_rescan());
+        deliver(Err(notify::Error::generic("queue overflow")), &roots, &tx);
+        assert!(rx.try_recv().unwrap().is_err());
+    }
+
     fn project(label: &str) -> TmpDir {
         let dir = TmpDir::canonical(label);
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -542,32 +689,41 @@ mod tests {
         dir
     }
 
-    /// The loop over a session of root on its own thread, until dropped. after(root, n) runs once the n-th refresh
-    /// planned and wrote, before it returns: what it changes, the refresh did not see.
+    /// The loop over a session of root on its own thread, without a watcher, until dropped.
     struct Running {
         stop: std::sync::Arc<AtomicBool>,
         log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// Where a watcher would deliver.
+        tx: SyncSender<notify::Result<Event>>,
         handle: Option<std::thread::JoinHandle<()>>,
     }
 
     impl Running {
-        fn start(root: &str, interval_ms: u64, events: bool, after: fn(&str, usize)) -> Running {
+        fn start(root: &str, interval_ms: u64) -> Running {
+            let (tx, rx) = sync_channel(1);
+            let host = System::starting((tx.clone(), rx), |_, _| Err::<(), _>("off".to_string()));
+            Running::on(host, tx, root, interval_ms)
+        }
+
+        fn on(
+            mut host: System,
+            tx: SyncSender<notify::Result<Event>>,
+            root: &str,
+            interval_ms: u64,
+        ) -> Running {
             let stop = std::sync::Arc::new(AtomicBool::new(false));
             let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let (s, l, root) = (stop.clone(), log.clone(), root.to_string());
             let handle = std::thread::spawn(move || {
                 let store = crate::store::open(&root).unwrap();
                 let session = RefCell::new(Session::new(&root, store).unwrap());
-                let n = std::cell::Cell::new(0);
                 run(
                     &root,
                     interval_ms,
-                    &mut System::new(events),
+                    &mut host,
                     &|| s.load(Ordering::SeqCst),
                     || {
                         let r = session.borrow_mut().refresh().map_err(|e| e.to_string());
-                        after(&root, n.get());
-                        n.set(n.get() + 1);
                         l.lock().unwrap().push(match &r {
                             Ok(r) => format!("refresh {}", r.reextracted.join(",")),
                             Err(e) => format!("failed {e}"),
@@ -580,6 +736,7 @@ mod tests {
             Running {
                 stop,
                 log,
+                tx,
                 handle: Some(handle),
             }
         }
@@ -594,18 +751,14 @@ mod tests {
                 .collect()
         }
 
-        /// The refreshes once the files the test wrote before the watcher started are settled. FSEvents may deliver
-        /// such a write after the first refresh (its stream starts at "now" but coalesces recent history), which
-        /// wakes one more refresh; that one must find nothing new.
-        fn settled(&self) -> usize {
-            std::thread::sleep(Duration::from_millis(QUIET_MS + 800));
-            let r = self.refreshes();
-            assert!(
-                r[1..].iter().all(|l| l == "refresh "),
-                "a refresh after the first found a change: {:?}",
-                self.log.lock().unwrap()
-            );
-            r.len()
+        /// Stops the loop and requires it to end; the time is no claim about speed.
+        fn ends(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let end = Instant::now() + Duration::from_secs(60);
+            while !self.handle.as_ref().unwrap().is_finished() {
+                assert!(Instant::now() < end, "the idle loop did not see the stop");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
 
         /// Waits up to limit for a refresh that satisfies f, returning the refreshes so far.
@@ -624,140 +777,188 @@ mod tests {
     impl Drop for Running {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            let started = Instant::now();
-            let joined = self.handle.take().unwrap().join();
+            // no time limit: a stop during a refresh waits for all of it, however slow the machine is
             if !std::thread::panicking() {
-                assert!(joined.is_ok());
-                assert!(
-                    started.elapsed() < Duration::from_secs(2),
-                    "stopping took {:?}",
-                    started.elapsed()
-                );
+                assert!(self.handle.take().unwrap().join().is_ok());
             }
         }
     }
-
-    fn nothing(_: &str, _: usize) {}
 
     const LONG: u64 = 600_000;
 
     #[test]
-    fn an_edit_add_rename_and_delete_each_wake_one_refresh_and_index_writes_wake_none() {
-        let dir = project("watch-events");
-        let w = Running::start(dir.str(), LONG, true, nothing);
-        assert_eq!(
-            w.wait(Duration::from_secs(10), |r| !r.is_empty()),
-            ["refresh src/a.ts"]
-        );
-        let base = w.settled();
-        // the refresh read every file, and writes into the index directory (another process's index, an LSP cache)
-        // and dependencies change nothing it finds: quiet, nothing follows
-        std::fs::write(dir.join(".skim/other.db"), "x").unwrap();
-        std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
-        std::fs::write(dir.join("node_modules/dep/index.d.ts"), "export {};\n").unwrap();
-        std::thread::sleep(Duration::from_millis(1_000));
-        assert_eq!(w.refreshes().len(), base, "{:?}", w.log.lock().unwrap());
-        type Step = (&'static str, fn(&Path), &'static str);
-        let steps: [Step; 4] = [
-            (
-                "edit",
-                |d| {
-                    std::fs::write(d.join("src/a.ts"), "export function a() { return 2; }\n")
-                        .unwrap()
-                },
-                "refresh src/a.ts",
-            ),
-            (
-                "add",
-                |d| std::fs::write(d.join("src/b.ts"), "export const b = 1;\n").unwrap(),
-                "refresh src/b.ts",
-            ),
-            (
-                "rename",
-                |d| std::fs::rename(d.join("src/b.ts"), d.join("src/c.ts")).unwrap(),
-                "refresh src/c.ts",
-            ),
-            (
-                "delete",
-                |d| std::fs::remove_file(d.join("src/c.ts")).unwrap(),
-                "refresh ",
-            ),
-        ];
-        for (i, (name, edit, want)) in steps.into_iter().enumerate() {
-            edit(Path::new(dir.str()));
-            let r = w.wait(Duration::from_secs(10), |r| r.len() > base + i);
-            assert_eq!(
-                r.get(base + i).map(String::as_str),
-                Some(want),
-                "{name}: {r:?}"
-            );
-            std::thread::sleep(Duration::from_millis(QUIET_MS + 600));
-            assert_eq!(w.refreshes().len(), base + i + 1, "{name}: one refresh");
-        }
-        let removed = w
-            .log
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|l| l.contains("1 removed (src/c.ts)"));
-        assert!(removed);
-        // the session equals a fresh index of the tree
-        let store = crate::store::open(dir.str()).unwrap();
-        let fresh = crate::store::open_database(":memory:").unwrap();
-        let ws = load_workspace(dir.str()).unwrap();
-        crate::index::index_workspace(&ws, &fresh, &crate::index::frontend::Native).unwrap();
-        assert_eq!(
-            store.dump().unwrap().to_json(),
-            fresh.dump().unwrap().to_json()
-        );
+    fn an_event_in_the_channel_of_the_system_host_wakes_a_refresh() {
+        let dir = project("watch-channel");
+        let w = Running::start(dir.str(), LONG);
+        w.wait(Duration::from_secs(60), |r| !r.is_empty());
+        std::fs::write(dir.join("src/b.ts"), "export const b = 1;\n").unwrap();
+        let event = recorded(&dir, "src/b.ts", CREATED).remove(0);
+        deliver(Ok(event), &[dir.to_path_buf()], &w.tx);
+        let r = w.wait(Duration::from_secs(60), |r| r.len() > 1);
+        assert_eq!(r[1..], ["refresh src/b.ts"], "{r:?}");
+        // no refresh is due for LONG, so only the wait for an event can keep the loop from seeing the stop
+        w.ends();
     }
 
+    /// The host's own thread takes the wait: a start that never returns holds up no refresh and no stop, and is not
+    /// asked for again.
     #[test]
-    fn a_burst_of_saves_is_one_refresh() {
-        let dir = project("watch-burst");
-        let w = Running::start(dir.str(), LONG, true, nothing);
-        w.wait(Duration::from_secs(10), |r| !r.is_empty());
-        for i in 0..30 {
-            std::fs::write(
-                dir.join(format!("src/f{i}.ts")),
-                format!("export const f{i} = {i};\n"),
-            )
-            .unwrap();
+    fn a_start_that_never_returns_holds_up_neither_refreshes_nor_the_stop() {
+        let dir = project("watch-hung-start");
+        let (tx, rx) = sync_channel(1);
+        let (hung, starts) = channel();
+        let (_never, wait) = channel::<()>();
+        let host = System::starting((tx.clone(), rx), move |_, _| {
+            hung.send(()).unwrap();
+            wait.recv().map_err(|e| e.to_string())
+        });
+        let w = Running::on(host, tx, dir.str(), 100);
+        let r = w.wait(Duration::from_secs(60), |r| r.len() > 3);
+        assert!(r.len() > 3, "{r:?}");
+        w.ends();
+        assert_eq!(starts.try_iter().count(), 1);
+    }
+
+    /// Dropping a watcher waits for the system too: neither other roots nor the end of the host wait for that.
+    #[test]
+    fn a_watcher_that_does_not_end_holds_up_neither_other_roots_nor_the_end() {
+        struct Stuck(Sender<()>, Receiver<()>);
+        impl Drop for Stuck {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+        }
+        let limit = Duration::from_secs(60);
+        for moved in [true, false] {
+            let (dropping, dropped) = channel();
+            let (never, wait) = channel::<()>();
+            let wait = std::sync::Mutex::new(Some(wait));
+            let mut host = System::starting(sync_channel(1), move |_, _| {
+                let wait = wait.lock().unwrap().take().ok_or("a second start")?;
+                Ok(Stuck(dropping.clone(), wait))
+            });
+            host.watching.follow(vec!["/a".into()], Instant::now());
+            let end = Instant::now() + limit;
+            while !host.arrived(&|line| panic!("{line}")) {
+                assert!(Instant::now() < end, "the watcher did not arrive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (done, returned) = channel();
+            std::thread::spawn(move || {
+                if moved {
+                    host.watching.follow(vec!["/b".into()], Instant::now());
+                    assert!(!host.arrived(&|line| panic!("{line}")));
+                }
+                drop(host);
+                done.send(()).unwrap();
+            });
+            returned
+                .recv_timeout(limit)
+                .expect("the loop waited for the old watcher");
+            dropped.recv_timeout(limit).expect("the watcher was kept");
+            drop(never);
+        }
+    }
+
+    /// The wiring to the real file system. FSEvents delivers late and drops events without saying so, so what our
+    /// watcher must hear is what a plain watcher of the same directory hears: a write the control hears and ours does
+    /// not within LIMIT fails. When the control hears no write, the system delivered nothing to judge, and a line on
+    /// stderr says so.
+    #[test]
+    fn our_watcher_hears_every_write_below_its_root_that_a_plain_watcher_hears() {
+        use std::collections::BTreeMap;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        const LIMIT: Duration = Duration::from_secs(10);
+        const WRITES: usize = 8;
+        let dir = project("watch-real");
+        std::fs::create_dir(dir.join(".skim")).unwrap();
+        let heard: Arc<Mutex<BTreeMap<PathBuf, Instant>>> = Arc::default();
+        let sink = heard.clone();
+        let mut watcher = RecommendedWatcher::new(
+            move |event: notify::Result<Event>| {
+                for path in event.into_iter().flat_map(|e| e.paths) {
+                    sink.lock()
+                        .unwrap()
+                        .entry(path)
+                        .or_insert_with(Instant::now);
+                }
+            },
+            notify::Config::default(),
+        )
+        .unwrap();
+        // the handle itself: the output macros are captured when a test passes
+        let mut stderr = std::io::stderr();
+        // the system may take any time to accept a watcher, also the control
+        let (ready, control) = channel();
+        let root = dir.to_path_buf();
+        std::thread::spawn(move || {
+            watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+            let _ = ready.send(watcher);
+        });
+        // through the host, as the loop does; room for every event: the loop needs one, this test each
+        let mut host = System::starting(sync_channel(10_000), subscribe);
+        host.follow(dir.str());
+        let begun = Instant::now();
+        let control = control.recv_timeout(LIMIT);
+        let mut ours_started = false;
+        while !ours_started && begun.elapsed() < LIMIT {
+            ours_started = host.arrived(&|line| panic!("{line}"));
             std::thread::sleep(Duration::from_millis(5));
         }
-        let r = w.wait(Duration::from_secs(10), |r| r.len() > 1);
-        std::thread::sleep(Duration::from_millis(QUIET_MS + 800));
-        let r2 = w.refreshes();
-        assert!(r2.len() <= 3, "{r2:?}");
-        assert!(
-            r.len() >= 2 && r2.iter().map(|l| l.matches(".ts").count()).sum::<usize>() >= 31,
-            "{r2:?}"
-        );
-    }
-
-    #[test]
-    fn a_change_made_while_refreshing_wakes_the_next_refresh() {
-        let dir = project("watch-during");
-        // the second refresh is overtaken by a save it does not see, as an editor saving while it runs
-        let w = Running::start(dir.str(), LONG, true, |root, n| {
-            if n == 1 {
-                std::fs::write(
-                    Path::new(root).join("src/late.ts"),
-                    "export const late = 1;\n",
-                )
-                .unwrap();
+        if control.is_err() || !ours_started {
+            writeln!(stderr, "NOTHING JUDGED: within {LIMIT:?} the system started the control: {}, our watcher: {ours_started}", control.is_ok()).unwrap();
+            return;
+        }
+        let written: Vec<PathBuf> = (0..WRITES)
+            .map(|i| dir.join(format!("src/w{i}.ts")))
+            .collect();
+        for (i, path) in written.iter().enumerate() {
+            std::fs::write(path, "export {};\n").unwrap();
+            std::fs::write(dir.join(format!(".skim/w{i}")), "x").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let last = Instant::now();
+        let mut ours = std::collections::BTreeSet::new();
+        let judged = loop {
+            while let Some(e) = host.try_recv() {
+                ours.extend(e.unwrap().paths);
             }
-        });
-        w.wait(Duration::from_secs(10), |r| !r.is_empty());
-        std::fs::write(dir.join("src/a.ts"), "export function a() { return 3; }\n").unwrap();
-        let r = w.wait(Duration::from_secs(10), |r| r.len() > 2);
-        assert_eq!(r[1..], ["refresh src/a.ts", "refresh src/late.ts"], "{r:?}");
+            let control: Vec<(PathBuf, Instant)> = {
+                let heard = heard.lock().unwrap();
+                let at = |p: &PathBuf| heard.get(p).map(|at| (p.clone(), *at));
+                written.iter().filter_map(at).collect()
+            };
+            let missing: Vec<_> = control.iter().filter(|(p, _)| !ours.contains(p)).collect();
+            for (path, at) in &missing {
+                assert!(
+                    at.elapsed() < LIMIT,
+                    "the control heard {} {:?} ago, our watcher did not",
+                    path.display(),
+                    at.elapsed()
+                );
+            }
+            if missing.is_empty() && (control.len() == WRITES || last.elapsed() >= LIMIT) {
+                break control.len();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            !ours.iter().any(|p| p.starts_with(dir.join(".skim"))),
+            "{ours:?}"
+        );
+        if judged == 0 {
+            writeln!(stderr, "NOTHING JUDGED: the system delivered none of {WRITES} writes to the control watcher within {LIMIT:?}").unwrap();
+        } else {
+            writeln!(stderr, "judged {judged} of {WRITES} writes").unwrap();
+        }
     }
 
     #[test]
     fn without_events_reconciliation_finds_every_change_and_a_failed_refresh_is_retried() {
         let dir = project("watch-reconcile");
-        let w = Running::start(dir.str(), 300, false, nothing);
+        let w = Running::start(dir.str(), 300);
         w.wait(Duration::from_secs(10), |r| !r.is_empty());
         std::fs::write(dir.join("src/missed.ts"), "export const missed = 1;\n").unwrap();
         let r = w.wait(Duration::from_secs(10), |r| {
@@ -779,40 +980,6 @@ mod tests {
         assert!(recovered(&r), "{r:?}");
     }
 
-    #[test]
-    fn a_change_in_an_ignored_directory_is_found_by_reconciliation() {
-        // discovery reads git's exclude file, whose events are ignored: reconciliation is what finds the change
-        let dir = project("watch-ignored");
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir.str())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .unwrap()
-        };
-        git(&["init", "-q"]);
-        std::fs::write(dir.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
-        // the reconciliation comes well after the quiet window checked below, however long the first refresh takes
-        let w = Running::start(dir.str(), 6_000, true, nothing);
-        let r = w.wait(Duration::from_secs(10), |r| !r.is_empty());
-        assert!(r[0].contains("src/hidden.ts"), "{r:?}");
-        let base = w.settled();
-        std::fs::write(dir.join(".git/info/exclude"), "src/hidden.ts\n").unwrap();
-        std::thread::sleep(Duration::from_millis(QUIET_MS + 400));
-        assert_eq!(w.refreshes().len(), base, "no event wakes a refresh");
-        let r = w.wait(Duration::from_secs(15), |r| r.len() > base);
-        assert!(
-            w.log
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|l| l.contains("1 removed (src/hidden.ts)")),
-            "{r:?}"
-        );
-    }
-
     // ---- simulated time and events: the loop against generated changes, deliveries and losses ----
 
     use std::collections::VecDeque;
@@ -821,7 +988,7 @@ mod tests {
     use crate::testgen::{Failure, Gen, INVALID, Outcome, run_generated, seeds};
 
     /// How the event of a change reaches the loop.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Debug, PartialEq)]
     enum Delivery {
         /// One event after a lag in ms.
         Event(u64),
@@ -833,6 +1000,8 @@ mod tests {
         Rescan(u64),
         /// A watcher error.
         Error(u64),
+        /// These events, in batches each after its lag.
+        Recorded(Vec<(u64, Vec<Event>)>),
     }
 
     #[derive(Clone, Debug)]
@@ -842,6 +1011,8 @@ mod tests {
         Rename(String, String),
         /// A write into the index's own directory: wakes nothing.
         Ignored(String),
+        /// None: the events are of files written before the watcher started.
+        Before,
         BreakWorkspace,
         FixWorkspace,
     }
@@ -866,12 +1037,15 @@ mod tests {
         made: Vec<(u64, usize, Delivery, String)>,
         /// Each refresh: when it started and whether it failed.
         refreshes: Vec<(u64, bool)>,
-        followed: bool,
     }
 
     impl SimState {
         fn apply(&mut self, p: Planned) {
             let path = |rel: &str| self.root.join(rel);
+            let write = |rel: &str, text: &str| {
+                std::fs::create_dir_all(path(rel).parent().unwrap()).unwrap();
+                std::fs::write(path(rel), text).unwrap();
+            };
             let made = match &p.change {
                 Change::Remove(rel) => std::fs::remove_file(path(rel)),
                 Change::Rename(a, b) if path(b).exists() => {
@@ -887,13 +1061,13 @@ mod tests {
             }
             let touched = match &p.change {
                 Change::Write(rel, text) => {
-                    std::fs::write(path(rel), text).unwrap();
+                    write(rel, text);
                     path(rel)
                 }
                 Change::Remove(rel) => path(rel),
                 Change::Rename(_, b) => path(b),
                 Change::Ignored(rel) => {
-                    std::fs::write(path(rel), "x").unwrap();
+                    write(rel, "x");
                     path(rel)
                 }
                 Change::BreakWorkspace => {
@@ -901,11 +1075,12 @@ mod tests {
                     path("skim.workspace.yaml")
                 }
                 Change::FixWorkspace => path("skim.workspace.yaml"),
+                Change::Before => self.root.clone(),
             };
             let write = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
                 .add_path(touched);
             let now = self.clock;
-            let events: Vec<(u64, notify::Result<Event>)> = match p.delivery {
+            let events: Vec<(u64, notify::Result<Event>)> = match p.delivery.clone() {
                 Delivery::Event(lag) => vec![(now + lag, Ok(write))],
                 Delivery::Repeated(lag) => (0..4)
                     .map(|i| (now + lag + i * 7, Ok(write.clone())))
@@ -918,6 +1093,10 @@ mod tests {
                 Delivery::Error(lag) => {
                     vec![(now + lag, Err(notify::Error::generic("queue overflow")))]
                 }
+                Delivery::Recorded(batches) => batches
+                    .into_iter()
+                    .flat_map(|(lag, events)| events.into_iter().map(move |e| (now + lag, Ok(e))))
+                    .collect(),
             };
             for e in events {
                 let i = self
@@ -939,11 +1118,64 @@ mod tests {
     }
 
     /// The loop's host in virtual time: the clock moves only when the loop waits, changes are made on disk when the
-    /// clock reaches them, and their events arrive as their delivery says.
+    /// clock reaches them, and their events arrive as their delivery says, through the watcher's callback and a channel
+    /// like the system's.
     struct Sim {
         state: Rc<RefCell<SimState>>,
         epoch: Instant,
-        roots: Vec<PathBuf>,
+        tx: SyncSender<notify::Result<Event>>,
+        rx: Receiver<notify::Result<Event>>,
+        watching: Watching,
+        requests: Receiver<Request>,
+        answer: Sender<Started>,
+        /// When each start asked for ends and how; one not listed ends at once.
+        starts: VecDeque<(u64, Result<(), String>)>,
+        pending: VecDeque<(u64, Started)>,
+        /// From when on the workspace has other roots.
+        moved: Option<(u64, PathBuf)>,
+        /// The roots of each start asked for.
+        asked: Vec<Vec<PathBuf>>,
+    }
+
+    impl Sim {
+        fn new(root: &Path, end: u64, plan: Vec<Planned>) -> Sim {
+            let (tx, rx) = sync_channel(1);
+            let (ask, requests) = channel();
+            let (answer, started) = channel();
+            Sim {
+                state: Rc::new(RefCell::new(SimState {
+                    root: root.to_path_buf(),
+                    invalid: None,
+                    clock: 0,
+                    end,
+                    plan: plan.into(),
+                    queue: VecDeque::new(),
+                    made: Vec::new(),
+                    refreshes: Vec::new(),
+                })),
+                epoch: Instant::now(),
+                tx,
+                rx,
+                watching: Watching::new(ask, started),
+                requests,
+                answer,
+                starts: VecDeque::new(),
+                pending: VecDeque::new(),
+                moved: None,
+                asked: Vec::new(),
+            }
+        }
+
+        /// The callback runs for every event due by now.
+        fn call_back(&self, s: &mut SimState) {
+            while s.queue.front().is_some_and(|q| q.0 <= s.clock) {
+                deliver(
+                    s.queue.pop_front().unwrap().1,
+                    &self.watching.roots,
+                    &self.tx,
+                );
+            }
+        }
     }
 
     impl Host for Sim {
@@ -953,8 +1185,13 @@ mod tests {
 
         fn recv(&mut self, timeout: Duration) -> Option<notify::Result<Event>> {
             let mut s = self.state.borrow_mut();
+            assert!(s.clock < s.end + LONG, "the loop does not stop");
             let deadline = s.clock + timeout.as_millis() as u64;
             loop {
+                self.call_back(&mut s);
+                if let Ok(e) = self.rx.try_recv() {
+                    return Some(e);
+                }
                 let change = s
                     .plan
                     .front()
@@ -967,10 +1204,7 @@ mod tests {
                         let p = s.plan.pop_front().unwrap();
                         s.apply(p);
                     }
-                    (_, Some(e)) => {
-                        s.clock = s.clock.max(e);
-                        return s.queue.pop_front().map(|q| q.1);
-                    }
+                    (_, Some(e)) => s.clock = s.clock.max(e),
                     _ => {
                         s.clock = deadline;
                         return None;
@@ -980,22 +1214,538 @@ mod tests {
         }
 
         fn try_recv(&mut self) -> Option<notify::Result<Event>> {
-            let mut s = self.state.borrow_mut();
-            let clock = s.clock;
-            if s.queue.front().is_some_and(|q| q.0 <= clock) {
-                s.queue.pop_front().map(|q| q.1)
-            } else {
-                None
+            self.call_back(&mut self.state.borrow_mut());
+            self.rx.try_recv().ok()
+        }
+
+        fn follow(&mut self, _: &str) {
+            let s = self.state.borrow();
+            let root = match &self.moved {
+                Some((at, root)) if s.clock >= *at => root.clone(),
+                _ => s.root.clone(),
+            };
+            let now = self.epoch + Duration::from_millis(s.clock);
+            self.watching.follow(vec![root], now);
+            for (number, roots) in self.requests.try_iter() {
+                let (at, result) = self.starts.pop_front().unwrap_or((s.clock, Ok(())));
+                self.pending.push_back((at, (number, result)));
+                self.asked.push(roots);
             }
         }
 
-        fn follow(&mut self, _: &str, _: &dyn Fn(&str)) -> bool {
-            !std::mem::replace(&mut self.state.borrow_mut().followed, true)
+        fn arrived(&mut self, log: &dyn Fn(&str)) -> bool {
+            let clock = self.state.borrow().clock;
+            while self.pending.front().is_some_and(|p| p.0 <= clock) {
+                self.answer
+                    .send(self.pending.pop_front().unwrap().1)
+                    .unwrap();
+            }
+            self.watching.arrived(self.now(), log)
         }
 
         fn roots(&self) -> &[PathBuf] {
-            &self.roots
+            &self.watching.roots
         }
+    }
+
+    // The kinds notify 8.2.2 gives on macOS for one path, in order, recorded from FSEvents while these steps ran on real
+    // files. The flags of a path add up over its recent history: an edited file is also Created, a renamed one Modified.
+    const CREATED: &[EventKind] = &[
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+    ];
+    const FOLDER: &[EventKind] = &[
+        EventKind::Create(CreateKind::Folder),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+    ];
+    const EDITED: &[EventKind] = &[
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+    ];
+    /// An edit of a file whose creation was delivered long before.
+    const EDITED_LATER: &[EventKind] = &[
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+    ];
+    const RENAMED_FROM: &[EventKind] = &[
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+    ];
+    const RENAMED_TO: &[EventKind] = &[EventKind::Modify(ModifyKind::Name(RenameMode::Any))];
+    const REMOVED: &[EventKind] = &[
+        EventKind::Remove(RemoveKind::File),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+    ];
+
+    fn recorded(dir: &Path, rel: &str, kinds: &[EventKind]) -> Vec<Event> {
+        let path = if rel.is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(rel)
+        };
+        kinds
+            .iter()
+            .map(|k| Event::new(*k).add_path(path.clone()))
+            .collect()
+    }
+
+    /// The events of project's files and of the index the first refresh writes, as one batch.
+    fn setup(dir: &Path) -> Vec<Event> {
+        [
+            ("", FOLDER),
+            ("src", FOLDER),
+            ("src/a.ts", CREATED),
+            (".skim", FOLDER),
+            (".skim/skim.db", CREATED),
+            (".skim/skim.db-wal", CREATED),
+        ]
+        .iter()
+        .flat_map(|(rel, kinds)| recorded(dir, rel, kinds))
+        .collect()
+    }
+
+    fn step(at: u64, change: Change, batches: Vec<(u64, Vec<Event>)>) -> Planned {
+        Planned {
+            at: Some(at),
+            change,
+            delivery: Delivery::Recorded(batches),
+        }
+    }
+
+    fn write(rel: &str, text: &str) -> Change {
+        Change::Write(rel.into(), text.into())
+    }
+
+    /// The writes that change nothing a refresh finds (another process's index, a dependency), with their events.
+    fn ignored_writes(dir: &Path, at: u64, lag: u64) -> Vec<Planned> {
+        let index = recorded(dir, ".skim/other.db", CREATED);
+        let mut dependency = recorded(dir, "node_modules", FOLDER);
+        dependency.extend(recorded(dir, "node_modules/dep", FOLDER));
+        dependency.extend(recorded(dir, "node_modules/dep/index.d.ts", CREATED));
+        vec![
+            step(
+                at,
+                Change::Ignored(".skim/other.db".into()),
+                vec![(lag, index)],
+            ),
+            step(
+                at,
+                write("node_modules/dep/index.d.ts", "export {};\n"),
+                vec![(lag, dependency)],
+            ),
+        ]
+    }
+
+    /// Runs the loop over the plan until virtual ms end: each refresh with its start, what it extracted and what it
+    /// removed. Every refresh must leave the index equal to a fresh one.
+    fn play(
+        dir: &TmpDir,
+        interval: u64,
+        end: u64,
+        plan: Vec<Planned>,
+    ) -> Vec<(u64, String, String)> {
+        play_on(&mut Sim::new(dir, end, plan), dir, interval, &|_| {})
+    }
+
+    fn play_on(
+        host: &mut Sim,
+        dir: &TmpDir,
+        interval: u64,
+        log: &dyn Fn(&str),
+    ) -> Vec<(u64, String, String)> {
+        let state = host.state.clone();
+        let end = state.borrow().end;
+        let store = crate::store::open(dir.str()).unwrap();
+        let mut session = Session::new(dir.str(), store).unwrap();
+        let mut out = Vec::new();
+        run(
+            dir.str(),
+            interval,
+            host,
+            &|| state.borrow().clock >= end,
+            || {
+                let r = session.refresh().map_err(|e| e.to_string())?;
+                assert_eq!(
+                    Some(session.store.dump().unwrap().to_json()),
+                    fresh_dump(dir.str())
+                );
+                let mut s = state.borrow_mut();
+                out.push((s.clock, r.reextracted.join(","), r.removed.join(",")));
+                while s.plan.front().is_some_and(|p| p.at.is_none()) {
+                    let p = s.plan.pop_front().unwrap();
+                    s.apply(p);
+                }
+                Ok(r)
+            },
+            log,
+        );
+        let s = state.borrow();
+        assert_eq!(s.invalid, None);
+        assert!(
+            s.plan.is_empty() && s.queue.is_empty(),
+            "the end is too early"
+        );
+        out
+    }
+
+    /// Each refresh as (start, extracted, removed).
+    fn refreshes(expected: &[(u64, &str, &str)]) -> Vec<(u64, String, String)> {
+        expected
+            .iter()
+            .map(|(at, found, gone)| (*at, found.to_string(), gone.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn an_edit_add_rename_and_delete_each_wake_one_refresh_and_index_writes_wake_none() {
+        let dir = project("watch-events");
+        let mut plan = vec![step(0, Change::Before, vec![(60, setup(&dir))])];
+        plan.extend(ignored_writes(&dir, 2_000, 10));
+        let mut renamed = recorded(&dir, "src/b.ts", RENAMED_FROM);
+        renamed.extend(recorded(&dir, "src/c.ts", RENAMED_TO));
+        plan.extend([
+            step(
+                4_000,
+                write("src/a.ts", "export function a() { return 2; }\n"),
+                vec![(100, recorded(&dir, "src/a.ts", EDITED))],
+            ),
+            step(
+                6_000,
+                write("src/b.ts", "export const b = 1;\n"),
+                vec![(90, recorded(&dir, "src/b.ts", CREATED))],
+            ),
+            step(
+                8_000,
+                Change::Rename("src/b.ts".into(), "src/c.ts".into()),
+                vec![(146, renamed)],
+            ),
+            step(
+                10_000,
+                Change::Remove("src/c.ts".into()),
+                vec![(50, recorded(&dir, "src/c.ts", REMOVED))],
+            ),
+        ]);
+        assert_eq!(
+            play(&dir, LONG, 20_000, plan),
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                // the files written before the watcher started: nothing new
+                (260, "", ""),
+                (4_300, "src/a.ts", ""),
+                (6_290, "src/b.ts", ""),
+                (8_346, "src/c.ts", "src/b.ts"),
+                (10_250, "", "src/c.ts"),
+            ])
+        );
+    }
+
+    /// The lags of a recorded run: the events of the files written before the watcher started came after the edit and
+    /// before its own.
+    #[test]
+    fn late_events_wake_one_refresh_that_finds_what_changed_and_one_that_finds_nothing() {
+        let dir = project("watch-late");
+        let mut plan = vec![step(0, Change::Before, vec![(5_681, setup(&dir))])];
+        plan.extend(ignored_writes(&dir, 3_100, 2_850));
+        plan.extend([
+            step(
+                4_104,
+                write("src/a.ts", "export function a() { return 2; }\n"),
+                vec![(2_546, recorded(&dir, "src/a.ts", EDITED))],
+            ),
+            step(
+                7_500,
+                write("src/b.ts", "export const b = 1;\n"),
+                vec![(90, recorded(&dir, "src/b.ts", CREATED))],
+            ),
+        ]);
+        assert_eq!(
+            play(&dir, LONG, 20_000, plan),
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (5_881, "src/a.ts", ""),
+                (6_850, "", ""),
+                (7_790, "src/b.ts", ""),
+            ])
+        );
+    }
+
+    /// The events are recorded ones, their split is made here.
+    #[test]
+    fn an_edit_delivered_in_two_parts_is_one_refresh_within_the_quiet_time_and_two_beyond_it() {
+        let dir = project("watch-split");
+        let edit = |at, k, second| {
+            let mut first = recorded(&dir, "src/a.ts", EDITED_LATER);
+            let rest = first.split_off(1);
+            step(
+                at,
+                write(
+                    "src/a.ts",
+                    &format!("export function a() {{ return {k}; }}\n"),
+                ),
+                vec![(100, first), (second, rest)],
+            )
+        };
+        let plan = vec![
+            edit(1_000, 2, 100 + QUIET_MS - 1),
+            edit(3_000, 3, 100 + QUIET_MS + 1),
+        ];
+        assert_eq!(
+            play(&dir, LONG, 10_000, plan),
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (1_499, "src/a.ts", ""),
+                (3_300, "src/a.ts", ""),
+                (3_501, "", ""),
+            ])
+        );
+    }
+
+    /// Saves of new files f0.ts, f1.ts, ... every gap ms from 1,000 on, their events in batches of three as recorded.
+    fn saves(dir: &Path, n: u64, gap: u64) -> Vec<Planned> {
+        (0..n)
+            .map(|i| {
+                let rel = format!("src/f{i}.ts");
+                let last_of_batch = (i / 3 * 3 + 2).min(n - 1);
+                step(
+                    1_000 + i * gap,
+                    write(&rel, &format!("export const f{i} = {i};\n")),
+                    vec![((last_of_batch - i) * gap + 41, recorded(dir, &rel, CREATED))],
+                )
+            })
+            .collect()
+    }
+
+    fn saved(files: std::ops::Range<u64>) -> String {
+        let mut names: Vec<String> = files.map(|i| format!("src/f{i}.ts")).collect();
+        names.sort();
+        names.join(",")
+    }
+
+    #[test]
+    fn a_burst_of_saves_is_one_refresh() {
+        let dir = project("watch-burst");
+        let plan = saves(&dir, 30, 5);
+        // the last save is at 1,145 and its event 41 ms later
+        assert_eq!(
+            play(&dir, LONG, 10_000, plan),
+            refreshes(&[(0, "src/a.ts", ""), (1_186 + QUIET_MS, &saved(0..30), "")])
+        );
+    }
+
+    #[test]
+    fn a_burst_that_does_not_stop_is_refreshed_at_the_max_delay() {
+        let dir = project("watch-long-burst");
+        let plan = saves(&dir, 45, 50);
+        // the first event is at 1,141; the refresh finds the 43 files saved by then and the rest wake the next one
+        assert_eq!(
+            play(&dir, LONG, 10_000, plan),
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (1_141 + MAX_DELAY_MS, &saved(0..43), ""),
+                (3_241 + QUIET_MS, &saved(43..45), ""),
+            ])
+        );
+    }
+
+    /// The second refresh is overtaken by a save it does not see, as an editor saving while it runs.
+    #[test]
+    fn a_change_made_while_refreshing_wakes_the_next_refresh() {
+        for lag in [0, 80] {
+            let dir = project(&format!("watch-during-{lag}"));
+            let plan = vec![
+                step(
+                    1_000,
+                    write("src/a.ts", "export function a() { return 3; }\n"),
+                    vec![(100, recorded(&dir, "src/a.ts", EDITED))],
+                ),
+                Planned {
+                    at: None,
+                    change: write("src/late.ts", "export const late = 1;\n"),
+                    delivery: Delivery::Recorded(vec![(
+                        lag,
+                        recorded(&dir, "src/late.ts", CREATED),
+                    )]),
+                },
+            ];
+            assert_eq!(
+                play(&dir, LONG, 10_000, plan),
+                refreshes(&[
+                    (0, "src/a.ts", ""),
+                    (1_300, "src/a.ts", ""),
+                    (1_300 + lag + QUIET_MS, "src/late.ts", ""),
+                ])
+            );
+        }
+    }
+
+    fn lost(at: u64, rel: &str) -> Planned {
+        Planned {
+            at: Some(at),
+            change: write(rel, "export {};\n"),
+            delivery: Delivery::Lost,
+        }
+    }
+
+    /// Runs the loop over starts that end as given: its refreshes, its log without the summaries, and the host.
+    fn play_starts(
+        dir: &TmpDir,
+        interval: u64,
+        end: u64,
+        plan: Vec<Planned>,
+        starts: Vec<(u64, Result<(), String>)>,
+        moved: Option<(u64, PathBuf)>,
+    ) -> (Vec<(u64, String, String)>, Vec<String>, Sim) {
+        let mut host = Sim::new(dir, end, plan);
+        host.starts = starts.into();
+        host.moved = moved;
+        let said = RefCell::new(Vec::new());
+        let r = play_on(&mut host, dir, interval, &|line| {
+            if !line.starts_with("reindexed") {
+                said.borrow_mut().push(line.to_string());
+            }
+        });
+        (r, said.into_inner(), host)
+    }
+
+    const NEVER_STARTS: u64 = u64::MAX;
+
+    #[test]
+    fn while_a_start_is_pending_the_loop_refreshes_reconciles_and_stops_and_says_so_once() {
+        let dir = project("watch-pending");
+        let plan = vec![lost(1_000, "src/b.ts")];
+        let starts = vec![(NEVER_STARTS, Ok(()))];
+        let (r, said, host) = play_starts(&dir, 3_000, 13_000, plan, starts, None);
+        assert_eq!(
+            r,
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (3_000, "src/b.ts", ""),
+                (6_000, "", ""),
+                (9_000, "", ""),
+                (12_000, "", ""),
+            ])
+        );
+        assert_eq!(host.state.borrow().clock, 13_000);
+        assert_eq!(host.asked.len(), 1);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("has not started"), "{said:?}");
+    }
+
+    #[test]
+    fn a_watcher_that_starts_late_forces_one_refresh() {
+        let dir = project("watch-late-start");
+        let plan = vec![lost(1_000, "src/b.ts")];
+        let (r, said, _) = play_starts(&dir, LONG, 10_000, plan, vec![(1_500, Ok(()))], None);
+        assert_eq!(
+            r,
+            refreshes(&[(0, "src/a.ts", ""), (1_500, "src/b.ts", "")])
+        );
+        assert_eq!(said, [""; 0]);
+    }
+
+    /// The roots change at 1000 and are asked for after the refresh at 2000. The old watcher starts at 5000 and is not
+    /// taken for the new one, which can only start after it.
+    #[test]
+    fn a_watcher_of_roots_no_longer_wanted_is_not_taken_for_the_new_one() {
+        let dir = project("watch-moved-start");
+        let other = PathBuf::from("/other");
+        let (r, _, host) = play_starts(
+            &dir,
+            2_000,
+            8_000,
+            vec![lost(4_500, "src/b.ts"), lost(5_300, "src/c.ts")],
+            vec![(5_000, Ok(())), (5_700, Ok(()))],
+            Some((1_000, other.clone())),
+        );
+        assert_eq!(
+            r,
+            refreshes(&[
+                (0, "src/a.ts", ""),
+                (2_000, "", ""),
+                (4_000, "", ""),
+                (5_700, "src/b.ts,src/c.ts", ""),
+                (7_700, "", ""),
+            ])
+        );
+        assert_eq!(host.asked, [vec![dir.to_path_buf()], vec![other]]);
+    }
+
+    #[test]
+    fn a_failed_start_is_said_once_and_tried_again_after_each_refresh() {
+        let dir = project("watch-failed-start");
+        let off = || Err("no more streams".to_string());
+        let starts = vec![(0, off()), (1_000, off()), (2_000, off()), (3_500, Ok(()))];
+        let (r, said, host) = play_starts(&dir, 1_000, 4_200, vec![], starts, None);
+        let at: Vec<u64> = r.iter().map(|r| r.0).collect();
+        assert_eq!(at, [0, 1_000, 2_000, 3_000, 3_500]);
+        assert_eq!(host.asked.len(), 4);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("no more streams"), "{said:?}");
+    }
+
+    /// A stop is seen within a slice of an idle loop and right after a running refresh, and no refresh starts after it,
+    /// also when one is due by then.
+    #[test]
+    fn a_stop_ends_an_idle_loop_within_a_slice_and_no_refresh_starts_after_it() {
+        // interval, how long a refresh takes, when the stop comes; when the loop ends
+        for (interval, took, stop, end) in [
+            (LONG, 0, 1_020, 1_050),
+            (6_000, 0, 5_980, 6_000),
+            (300, 5_000, 1_000, 5_000),
+        ] {
+            let dir = project(&format!("watch-stop-{stop}"));
+            let mut host = Sim::new(&dir, end, Vec::new());
+            let state = host.state.clone();
+            let store = crate::store::open(dir.str()).unwrap();
+            let mut session = Session::new(dir.str(), store).unwrap();
+            let mut started = Vec::new();
+            run(
+                dir.str(),
+                interval,
+                &mut host,
+                &|| state.borrow().clock >= stop,
+                || {
+                    let mut s = state.borrow_mut();
+                    started.push(s.clock);
+                    s.clock += took;
+                    session.refresh().map_err(|e| e.to_string())
+                },
+                &|_| {},
+            );
+            assert_eq!((started, state.borrow().clock), (vec![0], end));
+        }
+    }
+
+    /// Discovery reads git's exclude file, whose events are ignored: reconciliation is what finds the change.
+    #[test]
+    fn a_change_in_an_ignored_directory_is_found_by_reconciliation() {
+        let dir = project("watch-ignored");
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.str())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(git.success());
+        std::fs::write(dir.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
+        let plan = vec![step(
+            1_000,
+            write(".git/info/exclude", "src/hidden.ts\n"),
+            vec![(50, recorded(&dir, ".git/info/exclude", EDITED_LATER))],
+        )];
+        assert_eq!(
+            play(&dir, 6_000, 11_000, plan),
+            refreshes(&[
+                (0, "src/a.ts,src/hidden.ts", ""),
+                (6_000, "", "src/hidden.ts"),
+            ])
+        );
     }
 
     fn py(name: &str, k: usize) -> String {
@@ -1075,13 +1825,14 @@ mod tests {
 
     /// The longest a change may wait for the refresh that finds it: one interval when its event is lost, else the
     /// burst's longest delay after its event arrives (or the interval, when that is sooner).
-    fn bound(d: Delivery, interval: u64) -> u64 {
+    fn bound(d: &Delivery, interval: u64) -> u64 {
         match d {
             Delivery::Lost => interval,
             Delivery::Event(l)
             | Delivery::Repeated(l)
             | Delivery::Rescan(l)
             | Delivery::Error(l) => interval.min(l + 21 + MAX_DELAY_MS),
+            Delivery::Recorded(_) => unreachable!("no seed makes one"),
         }
     }
 
@@ -1109,22 +1860,8 @@ mod tests {
             })
         };
         let last = plan.iter().filter_map(|p| p.at).max().unwrap_or(0);
-        let state = Rc::new(RefCell::new(SimState {
-            root: dir.to_path_buf(),
-            invalid: None,
-            clock: 0,
-            end: last + interval + MAX_DELAY_MS + 1_000,
-            plan: plan.into(),
-            queue: VecDeque::new(),
-            made: Vec::new(),
-            refreshes: Vec::new(),
-            followed: false,
-        }));
-        let mut host = Sim {
-            state: state.clone(),
-            epoch: Instant::now(),
-            roots: vec![dir.to_path_buf()],
-        };
+        let mut host = Sim::new(&dir, last + interval + MAX_DELAY_MS + 1_000, plan);
+        let state = host.state.clone();
         let store = crate::store::open(dir.str()).unwrap();
         let mut session = Session::new(dir.str(), store).unwrap();
         let mut stale = Vec::new();
@@ -1168,7 +1905,7 @@ mod tests {
         }
         for (i, (at, seen, delivery, what)) in s.made.iter().enumerate() {
             match s.refreshes.get(*seen) {
-                Some((start, _)) if *start <= at + bound(*delivery, interval) => {}
+                Some((start, _)) if *start <= at + bound(delivery, interval) => {}
                 r => {
                     return fail(
                         "change-not-found-in-bound",

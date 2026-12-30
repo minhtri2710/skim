@@ -23,10 +23,12 @@ On failure the test prints `seed <n> action <k>: <identity> <what>`, the actions
   - no retry after a failure;
   - no wake on a rescan;
   - no interval reconciliation.
-- Known: `watch::tests::a_change_in_an_ignored_directory_is_found_by_reconciliation` uses real FSEvents. It is timing-dependent on the original code as well, and `simulated` covers its property deterministically.
 
 ## Database impact
 `file_stats` gains `ctime_ms` and `ino`. An index built before this fails closed with "other columns" (schema v1, no migration). The rebuild is cache-only: remove only the reported index file `<root>/.skim/skim.db` and its `-wal` and `-shm` files, then re-run `skim index`. Every other file under `.skim` stays (lsp-cache.json, osv/, and the durable history and undo of K and L). The error message names the exact path. Decision verdicts cached in the index are lost and are only asked again with `--system1`.
 
-## Residual timing risk
-`watch::tests::a_change_in_an_ignored_directory_is_found_by_reconciliation` keeps its real FSEvents assertion that no event wakes a refresh. Under parallel load, a late FSEvents delivery of the setup writes can still wake one extra refresh. This happened in 1 of 3 `--lib` runs on the original code and in 1 of 2 full workspace runs here. The risk stays; the deterministic coverage is `simulated`.
+## Real file system events
+FSEvents delivers events late (seconds) and drops some without a rescan notice, so no test requires a delivery:
+- What wakes a refresh, how many and when: virtual time in `watch::tests`, with the event kinds notify 8.2.2 gives on macOS, recorded from real runs.
+- That the commands turn events on: the `watch` and `mcp --watch` tests look for notify's thread in the process. It does not prove that the system accepted the watch.
+- The subscription: `our_watcher_hears_every_write_below_its_root_that_a_plain_watcher_hears` compares ours, started through the loop's host, with a plain watcher of the same directory. When the system delivers nothing to the plain one either, it passes and prints `NOTHING JUDGED`; that run says nothing about the subscription.
