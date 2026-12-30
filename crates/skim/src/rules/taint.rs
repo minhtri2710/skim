@@ -785,6 +785,7 @@ mod tests {
         let before = analysis_inputs(&store).unwrap();
         assert_eq!(before.len(), 2);
         let mut unread = Vec::new();
+        let mut callee = 0;
         for (t, rows) in [
             ("files", "path = 'app.py'"),
             ("symbols", "name = 'run' AND kind = 'function'"),
@@ -812,8 +813,14 @@ mod tests {
                     )
                     .unwrap();
                 assert!(n > 0, "{t} {rows}");
-                if analysis_inputs(&store).unwrap() == before {
+                let now = analysis_inputs(&store).unwrap();
+                if now == before {
                     unread.push(format!("{t}.{c}"));
+                }
+                // what decides whether a call is followed is in the digest of the caller's file too
+                if t == "symbols" && ["kind", "name", "file"].contains(&c.as_str()) {
+                    assert_ne!(now["app.py"], before["app.py"], "{c} of a callee");
+                    callee += 1;
                 }
                 store
                     .db
@@ -833,6 +840,7 @@ mod tests {
                 "edges.dependency_types",
             ]
         );
+        assert_eq!(callee, 3);
         assert_eq!(analysis_inputs(&store).unwrap(), before);
     }
 }
