@@ -299,6 +299,58 @@ fn settle(root: &Path) {
     }
 }
 
+/// A file edited just now is read again by every run, but that alone is no reason to write: each write makes the plans of
+/// the commands beside it stale. Once the file is old enough, one write makes it trusted.
+#[test]
+fn a_file_read_again_is_noted_once_it_can_be_trusted() {
+    let root = project("inc-young");
+    let db = root.join("skim.db").to_string_lossy().into_owned();
+    let store = open_database(&db).unwrap();
+    let other = open_database(&db).unwrap();
+    let core = root.join("src/core.ts");
+    // young however long the test takes
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    settle(&root);
+    set_time(&core, later);
+    index(&root, &store);
+    let writes = |what: &str, wanted: bool| {
+        let before = other.data_version().unwrap();
+        let report = index(&root, &store);
+        assert!(report.reextracted.is_empty(), "{what}");
+        assert_eq!(other.data_version().unwrap() != before, wanted, "{what}");
+    };
+    let stat_of = |store: &Store| {
+        let stats = store.list_file_stats().unwrap();
+        stats.into_iter().find(|s| s.path == "src/core.ts").unwrap()
+    };
+    writes("a young file", false);
+
+    // an edit that shows in nothing but the text
+    let read_at = stat_of(&store).checked_ms;
+    replace(&root, "src/core.ts", "n * 2", "n * 3");
+    set_time(&core, later);
+    let scratch = open_database(":memory:").unwrap();
+    index(&root, &scratch);
+    let mut stat = stat_of(&store);
+    let now = stat_of(&scratch);
+    (stat.ctime_ms, stat.ino) = (now.ctime_ms, now.ino);
+    assert_eq!((stat.size, stat.mtime_ms), (now.size, now.mtime_ms));
+    assert_eq!(stat.checked_ms, read_at);
+    store.upsert_file_stat(&stat).unwrap();
+    assert_eq!(index(&root, &store).reextracted, ["src/core.ts"]);
+    assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+
+    // read right after its last edit, which is long ago by now
+    settle(&root);
+    index(&root, &store);
+    let mut stat = stat_of(&store);
+    stat.checked_ms = stat.mtime_ms;
+    store.upsert_file_stat(&stat).unwrap();
+    writes("a file now old enough", true);
+    assert!(stat_of(&store).checked_ms > stat.checked_ms);
+    writes("a trusted file", false);
+}
+
 type Edit = fn(&Path);
 
 fn linked(label: &str) -> TmpDir {
