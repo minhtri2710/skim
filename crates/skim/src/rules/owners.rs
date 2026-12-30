@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::git::{GitError, Repo, git, repo_of};
+use crate::git::{GitError, Hardened, Repo, git, repo_of};
 use crate::store::SKIM_DIR;
 use crate::workspace::Workspace;
 use skim_core::js::{self, Object, Value};
@@ -213,70 +213,144 @@ impl<'w> Owners<'w> {
         if let Some(hit) = self.memo.lock().unwrap().get(file) {
             return Ok(hit.clone());
         }
-        let owner = self.compute(file)?;
-        self.memo
-            .lock()
-            .unwrap()
-            .insert(file.to_string(), owner.clone());
-        Ok(owner)
+        self.find(&[file])?;
+        Ok(self.memo.lock().unwrap().get(file).cloned().flatten())
     }
 
-    /// Computes the owners of many files at once (each blame is a git process); `of` then answers from the memo. A
-    /// file whose owner fails is left for `of` to report.
+    /// Finds the owners of many files at once (each blame is a git process); of then answers from the memo. A file
+    /// whose owner fails is left for of to report.
     pub fn prefetch(&self, files: &[&str]) {
+        let _ = self.find(files);
+    }
+
+    /// Puts the owners of files into the memo, blaming those no rule matches and no stored answer covers; the first
+    /// error.
+    fn find(&self, files: &[&str]) -> Result<(), String> {
         let mut todo: Vec<&str> = files.to_vec();
         todo.sort_unstable();
         todo.dedup();
+        let mut failed = None;
+        let mut blamed: Vec<(&str, String, String)> = Vec::new();
+        for file in todo {
+            let abs = match self.ws.abs_path(file) {
+                Ok(abs) => abs,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
+            let repo_path = self.repo_path(&abs);
+            let owner = match self.rule_of(&repo_path) {
+                Some(rule) => self.owner_by(rule),
+                None if self.repo.is_some() => {
+                    blamed.push((file, abs, repo_path));
+                    continue;
+                }
+                None => None,
+            };
+            self.memo.lock().unwrap().insert(file.to_string(), owner);
+        }
+        let Some(repo) = self.repo.as_ref().filter(|_| !blamed.is_empty()) else {
+            return failed.map_or(Ok(()), Err);
+        };
+        let paths: Vec<&str> = blamed.iter().map(|b| b.2.as_str()).collect();
+        let history = History::read(repo, &paths);
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
         let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::Mutex::new(failed);
+        let fresh = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for _ in 0..workers {
+            for _ in 0..workers.min(blamed.len()) {
                 scope.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(file) = todo.get(i) else { break };
-                        let _ = self.of(file);
+                        let Some((file, abs, repo_path)) = blamed.get(i) else {
+                            break;
+                        };
+                        let key = history.as_ref().and_then(|h| h.key(abs, repo_path));
+                        let stored = key.as_ref().and_then(|k| self.stored(repo_path, k));
+                        let owner = match stored {
+                            Some(owner) => Some(owner),
+                            None => match self.blame(repo, abs, repo_path) {
+                                Ok(owner) => {
+                                    // no owner may mean that git failed: the next time asks again
+                                    if let (Some(key), Some(o)) = (key, &owner)
+                                        && !o.is_unknown()
+                                    {
+                                        fresh.lock().unwrap().push((i, key, o.clone()));
+                                    }
+                                    owner
+                                }
+                                Err(e) => {
+                                    failed.lock().unwrap().get_or_insert(e);
+                                    continue;
+                                }
+                            },
+                        };
+                        self.memo.lock().unwrap().insert(file.to_string(), owner);
                     }
                 });
             }
         });
+        let fresh = fresh.into_inner().unwrap();
+        if !fresh.is_empty() {
+            self.remove_unread();
+            // read again: a commit or an edit made meanwhile may be in the answer and not in its key
+            let now = History::read(repo, &paths);
+            for (i, key, owner) in fresh {
+                let (_, abs, repo_path) = &blamed[i];
+                if now.as_ref().and_then(|h| h.key(abs, repo_path)).as_ref() == Some(&key) {
+                    self.keep(repo_path, &key, &owner)?;
+                }
+            }
+        }
+        failed.into_inner().unwrap().map_or(Ok(()), Err)
     }
 
-    fn compute(&self, file: &str) -> Result<Option<Owner>, String> {
-        let abs = self.ws.abs_path(file)?;
-        let repo_path = self.repo_path(&abs);
-        if let Some(rule) = self.rule_of(&repo_path) {
-            return Ok(self.owner_by(rule));
+    /// One file per path, so that commits do not pile them up.
+    fn stored_at(&self, repo_path: &str) -> std::path::PathBuf {
+        Path::new(&self.ws.root)
+            .join(SKIM_DIR)
+            .join("owners")
+            .join(format!("{}.owner", sha256_bytes(repo_path.as_bytes())))
+    }
+
+    /// Removes the answers that were stored under the text of their file, whatever its history: nothing reads them.
+    fn remove_unread(&self) {
+        let dir = Path::new(&self.ws.root).join(SKIM_DIR).join("owners");
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if skim_core::re!(r"^[0-9a-f]{64}\.json$").test(&e.file_name().to_string_lossy())
+                && e.file_type().is_ok_and(|t| t.is_file())
+            {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
-        match &self.repo {
-            Some(repo) => self.blame(repo, &abs, &repo_path),
-            None => Ok(None),
-        }
+    }
+
+    /// The stored owner of a file; None when there is none for this key, or it is torn or foreign.
+    fn stored(&self, repo_path: &str, key: &str) -> Option<Owner> {
+        let text = std::fs::read_to_string(self.stored_at(repo_path)).ok()?;
+        let v = js::parse_json(&text).ok()?;
+        let o = v.as_object()?;
+        (o.get("key")?.as_str()? == key).then(|| Owner::from_js(o.get("owner")?))?
+    }
+
+    fn keep(&self, repo_path: &str, key: &str, owner: &Owner) -> Result<(), String> {
+        let path = self.stored_at(repo_path);
+        crate::fsx::mkdir_all(path.parent().unwrap())?;
+        let mut o = Object::new();
+        o.insert("key".into(), Value::str(key));
+        o.insert("owner".into(), owner.to_js());
+        crate::fsx::write_atomic(
+            &path,
+            format!("{}\n", Value::Object(o).to_json()).as_bytes(),
+        )
+        .map_err(|e| crate::fsx::message(&e, "write", Some(&path)))
     }
 
     fn blame(&self, repo: &Repo, abs: &str, repo_path: &str) -> Result<Option<Owner>, String> {
-        let Ok(content) = std::fs::read(abs) else {
+        if !Path::new(abs).is_file() {
             return Ok(None);
-        };
-        // JS keyed the cache by the latin1 decoding of the bytes: the same bytes hash the same here
-        let latin1: String = content.iter().map(|&b| b as char).collect();
-        let key =
-            sha256_bytes(format!("{repo_path}\0{}", skim_core::model::sha256(&latin1)).as_bytes());
-        let cache_path = Path::new(&self.ws.root)
-            .join(SKIM_DIR)
-            .join("owners")
-            .join(format!("{key}.json"));
-        if let Ok(text) = std::fs::read_to_string(&cache_path) {
-            // a torn or foreign cache file is recomputed
-            match js::parse_json(&text) {
-                Ok(Value::Null) => return Ok(None),
-                Ok(v) => {
-                    if let Some(o) = Owner::from_js(&v) {
-                        return Ok(Some(o));
-                    }
-                }
-                Err(_) => {}
-            }
         }
         let out = match git(
             &repo.top,
@@ -332,18 +406,119 @@ impl<'w> Owners<'w> {
             }
         }
         lines.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| js::cmp_utf16(&a.0, &b.0)));
-        let owner = lines.first().map(|(name, n)| Owner {
+        Ok(lines.first().map(|(name, n)| Owner {
             owners: vec![name.clone()],
             source: "blame",
             detail: format!("{n} of {total} committed lines"),
+        }))
+    }
+}
+
+/// What a blame depends on besides the file: the commit, git and its configuration, and what gives commits other
+/// parents or authors other names.
+struct History {
+    /// Of everything together: the configuration may hold a token, so it has no digest of its own.
+    digest: String,
+    /// Per repo-relative path its git attributes, which decide how the file compares with the committed one.
+    attributes: HashMap<String, String>,
+}
+
+/// A path of another repository or none.
+fn is_outside(repo_path: &str) -> bool {
+    repo_path.starts_with("../")
+}
+
+impl History {
+    /// None when some of it cannot be read, or the configuration or the environment names a source that is not looked
+    /// up here: then no stored answer may be taken.
+    fn read(repo: &Repo, paths: &[&str]) -> Option<History> {
+        let paths: Vec<&str> = paths.iter().copied().filter(|p| !is_outside(p)).collect();
+        let mut variables: Vec<_> = std::env::vars_os()
+            .filter(|(k, _)| k.to_string_lossy().starts_with("GIT_"))
+            .collect();
+        variables.sort();
+        if paths.is_empty()
+            || variables
+                .iter()
+                .any(|(k, _)| k == "GIT_REPLACE_REF_BASE" || k == "GIT_SHALLOW_FILE")
+        {
+            return None;
+        }
+        let git = Hardened::new(&repo.top).ok()?;
+        let listed = format!("{}\0", paths.join("\0"));
+        let calls: [(&[&str], &str); 5] = [
+            (&["config", "--list", "-z", "--includes"], ""),
+            (
+                &[
+                    "rev-parse",
+                    "HEAD",
+                    "--git-path",
+                    "shallow",
+                    "--git-path",
+                    "info/grafts",
+                    "--git-path",
+                    "MERGE_HEAD",
+                ],
+                "",
+            ),
+            (&["for-each-ref", "refs/replace"], ""),
+            (&["version"], ""),
+            (&["check-attr", "-z", "-a", "--stdin"], &listed),
+        ];
+        let [config, at, replaced, version, listed] = std::thread::scope(|scope| {
+            calls
+                .map(|(args, stdin)| scope.spawn(|| git.git_with(args, &[], stdin.as_bytes()).ok()))
+                .map(|call| call.join().ok().flatten())
         });
-        crate::fsx::mkdir_all(cache_path.parent().unwrap())?;
-        let json = owner
-            .as_ref()
-            .map_or("null".to_string(), |o| o.to_js().to_json());
-        crate::fsx::write_atomic(&cache_path, format!("{json}\n").as_bytes())
-            .map_err(|e| crate::fsx::message(&e, "write", Some(&cache_path)))?;
-        Ok(owner)
+        let (config, at, listed) = (config?, at?, listed?);
+        if config.split('\0').any(|e| {
+            let key = e.split('\n').next().unwrap_or_default();
+            ["mailmap.file", "mailmap.blob", "blame.ignorerevsfile"].contains(&key)
+        }) {
+            return None;
+        }
+        let mut lines = at.lines();
+        let head = lines.next()?;
+        let files: Vec<&str> = lines.chain([".mailmap"]).collect();
+        if files.len() != 4 {
+            return None;
+        }
+        let mut contents = Vec::new();
+        for f in files {
+            let path = Path::new(&repo.top).join(f);
+            contents.push(match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_file() => Some(sha256_bytes(&std::fs::read(&path).ok()?)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                _ => return None,
+            });
+        }
+        let mut attributes: HashMap<String, String> = HashMap::new();
+        let fields: Vec<&str> = listed.split_terminator('\0').collect();
+        for f in fields.chunks(3) {
+            let [path, name, value] = f else { return None };
+            attributes
+                .entry(path.to_string())
+                .or_default()
+                .push_str(&format!("{name}={value}\0"));
+        }
+        let all = (config, head, replaced?, version?, contents, variables);
+        Some(History {
+            digest: sha256_bytes(format!("{all:?}").as_bytes()),
+            attributes,
+        })
+    }
+
+    /// The key of a file's stored answer; None when the file cannot be read, or a filter, a program of its own, decides
+    /// how it compares.
+    fn key(&self, abs: &str, repo_path: &str) -> Option<String> {
+        let attributes = self.attributes.get(repo_path).map_or("", String::as_str);
+        if is_outside(repo_path) || attributes.split('\0').any(|a| a.starts_with("filter=")) {
+            return None;
+        }
+        let content = sha256_bytes(&std::fs::read(abs).ok()?);
+        Some(sha256_bytes(
+            format!("{} {content} {attributes}", self.digest).as_bytes(),
+        ))
     }
 }
 
@@ -440,5 +615,115 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Whatever changes what git blame says while the file stays the same, the owner is that of a project without stored
+    /// answers; an answer that still holds is taken from the store.
+    #[test]
+    fn a_stored_owner_is_taken_only_while_the_history_says_the_same() {
+        let root = TmpDir::canonical("owners-history");
+        let dir = root.str().to_string();
+        let run = |args: &[&str]| git(&dir, args).unwrap().trim().to_string();
+        let put = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        let commit = |who: &str, more: &[&str]| {
+            let author = format!("{who} <{who}@x>");
+            run(&[&["commit", "-qa", "--author", &author], more].concat());
+        };
+        let ws = crate::workspace::load_workspace(&dir).unwrap();
+        let ask = || Owners::new(&ws).unwrap().of("a.py").unwrap();
+        let store = root.join(".skim/owners");
+        let same = |what: &str| {
+            let warm = ask();
+            let _ = std::fs::remove_dir_all(&store);
+            let cold = ask();
+            assert_eq!(warm, cold, "{what}");
+            cold.map_or(String::new(), |o| format!("{}, {}", o.owners[0], o.detail))
+        };
+        run(&["init", "-q"]);
+        for (k, v) in [("user.name", "Ann"), ("user.email", "Ann@x")] {
+            run(&["config", k, v]);
+        }
+        put("a.py", "a = 1\nb = 1\n");
+        run(&["add", "a.py"]);
+        assert_eq!(same("no commit yet"), "");
+        commit("Ann", &["-m", "chore: a"]);
+        assert_eq!(same("a first commit"), "Ann, 2 of 2 committed lines");
+        put("a.py", "a = 1\nb = 2\nc = 3\n");
+        assert_eq!(same("an edit"), "Ann, 1 of 1 committed lines");
+        commit("Bob", &["-m", "chore: b"]);
+        assert_eq!(same("the edit committed"), "Bob, 2 of 3 committed lines");
+        commit("Cid", &["--amend", "--no-edit"]);
+        assert_eq!(same("another author"), "Cid, 2 of 3 committed lines");
+
+        // an answer that holds is not asked for again
+        let stored = std::fs::read_dir(&store).unwrap().next().unwrap().unwrap();
+        let text = std::fs::read_to_string(stored.path()).unwrap();
+        std::fs::write(stored.path(), text.replace("Cid", "Stored")).unwrap();
+        assert_eq!(ask().unwrap().owners, ["Stored"]);
+        std::fs::remove_dir_all(&store).unwrap();
+
+        let head = run(&["rev-parse", "HEAD"]);
+        let (lf, crlf) = ("a = 1\nb = 2\nc = 3\n", "a = 1\r\nb = 2\r\nc = 3\r\n");
+        put("a.py", "a = 1\nb = 2\nc = 3\nd = 4\n");
+        run(&["add", "a.py"]);
+        let tree = run(&["write-tree"]);
+        let side = run(&["commit-tree", &tree, "-p", &head, "-m", "chore: side"]);
+        run(&["reset", "-q"]);
+        let merged = std::fs::read_to_string(root.join("a.py")).unwrap();
+        let line = format!("{head}\n");
+        put("map", "Dee <Dee@x> Cid <Cid@x>\n");
+        let blob = run(&["hash-object", "-w", "map"]);
+        put("ignored", &line);
+        // the text of the file, a file or a setting (name, value) that comes and goes, and whether answers are stored
+        for (text, name, value, kept) in [
+            (lf, ".mailmap", "Dee <Dee@x> Cid <Cid@x>\n", true),
+            (lf, ".git/shallow", &line, true),
+            (lf, ".git/info/grafts", &line, true),
+            (&merged, ".git/MERGE_HEAD", &format!("{side}\n"), true),
+            (crlf, ".gitattributes", "*.py text\n", true),
+            (crlf, ".git/info/attributes", "*.py text\n", true),
+            (crlf, "core.autocrlf", "true", true),
+            (lf, "mailmap.file", "map", false),
+            (lf, "mailmap.blob", &blob, false),
+            (lf, "blame.ignoreRevsFile", "ignored", false),
+        ] {
+            put("a.py", text);
+            let before = same(name);
+            let setting = !name.contains('/') && !name.starts_with('.');
+            if setting {
+                run(&["config", name, value]);
+            } else {
+                std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+                put(name, value);
+            }
+            assert_ne!(same(name), before, "{name} changes the answer");
+            assert_eq!(store.exists(), kept, "{name}");
+            if setting {
+                run(&["config", "--unset", name]);
+            } else {
+                std::fs::remove_file(root.join(name)).unwrap();
+            }
+            assert_eq!(same(name), before, "{name} is gone");
+        }
+        put("a.py", lf);
+        let before = same("before a replaced commit");
+        run(&["replace", "--graft", "HEAD"]);
+        assert_ne!(same("a replaced commit"), before);
+
+        // what a filter makes of the file is not known here
+        put(".gitattributes", "*.py filter=own\n");
+        same("a filter");
+        assert!(!store.exists());
+        std::fs::remove_file(root.join(".gitattributes")).unwrap();
+
+        // the names of answers whose key left out the history
+        std::fs::create_dir_all(&store).unwrap();
+        let old = format!("{}.json", "0".repeat(64));
+        for name in [&old, "notes.json"] {
+            std::fs::write(store.join(name), "null\n").unwrap();
+        }
+        ask();
+        assert!(!store.join(&old).exists() && store.join("notes.json").exists());
+        assert_eq!(std::fs::read_dir(&store).unwrap().count(), 2);
     }
 }

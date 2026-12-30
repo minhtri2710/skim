@@ -986,3 +986,52 @@ fn a_review_analyzes_a_file_once_for_both_revisions() {
         "the staged index takes over the base"
     );
 }
+
+/// A commit made while git blame runs is in its answer and not in what was read before: the answer is shown, not kept.
+#[test]
+fn an_owner_found_while_the_history_moves_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("app");
+    fx.commit_all();
+    let file = fx.root.join("src/ui/view.ts");
+    let more = std::fs::read_to_string(&file).unwrap() + &"// more\n".repeat(500);
+    std::fs::write(&file, more).unwrap();
+    let bin = fx.root.join(".skim/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    std::fs::write(
+        &git,
+        "#!/bin/sh\nPATH=\"$REAL_PATH\"\ncase \" $* \" in *\" blame \"*)\nif mkdir \"$ONCE\" 2>/dev/null; then\n\
+         git -c user.name=Bob -c user.email=b@t commit -qam 'chore: more'; : > \"$ONCE/done\"\nfi\n\
+         while [ ! -e \"$ONCE/done\" ]; do sleep 0.1; done;;\nesac\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let real = std::env::var("PATH").unwrap();
+    let path = format!("{}:{real}", bin.display());
+    let once = fx.root.join(".skim/once");
+    let plain = [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    ];
+    let check = |env: &[(&str, &str)]| {
+        skim_env(
+            &fx.root,
+            &["check", "--all", "--json"],
+            &[&plain[..], env].concat(),
+        )
+        .stdout
+    };
+    let during = check(&[
+        ("PATH", &path),
+        ("REAL_PATH", &real),
+        ("ONCE", once.to_str().unwrap()),
+    ]);
+    assert!(during.contains("Bob"), "{during}");
+    // back to the commit and the text the first answer was asked for
+    fx.git(&["reset", "-q", "--soft", "HEAD^"]);
+    let warm = check(&[]);
+    let _ = std::fs::remove_dir_all(fx.root.join(".skim/owners"));
+    assert_eq!(warm, check(&[]));
+    assert!(!warm.contains("Bob"));
+}
