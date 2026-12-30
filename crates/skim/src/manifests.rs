@@ -3,8 +3,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::npath;
+use crate::reads::Reads;
 use crate::workspace::Workspace;
 use skim_core::js::{self, Object, Value};
 
@@ -51,10 +53,18 @@ fn bundled_of(json: &Object) -> HashSet<String> {
 
 /// A JSON object file, or None when it is missing, unreadable, not JSON or not an object.
 pub fn read_json(path: &str) -> Option<Object> {
-    if !Path::new(path).exists() {
-        return None;
+    read_json_noting(path, None)
+}
+
+fn read_json_noting(path: &str, reads: Option<&Reads>) -> Option<Object> {
+    let text = crate::fsx::read_utf8(Path::new(path)).ok();
+    if let Some(r) = reads {
+        match &text {
+            Some(t) => r.text(path, t),
+            None => r.missing(path),
+        }
     }
-    let text = crate::fsx::read_utf8(Path::new(path)).ok()?;
+    let text = text?;
     match js::parse_json(&text).ok()? {
         Value::Object(o) => Some(o),
         _ => None,
@@ -71,6 +81,7 @@ pub struct ManifestIndex<'w> {
     ws: &'w Workspace,
     manifests: RefCell<HashMap<String, Option<Manifest>>>,
     installed: RefCell<HashMap<String, Option<Installed>>>,
+    reads: Option<Arc<Reads>>,
 }
 
 impl<'w> ManifestIndex<'w> {
@@ -79,7 +90,14 @@ impl<'w> ManifestIndex<'w> {
             ws,
             manifests: RefCell::new(HashMap::new()),
             installed: RefCell::new(HashMap::new()),
+            reads: None,
         }
+    }
+
+    /// Notes the manifests manifest_of reads.
+    pub fn noting(mut self, reads: Arc<Reads>) -> Self {
+        self.reads = Some(reads);
+        self
     }
 
     /// Directories from the file's directory up to and including the bound.
@@ -117,7 +135,7 @@ impl<'w> ManifestIndex<'w> {
         for dir in self.ancestors(file)? {
             if !self.manifests.borrow().contains_key(&dir) {
                 let pj = npath::join(&[&dir, "package.json"]);
-                let m = read_json(&pj).map(|json| Manifest {
+                let m = read_json_noting(&pj, self.reads.as_deref()).map(|json| Manifest {
                     path: npath::relative(&self.ws.root, &pj),
                     dependencies: keys_of(&json, "dependencies"),
                     dev_dependencies: keys_of(&json, "devDependencies"),

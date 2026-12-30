@@ -30,6 +30,7 @@ use super::resolver::{self, RawPackageJsonFlags};
 use super::tslibs::{self, LIB_DIR};
 use crate::lang::language_of;
 use crate::npath;
+use crate::reads::Reads;
 use crate::workspace::WorkspaceProject;
 use skim_core::keys;
 use skim_core::sort::sort_by;
@@ -45,15 +46,12 @@ fn lib_name(path: &str) -> Option<&str> {
         .filter(|n| !n.is_empty() && !n.contains('/'))
 }
 
-/// The file system of the programs: the process's, with the embedded library files in LIB_DIR. Records the sha256 of
-/// each file it reads as fsx::read_utf8 reads it, so facts can be bound to the text they come from.
+/// The file system of the programs: the process's, with the embedded library files in LIB_DIR. Notes each file it reads
+/// as fsx::read_utf8 reads it, and what it does not find, so facts can be bound to the texts they come from.
 struct LibFs {
     os: &'static dyn FS,
-    read: Arc<Mutex<HashMap<String, String>>>,
+    reads: Arc<Reads>,
 }
-
-/// What LibFs records for a file read twice with different texts: no content hash is this.
-const REREAD_CHANGED: &str = "changed while read";
 
 impl FS for LibFs {
     fn use_case_sensitive_file_names(&self) -> bool {
@@ -62,7 +60,14 @@ impl FS for LibFs {
     fn file_exists(&self, path: &str) -> bool {
         match lib_name(path) {
             Some(n) => tslibs::lib_text(n).is_some(),
-            None => !path.starts_with(LIB_DIR) && self.os.file_exists(path),
+            None if path.starts_with(LIB_DIR) => false,
+            None => {
+                let exists = self.os.file_exists(path);
+                if !exists {
+                    self.reads.missing(path);
+                }
+                exists
+            }
         }
     }
     fn read_file(&self, path: &str) -> Option<String> {
@@ -71,18 +76,11 @@ impl FS for LibFs {
             None if path.starts_with(LIB_DIR) || tspath::is_network_path(path) => None,
             // the bytes once, decoded as the os file system does
             None => {
-                let bytes = std::fs::read(path).ok()?;
-                let hash = skim_core::model::sha256(&String::from_utf8_lossy(&bytes));
-                let mut read = self.read.lock().unwrap();
-                match read.get(path) {
-                    Some(h) if *h != hash => {
-                        read.insert(path.to_string(), REREAD_CHANGED.to_string());
-                    }
-                    Some(_) => {}
-                    None => {
-                        read.insert(path.to_string(), hash);
-                    }
-                }
+                let Ok(bytes) = std::fs::read(path) else {
+                    self.reads.missing(path);
+                    return None;
+                };
+                self.reads.text(path, &String::from_utf8_lossy(&bytes));
                 Some(tsrs_vfs::internal::decode_bytes(bytes))
             }
         }
@@ -103,7 +101,11 @@ impl FS for LibFs {
         if path.starts_with(LIB_DIR) {
             return path == LIB_DIR;
         }
-        self.os.directory_exists(path)
+        let exists = self.os.directory_exists(path);
+        if !exists {
+            self.reads.missing_dir(path);
+        }
+        exists
     }
     fn get_accessible_entries(&self, path: &str) -> Entries {
         if path == LIB_DIR {
@@ -332,8 +334,10 @@ pub struct Project {
     /// Module resolvers outside the programs by config index (declared before host: they borrow it).
     resolvers: RefCell<HashMap<usize, Box<dyn Resolver>>>,
     host: Arc<Host>,
-    /// sha256 of each file the programs read, by absolute path (LibFs).
-    read: Arc<Mutex<HashMap<String, String>>>,
+    /// Declaration files among them that no config of a program lists: they count only where an import reaches them.
+    pub loose_files: Vec<String>,
+    /// What was read for this project.
+    pub reads: Arc<Reads>,
     parsed: Vec<(P<ParsedCommandLine>, Config)>,
     /// The index in parsed of each project file's config.
     owner: HashMap<String, usize>,
@@ -398,11 +402,11 @@ impl Project {
         let cwd = root.clone();
         let region = Region::new(1 << 20);
         let _scope = region.enter();
-        let read: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+        let reads = Arc::new(Reads::new(&root));
         let host = Arc::new(Host {
             fs: Arc::new(tsrs_vfs::cachedvfs::from(LibFs {
                 os: tsrs_vfs::osvfs::fs(),
-                read: Arc::clone(&read),
+                reads: Arc::clone(&reads),
             })),
             cwd: cwd.clone(),
             files: Mutex::default(),
@@ -434,7 +438,12 @@ impl Project {
             {
                 continue;
             }
-            let config = options::parse_tsconfig(&path, fs, &cwd, &npath::cwd())?;
+            // one that is gone by now is told as such
+            let config = options::parse_tsconfig(&path, fs, &cwd, &npath::cwd()).map_err(|e| {
+                crate::fsx::stat(std::path::Path::new(&path))
+                    .err()
+                    .unwrap_or(e)
+            })?;
             pending.extend(
                 config
                     .project_references
@@ -501,18 +510,24 @@ impl Project {
             }
         }
         // an import reaches a declaration file no config lists, and what it declares can be global
+        let mut loose_files = Vec::new();
         if !owners.is_empty() {
-            ambient.extend(known.iter().filter(|f| is_declaration(f)).cloned());
+            for f in known.iter().filter(|f| is_declaration(f)) {
+                if ambient.insert(f.clone()) {
+                    loose_files.push(f.clone());
+                }
+            }
+            loose_files.sort();
         }
         // the configs extend other configs (a sibling, a package's, one above the project): every file read so far is a
         // config or one it extends
         let mut outer_files: Vec<String> = Vec::new();
-        for abs in read.lock().unwrap().keys() {
-            match rel_path(abs) {
+        for (abs, _) in reads.texts() {
+            match rel_path(&abs) {
                 Some(rel) => {
                     ambient.insert(rel);
                 }
-                None => outer_files.push(abs.clone()),
+                None => outer_files.push(abs),
             }
         }
         outer_files.sort();
@@ -531,7 +546,8 @@ impl Project {
             outer_files,
             resolvers: RefCell::default(),
             host,
-            read,
+            loose_files,
+            reads,
             parsed,
             owner,
             programs: RefCell::default(),
@@ -661,12 +677,7 @@ impl Project {
     /// sha256 of a project file's text as fsx::read_utf8 reads it, from when the programs read it; None when they
     /// have not.
     pub fn source_hash(&self, file: &str) -> Result<Option<String>, String> {
-        Ok(self
-            .read
-            .lock()
-            .unwrap()
-            .get(&self.abs_path(file)?)
-            .cloned())
+        Ok(self.reads.hash(&self.abs_path(file)?))
     }
 
     pub fn source_file(&self, file: &str) -> Result<P<SourceFile>, String> {

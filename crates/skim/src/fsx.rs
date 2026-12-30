@@ -39,6 +39,11 @@ pub fn message(e: &io::Error, syscall: &str, path: Option<&Path>) -> String {
     }
 }
 
+/// Whether the text of an error, as message makes it, says that a file or a directory on its way is not there.
+pub fn is_gone(message: &str) -> bool {
+    message.starts_with("ENOENT: ") || message.starts_with("ENOTDIR: ")
+}
+
 /// readFileSync(path, "utf8"): invalid UTF-8 becomes U+FFFD; a BOM is kept.
 pub fn read_utf8(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| {

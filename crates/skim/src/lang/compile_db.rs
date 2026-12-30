@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::npath;
+use crate::reads::Reads;
 use skim_core::js;
 use skim_core::js::Value;
 
@@ -72,15 +73,31 @@ pub const FILES: &[&str] = &["compile_commands.json", "build/compile_commands.js
 
 /// The compile database of a project directory, empty when it has none. An unreadable file is a caveat.
 pub fn load(root: &str, prefix: &str) -> CompileDb {
-    let Some(rel) = FILES
-        .iter()
-        .find(|f| std::path::Path::new(&npath::join(&[root, f])).is_file())
-    else {
+    load_noting(root, prefix, None)
+}
+
+/// load, noting in reads what it reads and does not find.
+pub fn load_noting(root: &str, prefix: &str, reads: Option<&Reads>) -> CompileDb {
+    let Some(rel) = FILES.iter().find(|f| {
+        let abs = npath::join(&[root, f]);
+        let found = std::path::Path::new(&abs).is_file();
+        if let Some(r) = reads.filter(|_| !found) {
+            r.missing(&abs);
+        }
+        found
+    }) else {
         return CompileDb::default();
     };
     let abs = npath::join(&[root, rel]);
     let name = format!("{prefix}{rel}");
-    match crate::fsx::read_utf8(std::path::Path::new(&abs)) {
+    let text = crate::fsx::read_utf8(std::path::Path::new(&abs));
+    if let Some(r) = reads {
+        match &text {
+            Ok(t) => r.text(&abs, t),
+            Err(_) => r.missing(&abs),
+        }
+    }
+    match text {
         Ok(text) => CompileDb::parse(&text, &name, root, prefix),
         Err(e) => CompileDb {
             units: HashMap::new(),

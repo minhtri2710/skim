@@ -473,11 +473,7 @@ pub fn resolves_anew(dependency: &str, listed: &HashSet<&str>) -> bool {
 /// workspace); None for a file that really is in there. A project can itself lie in node_modules, so its own files are
 /// judged by their path in it.
 fn dependency_on(p: &Project, file_name: &str) -> Option<String> {
-    let in_node_modules = |f: &str| {
-        let rel = p.rel_path(f);
-        let path = rel.as_deref().unwrap_or(f);
-        path.split('/').any(|s| s == "node_modules")
-    };
+    let in_node_modules = |f: &str| p.reads.in_node_modules(f);
     let mut file = file_name.to_string();
     if in_node_modules(&file) {
         file = p.fs().realpath(&file);

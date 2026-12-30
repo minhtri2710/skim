@@ -575,43 +575,61 @@ fn a_file_an_import_leads_to_is_an_input() {
     }
 }
 
-/// The same for a file of another project of the workspace.
+/// The same for a file of another project of the workspace, by a relative path and through "paths", renames included.
 #[test]
 fn a_file_of_another_project_is_an_input() {
+    let mapped = FILES[0].1.replace(
+        "\"strict\":true",
+        "\"strict\":true,\"paths\":{\"@two/*\":[\"../two/*\"]}",
+    );
     for file in ["two/types/late.d.ts", "two/src/late.ts"] {
-        let root = TmpDir::canonical("inc-other-project");
-        let from = file.trim_end_matches(".ts").trim_end_matches(".d");
-        write(
-            &root,
-            "skim.workspace.yaml",
-            "projects: [{name: one, path: one}, {name: two, path: two}]\n",
-        );
-        write(&root, "one/tsconfig.json", FILES[0].1);
-        write(&root, "two/tsconfig.json", FILES[0].1);
-        write(&root, "two/src/own.ts", "export const own = 1;\n");
-        write(
-            &root,
-            "one/src/use.ts",
-            &format!(
-                "import {{ late }} from '../../{from}';\nexport function total(n: number) {{\n  return late(n);\n}}\n"
-            ),
-        );
-        let store = open_database(":memory:").unwrap();
-        for returns in [Some("number"), None, Some("string"), Some("number")] {
-            match returns {
-                Some(t) => write(
-                    &root,
-                    file,
-                    &format!("export declare function late(n: number): {t};\n"),
-                ),
-                None => std::fs::remove_file(root.join(file)).unwrap(),
-            }
-            index(&root, &store);
-            assert_eq!(
-                store.dump().unwrap().to_json(),
-                fresh_dump(&root),
-                "{file}: late returns {returns:?}"
+        for (config, base) in [(FILES[0].1, "../../two/"), (mapped.as_str(), "@two/")] {
+            let root = TmpDir::canonical("inc-other-project");
+            let name = file.trim_end_matches(".ts").trim_end_matches(".d");
+            let from = name.replacen("two/", base, 1);
+            write(
+                &root,
+                "skim.workspace.yaml",
+                "projects: [{name: one, path: one}, {name: two, path: two}]\n",
             );
+            write(&root, "one/tsconfig.json", config);
+            write(&root, "two/tsconfig.json", FILES[0].1);
+            write(&root, "two/src/own.ts", "export const own = 1;\n");
+            write(
+                &root,
+                "one/src/use.ts",
+                &format!(
+                    "import {{ late }} from '{from}';\nexport function total(n: number) {{\n  return late(n);\n}}\n"
+                ),
+            );
+            let returning = |t: &str| format!("export declare function late(n: number): {t};\n");
+            write(&root, file, &returning("number"));
+            let store = open_database(":memory:").unwrap();
+            index(&root, &store);
+            let renamed = file.replace("late", "later");
+            let rename = |a: &str, b: &str| std::fs::rename(root.join(a), root.join(b)).unwrap();
+            let steps: [(&str, &dyn Fn()); 6] = [
+                ("rename", &|| rename(file, &renamed)),
+                ("rename back", &|| rename(&renamed, file)),
+                ("remove", &|| std::fs::remove_file(root.join(file)).unwrap()),
+                ("add", &|| write(&root, file, &returning("string"))),
+                ("edit", &|| write(&root, file, &returning("number"))),
+                ("nothing", &|| {}),
+            ];
+            for (what, step) in steps {
+                step();
+                let report = index(&root, &store);
+                assert_eq!(
+                    report.reextracted.contains(&"one/src/use.ts".to_string()),
+                    what != "nothing",
+                    "{from}: {what}"
+                );
+                assert_eq!(
+                    store.dump().unwrap().to_json(),
+                    fresh_dump(&root),
+                    "{from}: {what}"
+                );
+            }
         }
     }
 }
@@ -718,6 +736,12 @@ impl skim::index::ProjectFrontend for RacingProject<'_> {
     }
     fn outer_files(&self) -> Vec<String> {
         self.inner.outer_files()
+    }
+    fn loose_files(&self) -> Vec<String> {
+        self.inner.loose_files()
+    }
+    fn reads(&self) -> Option<&skim::reads::Reads> {
+        self.inner.reads()
     }
     fn imported_files(
         &mut self,
@@ -977,6 +1001,12 @@ impl skim::index::ProjectFrontend for SavingProject<'_> {
     fn outer_files(&self) -> Vec<String> {
         self.inner.outer_files()
     }
+    fn loose_files(&self) -> Vec<String> {
+        self.inner.loose_files()
+    }
+    fn reads(&self) -> Option<&skim::reads::Reads> {
+        self.inner.reads()
+    }
     fn imported_files(
         &mut self,
         f: &str,
@@ -1106,6 +1136,449 @@ fn a_file_saved_under_every_plan_keeps_the_previous_index() {
     assert_eq!(search_state(&store), searched);
     index(&root, &store);
     assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+}
+
+/// Does something to the workspace at one stage of a run: "listed" once the files are listed, "loaded" once the configs
+/// are read, "extract" once the keys are made, "emit" when the first facts are built, "extracted" when all are.
+struct Acting<'a> {
+    stage: &'a str,
+    act: &'a dyn Fn(u32),
+    /// Whether every plan does it, not only the first.
+    always: bool,
+    plans: std::cell::Cell<u32>,
+}
+
+impl Acting<'_> {
+    fn at(&self, stage: &str) {
+        let plan = self.plans.get();
+        if stage == self.stage && (self.always || plan == 1) {
+            (self.act)(plan);
+        }
+    }
+}
+
+struct ActingProject<'a> {
+    inner: Box<dyn skim::index::ProjectFrontend + 'a>,
+    acting: &'a Acting<'a>,
+}
+
+impl skim::index::ProjectFrontend for ActingProject<'_> {
+    fn is_project_file(&self, f: &str) -> bool {
+        self.inner.is_project_file(f)
+    }
+    fn ambient_files(&self) -> Vec<String> {
+        self.inner.ambient_files()
+    }
+    fn outer_files(&self) -> Vec<String> {
+        self.inner.outer_files()
+    }
+    fn loose_files(&self) -> Vec<String> {
+        self.inner.loose_files()
+    }
+    fn reads(&self) -> Option<&skim::reads::Reads> {
+        self.inner.reads()
+    }
+    fn imported_files(
+        &mut self,
+        f: &str,
+        l: &str,
+        t: &mut Option<String>,
+    ) -> Result<Vec<String>, String> {
+        self.inner.imported_files(f, l, t)
+    }
+    fn extract(
+        &mut self,
+        changed: &[String],
+        langs: &std::collections::HashMap<String, skim::lang::Lang>,
+        emit: &mut dyn FnMut(&str, skim::index::FileFacts) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.acting.at("extract");
+        let first = std::cell::Cell::new(true);
+        self.inner.extract(changed, langs, &mut |file, facts| {
+            if first.replace(false) {
+                self.acting.at("emit");
+            }
+            emit(file, facts)
+        })?;
+        self.acting.at("extracted");
+        Ok(())
+    }
+}
+
+impl skim::index::Frontends for Acting<'_> {
+    fn project<'a>(
+        &'a self,
+        ws: &'a skim::workspace::Workspace,
+        wp: &'a skim::workspace::WorkspaceProject,
+        files: &[String],
+    ) -> Result<Box<dyn skim::index::ProjectFrontend + 'a>, String> {
+        self.plans.set(self.plans.get() + 1);
+        self.at("listed");
+        let inner = Native.project(ws, wp, files)?;
+        self.at("loaded");
+        Ok(Box::new(ActingProject {
+            inner,
+            acting: self,
+        }))
+    }
+    fn resolve_lsp(
+        &self,
+        ws: &skim::workspace::Workspace,
+        store: &Store,
+        wp: &skim::workspace::WorkspaceProject,
+        cx: &skim::index::LspContext,
+        sites: &[skim::lsp::LspSite],
+    ) -> Result<skim::index::LspOutcome, String> {
+        Native.resolve_lsp(ws, store, wp, cx, sites)
+    }
+}
+
+/// Two actions in one run.
+struct Both<'a>(&'a Acting<'a>, &'a Acting<'a>);
+
+impl skim::index::Frontends for Both<'_> {
+    fn project<'a>(
+        &'a self,
+        ws: &'a skim::workspace::Workspace,
+        wp: &'a skim::workspace::WorkspaceProject,
+        files: &[String],
+    ) -> Result<Box<dyn skim::index::ProjectFrontend + 'a>, String> {
+        self.1.plans.set(self.1.plans.get() + 1);
+        self.1.at("listed");
+        let inner = self.0.project(ws, wp, files)?;
+        self.1.at("loaded");
+        Ok(Box::new(ActingProject {
+            inner,
+            acting: self.1,
+        }))
+    }
+    fn resolve_lsp(
+        &self,
+        ws: &skim::workspace::Workspace,
+        store: &Store,
+        wp: &skim::workspace::WorkspaceProject,
+        cx: &skim::index::LspContext,
+        sites: &[skim::lsp::LspSite],
+    ) -> Result<skim::index::LspOutcome, String> {
+        Native.resolve_lsp(ws, store, wp, cx, sites)
+    }
+}
+
+/// A file made, edited or removed at any stage of a run, and put back or not before it ends, leaves an index that is
+/// right or that the next run puts right.
+#[test]
+fn a_change_during_a_run_leaves_no_lasting_error() {
+    const TSC: &str = "{\"compilerOptions\":{\"strict\":false},\"include\":[\"src\"]}\n";
+    let texts: &[(&str, &str)] = &[
+        FILES[0],
+        FILES[1],
+        (
+            "src/use.ts",
+            "import { price } from './core';\nimport { late } from './late';\nimport { amb } from '../types/amb';\nexport function total(n: number) {\n  return [price(n), late(n), amb(n)];\n}\n",
+        ),
+        (
+            "types/amb.d.ts",
+            "export declare function amb(n: number): number;\n",
+        ),
+        ("pay.py", "def pay(n):\n    return n\n"),
+        (
+            "use.py",
+            "from pay import pay\ndef go(n):\n    return pay(n)\n",
+        ),
+    ];
+    let changes = [
+        (
+            "src/late.ts",
+            Some("export function late(n: number): string { return ''; }\n"),
+        ),
+        (
+            "src/core.ts",
+            Some("export function price(n: number): string { return ''; }\n"),
+        ),
+        ("src/core.ts", None),
+        (
+            "types/amb.d.ts",
+            Some("export declare function amb(n: number): string;\n"),
+        ),
+        ("tsconfig.json", Some(TSC)),
+        ("tsconfig.json", None),
+        ("pay.py", Some("class pay:\n    pass\n")),
+        ("pay.py", None),
+    ];
+    let set = |root: &Path, file: &str, text: Option<&str>| match text {
+        Some(t) => write(root, file, t),
+        None => {
+            let _ = std::fs::remove_file(root.join(file));
+        }
+    };
+    for (file, text) in changes {
+        let before = texts.iter().find(|(f, _)| *f == file).map(|(_, t)| *t);
+        for stage in ["listed", "loaded", "extract", "emit", "extracted"] {
+            for back in [false, true] {
+                let root = TmpDir::canonical("inc-during");
+                for (f, t) in texts {
+                    write(&root, f, t);
+                }
+                let store = open_database(":memory:").unwrap();
+                let act = |_| set(&root, file, text);
+                let fe = Acting {
+                    stage,
+                    act: &act,
+                    always: false,
+                    plans: 0.into(),
+                };
+                let ws = load_workspace(&root.to_string_lossy()).unwrap();
+                let told = format!("{file} {text:?} at {stage}, back {back}");
+                index_workspace(&ws, &store, &fe).unwrap_or_else(|e| panic!("{told}: {e}"));
+                if back {
+                    set(&root, file, before);
+                }
+                index(&root, &store);
+                assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root), "{told}");
+            }
+        }
+    }
+}
+
+/// A file that is changed and put back while a run reads it leaves nothing of the text in between.
+#[test]
+fn a_text_that_was_there_only_during_a_run_leaves_no_facts() {
+    for (file, during) in [
+        (
+            "src/core.ts",
+            "export function price(n: number): string { return ''; }\nexport const LIMIT = '';\nexport class Repo {}\n",
+        ),
+        ("pay.py", "class pay:\n    pass\n"),
+    ] {
+        let root = project("inc-between");
+        write(&root, "pay.py", "def pay(n):\n    return n\n");
+        write(
+            &root,
+            "use.py",
+            "from pay import pay\ndef go(n):\n    return pay(n)\n",
+        );
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        // only the importers are extracted, so no fact is made from the file itself
+        replace(&root, "src/mid.ts", "+ LIMIT", "- LIMIT");
+        replace(&root, "use.py", "pay(n)", "pay(n + 1)");
+        let act = |_| write(&root, file, during);
+        let fe = Acting {
+            stage: "extract",
+            act: &act,
+            always: false,
+            plans: 0.into(),
+        };
+        let back = |_| write(&root, file, &text);
+        let undo = Acting {
+            stage: "extracted",
+            act: &back,
+            always: false,
+            plans: 0.into(),
+        };
+        let both = Both(&fe, &undo);
+        let ws = load_workspace(&root.to_string_lossy()).unwrap();
+        index_workspace(&ws, &store, &both).unwrap();
+        assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root), "{file}");
+    }
+}
+
+/// What the compiler finds during a run and the keys were not made from leaves no lasting facts, though the files are
+/// as before when the run ends: a file that takes the place of the one an import names, a directory that is away, and a
+/// global declaration that is away while the configs are read.
+#[test]
+fn what_only_the_compiler_saw_leaves_no_lasting_facts() {
+    type Step = fn(&Path);
+    let cases: [(&str, [&str; 2], [Step; 2]); 3] = [
+        (
+            "before",
+            ["extract", "extracted"],
+            [
+                |r| {
+                    write(
+                        r,
+                        "types/amb.ts",
+                        "export function amb(n: number): string { return ''; }\n",
+                    )
+                },
+                |r| std::fs::remove_file(r.join("types/amb.ts")).unwrap(),
+            ],
+        ),
+        (
+            "directory",
+            ["extract", "extracted"],
+            [
+                |r| std::fs::rename(r.join("types"), r.join("away")).unwrap(),
+                |r| std::fs::rename(r.join("away"), r.join("types")).unwrap(),
+            ],
+        ),
+        (
+            "global",
+            ["listed", "loaded"],
+            [
+                |r| std::fs::rename(r.join("src/g.d.ts"), r.join("g.away")).unwrap(),
+                |r| std::fs::rename(r.join("g.away"), r.join("src/g.d.ts")).unwrap(),
+            ],
+        ),
+    ];
+    for (name, stages, steps) in cases {
+        let root = project(&format!("inc-saw-{name}"));
+        write(
+            &root,
+            "types/amb.d.ts",
+            "export declare function amb(n: number): number;\n",
+        );
+        write(&root, "src/g.d.ts", "declare const g: number;\n");
+        write(
+            &root,
+            "src/use.ts",
+            "import { price } from './core';\nimport { amb } from '../types/amb';\nexport function total(n: number) {\n  return [price(n), amb(n), g];\n}\n",
+        );
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        // use.ts is extracted again, but its imports are not resolved again
+        replace(&root, "src/core.ts", "return n * 2", "return String(n)");
+        replace(
+            &root,
+            "src/core.ts",
+            "(n: number): number",
+            "(n: number): string",
+        );
+        let (first, second) = (|_| steps[0](&root), |_| steps[1](&root));
+        let acting = |stage, act| Acting {
+            stage,
+            act,
+            always: false,
+            plans: 0.into(),
+        };
+        let (a, b) = (acting(stages[0], &first), acting(stages[1], &second));
+        let ws = load_workspace(&root.to_string_lossy()).unwrap();
+        index_workspace(&ws, &store, &Both(&a, &b)).unwrap();
+        index(&root, &store);
+        assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root), "{name}");
+    }
+}
+
+/// An API document that is changed while a run waits for the write lock, and put back after it, leaves no links of the
+/// text in between.
+#[test]
+fn a_document_changed_before_the_write_leaves_no_links() {
+    let root = linked("inc-doc");
+    let db = root.join("skim.db").to_string_lossy().into_owned();
+    let store = open_database(&db).unwrap();
+    index(&root, &store);
+    replace(&root, "src/core.ts", "n * 2", "n * 30");
+    // no other young file makes the next run write
+    settle(&root);
+    let writer = std::cell::RefCell::new(None);
+    let act = |_| {
+        let other = open_database(&db).unwrap();
+        other.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let root = root.to_path_buf();
+        *writer.borrow_mut() = Some(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            write(&root, "openapi.yaml", &API.replace("/payments", "/pay"));
+            other.db.execute_batch("ROLLBACK").unwrap();
+        }));
+    };
+    let fe = Acting {
+        stage: "extracted",
+        act: &act,
+        always: false,
+        plans: 0.into(),
+    };
+    let ws = load_workspace(&root.to_string_lossy()).unwrap();
+    index_workspace(&ws, &store, &fe).unwrap();
+    writer.take().unwrap().join().unwrap();
+    write(&root, "openapi.yaml", API);
+    index(&root, &store);
+    assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+}
+
+/// A file a key names that has another text under every plan is never written, and the earlier index stays.
+#[test]
+fn an_input_changed_under_every_plan_keeps_the_previous_index() {
+    let root = project("inc-restless");
+    let store = open_database(":memory:").unwrap();
+    index(&root, &store);
+    let before = store.dump().unwrap().to_json();
+    replace(&root, "src/top.ts", "total(n)", "total(n + 1)");
+    let act = |plan| {
+        let text = format!(
+            "export const LIMIT = {plan};\nexport const price = (n: number) => n;\nexport class Repo {{ find(id: string) {{ return id; }} }}\n"
+        );
+        write(&root, "src/core.ts", &text);
+    };
+    let fe = Acting {
+        stage: "extract",
+        act: &act,
+        always: true,
+        plans: 0.into(),
+    };
+    let ws = load_workspace(&root.to_string_lossy()).unwrap();
+    let err = index_workspace(&ws, &store, &fe).unwrap_err();
+    assert!(err.contains("changed under 8 plans"), "{err}");
+    assert_eq!(store.dump().unwrap().to_json(), before);
+    index(&root, &store);
+    assert_eq!(store.dump().unwrap().to_json(), fresh_dump(&root));
+}
+
+/// Files the compiler reads though no listing or no key names them do not make a plan fail: it is made at most twice,
+/// and once when they are old.
+#[test]
+fn files_no_key_names_do_not_hold_up_a_run() {
+    let root = TmpDir::canonical("inc-unnamed");
+    write(
+        &root,
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"module\":\"esnext\",\"moduleResolution\":\"bundler\",\"typeRoots\":[\"./roots\"]},\"include\":[\"src\"]}\n",
+    );
+    write(&root, ".gitignore", "gen/\nroots/\nnode_modules\n");
+    write(&root, ".skim-rules.yaml", "exclude: ['^out/']\n");
+    git_init(&root);
+    write(
+        &root,
+        "src/use.ts",
+        "import { a } from '../gen/a';\nimport { b } from '../out/b';\nimport { c } from '@a/core';\nimport { d } from 'dep';\nimport { e } from './Case';\nimport { f } from './nowhere';\nexport const all = [a, b, c, d, e, f, typeof root];\n",
+    );
+    for (file, text) in [
+        ("gen/a.ts", "export const a = 1;\n"),
+        ("out/b.ts", "export const b = 1;\n"),
+        (
+            "packages/core/package.json",
+            "{\"name\":\"@a/core\",\"types\":\"c.ts\"}\n",
+        ),
+        ("packages/core/c.ts", "export const c = 1;\n"),
+        (
+            "node_modules/dep/index.d.ts",
+            "export declare const d: number;\n",
+        ),
+        ("src/case.ts", "export const e = 1;\n"),
+        ("roots/r/index.d.ts", "declare const root: number;\n"),
+    ] {
+        write(&root, file, text);
+    }
+    std::fs::create_dir_all(root.join("node_modules/@a")).unwrap();
+    let link = std::os::unix::fs::symlink::<&str, std::path::PathBuf>;
+    link("../../packages/core", root.join("node_modules/@a/core")).unwrap();
+    link("nothing.ts", root.join("src/dangling.ts")).unwrap();
+    let run = || {
+        let store = open_database(":memory:").unwrap();
+        let fe = Acting {
+            stage: "",
+            act: &|_| {},
+            always: false,
+            plans: 0.into(),
+        };
+        let ws = load_workspace(&root.to_string_lossy()).unwrap();
+        index_workspace(&ws, &store, &fe).unwrap();
+        assert!(index(&root, &store).reextracted.is_empty());
+        fe.plans.get()
+    };
+    assert!(run() <= 2);
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert_eq!(run(), 1);
 }
 
 /// A Python docstring is the string literal after the header: a comment after its closing quotes and the body after
@@ -1551,6 +2024,12 @@ impl skim::index::ProjectFrontend for FaultyProject<'_, '_> {
     fn outer_files(&self) -> Vec<String> {
         self.inner.outer_files()
     }
+    fn loose_files(&self) -> Vec<String> {
+        self.inner.loose_files()
+    }
+    fn reads(&self) -> Option<&skim::reads::Reads> {
+        self.inner.reads()
+    }
     fn imported_files(
         &mut self,
         f: &str,
@@ -1851,6 +2330,12 @@ fn extraction_does_not_hold_sqlite_write_lock() {
         }
         fn outer_files(&self) -> Vec<String> {
             self.inner.outer_files()
+        }
+        fn loose_files(&self) -> Vec<String> {
+            self.inner.loose_files()
+        }
+        fn reads(&self) -> Option<&skim::reads::Reads> {
+            self.inner.reads()
         }
         fn imported_files(
             &mut self,

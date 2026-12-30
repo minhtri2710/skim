@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{FileFacts, Frontends, LspContext, LspOutcome, ProjectFrontend};
 use crate::extract::calls::CallExtractor;
@@ -18,6 +19,7 @@ use crate::lang::sql::sql_file_facts;
 use crate::lang::syntax::SyntaxProject;
 use crate::lang::{self, Lang};
 use crate::manifests::ManifestIndex;
+use crate::reads::Reads;
 use crate::store::Store;
 use crate::workspace::{Workspace, WorkspaceProject};
 use crate::{fsx, lsp, npath};
@@ -52,9 +54,11 @@ impl NativeProject<'_> {
             let abs = Box::new(move |f: &str| root.join(&f[prefix.len()..]));
             self.syntax = Some(
                 SyntaxProject::new(&self.wp.prefix, &self.all, abs, Rc::clone(&self.catalog))
-                    .with_compile_db(crate::lang::compile_db::load(
+                    .noting(Arc::clone(&self.project.reads))
+                    .with_compile_db(crate::lang::compile_db::load_noting(
                         &self.wp.root,
                         &self.wp.prefix,
+                        Some(&self.project.reads),
                     )),
             );
         }
@@ -77,6 +81,14 @@ impl ProjectFrontend for NativeProject<'_> {
 
     fn outer_files(&self) -> Vec<String> {
         self.project.outer_files.clone()
+    }
+
+    fn loose_files(&self) -> Vec<String> {
+        self.project.loose_files.clone()
+    }
+
+    fn reads(&self) -> Option<&Reads> {
+        Some(&self.project.reads)
     }
 
     fn imported_files(
@@ -234,11 +246,12 @@ impl Frontends for Native {
         wp: &'a WorkspaceProject,
         discovered: &[String],
     ) -> Result<Box<dyn ProjectFrontend + 'a>, String> {
+        let project = Project::load(wp, discovered)?;
         Ok(Box::new(NativeProject {
             ws,
             wp,
-            project: Project::load(wp, discovered)?,
-            manifests: ManifestIndex::new(ws),
+            manifests: ManifestIndex::new(ws).noting(Arc::clone(&project.reads)),
+            project,
             catalog: Rc::new(compile_catalog(&ws.config)),
             all: discovered
                 .iter()

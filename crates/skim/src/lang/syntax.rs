@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -23,6 +24,7 @@ use super::scope::{
 use super::specs::{LanguageSpec, try_spec};
 use super::tree::{self, Node};
 use crate::lsp::LspSite;
+use crate::reads::Reads;
 use skim_core::js;
 use skim_core::model::{
     DYNAMIC_MEMBER_ACCESS, EdgeFact, EffectFact, EntryPointFact, MODULE_NAME, Provenance, Range,
@@ -768,6 +770,7 @@ pub struct SyntaxProject {
     catalog: Rc<Catalog>,
     /// Build flags of C and C++ translation units, from compile_commands.json when the project has one.
     compile: super::compile_db::CompileDb,
+    reads: Option<Arc<Reads>>,
 }
 
 fn push_to(m: &mut HashMap<String, Vec<String>>, k: &str, v: String) {
@@ -807,7 +810,15 @@ impl SyntaxProject {
             abs_path,
             catalog,
             compile: super::compile_db::CompileDb::default(),
+            reads: None,
         }
+    }
+
+    /// Notes what is read. A file that is gone then reads as empty: whoever takes the facts has to compare the notes
+    /// with what it expects.
+    pub fn noting(mut self, reads: Arc<Reads>) -> Self {
+        self.reads = Some(reads);
+        self
     }
 
     /// Resolves C and C++ includes and preprocessor branches with the flags of a compile database.
@@ -857,7 +868,23 @@ impl SyntaxProject {
     }
 
     fn read(&self, file: &str) -> String {
-        crate::fsx::read_utf8(&(self.abs_path)(file)).unwrap_or_else(|e| panic!("{e}"))
+        let path = (self.abs_path)(file);
+        let text = crate::fsx::read_utf8(&path);
+        let Some(reads) = &self.reads else {
+            return text.unwrap_or_else(|e| panic!("{e}"));
+        };
+        let name = path.to_string_lossy();
+        match text {
+            Ok(t) => {
+                reads.text(&name, &t);
+                t
+            }
+            Err(e) if crate::fsx::is_gone(&e) => {
+                reads.missing(&name);
+                String::new()
+            }
+            Err(e) => panic!("{e}"),
+        }
     }
 
     fn file(&self, file: &str) -> Rc<ParsedFile> {

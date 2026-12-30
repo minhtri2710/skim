@@ -14,6 +14,7 @@ use crate::lang::{
 use crate::link::{Links, build_links, links_inputs_key};
 use crate::manifests::ManifestIndex;
 use crate::nav::files::not_indexed;
+use crate::reads::{self, Reads, touched_since};
 use crate::scan::conceal::{Concealer, Files, Learnt, policy, unread};
 use crate::store::search::doc_comment;
 use crate::store::{FileStat, OtherFile, SCHEMA_VERSION, Store, StoreError};
@@ -124,6 +125,10 @@ pub trait ProjectFrontend {
     fn ambient_files(&self) -> Vec<String>;
     /// Inputs of the programs outside the project (configs its configs extend) as sorted absolute paths.
     fn outer_files(&self) -> Vec<String>;
+    /// The declaration files among the ambient ones that no config of a program lists, sorted.
+    fn loose_files(&self) -> Vec<String>;
+    /// What was read for the project so far; None for a frontend that reads nothing.
+    fn reads(&self) -> Option<&Reads>;
     /// What a file imports: project files, and what extract::modules names besides them; text is the file's
     /// content when the indexer read it this run.
     fn imported_files(
@@ -195,8 +200,39 @@ struct ProjectPlan<'a> {
     stats: Vec<FileStat>,
     read: Vec<String>,
     keys: KeyGraph,
+    /// The hash of every text the keys name, by absolute path; empty for a file that could not be read.
+    named: BTreeMap<String, String>,
     /// The facts keys the files have now, given the interfaces extracted so far.
     facts_key: HashMap<String, String>,
+}
+
+impl ProjectPlan<'_> {
+    /// The files read that no key names and that were changed since a time in ms, or are gone: one can have been put
+    /// where an import looks after the keys were made. One that lay there before is a file no key ever names, such as
+    /// one of a typeRoots directory.
+    fn unnamed(&self, reads: &Reads, since: f64) -> BTreeMap<String, String> {
+        reads
+            .texts()
+            .into_iter()
+            .filter(|(path, _)| {
+                !self.named.contains_key(path)
+                    && !reads.in_node_modules(path)
+                    && touched_since(path, &self.wp.root, since)
+            })
+            .collect()
+    }
+}
+
+/// Names the text of a file in a key. One named with two texts is of no version of the workspace.
+fn name_text(named: &mut BTreeMap<String, String>, path: String, hash: &str) {
+    named
+        .entry(path)
+        .and_modify(|h| {
+            if h != hash {
+                *h = reads::CHANGED.to_string();
+            }
+        })
+        .or_insert_with(|| hash.to_string());
 }
 
 /// What decides whether a file's facts are current: the import graph with the hashes it is keyed by.
@@ -252,6 +288,8 @@ struct Stored {
 type PlanFrontends<'a> = Vec<Box<dyn ProjectFrontend + 'a>>;
 
 struct Plan<'a> {
+    /// When it was begun, in ms.
+    started: f64,
     projects: Vec<ProjectPlan<'a>>,
     removed: Vec<String>,
     stored: HashMap<String, FileStat>,
@@ -376,11 +414,12 @@ fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_millis() as f64)
 }
 
-/// Input outside the import graph that changes extraction results for every file of a project.
+/// Input outside the import graph that changes extraction results for every file of a project. The texts it names are
+/// added to named.
 fn global_salt(
     wp: &WorkspaceProject,
-    ambient: &[String],
-    outer_inputs: &[String],
+    frontend: &dyn ProjectFrontend,
+    named: &mut BTreeMap<String, String>,
     all: &[String],
     ws: &Workspace,
     manifests: &ManifestIndex,
@@ -396,9 +435,9 @@ fn global_salt(
         .map(|f| format!("{}{f}", wp.prefix));
     let syntax = all.iter().filter(|f| SYNTAX_SALT.test(f)).cloned();
     let mut inputs: Vec<String> = Vec::new();
-    for f in ambient
-        .iter()
-        .cloned()
+    for f in frontend
+        .ambient_files()
+        .into_iter()
         .chain(lockfiles)
         .chain(package_jsons)
         .chain(compile_dbs)
@@ -414,18 +453,26 @@ fn global_salt(
         .root_manifests(&wp.prefix)?
         .into_iter()
         .filter(|abs| ws.from_absolute(abs).is_none());
-    for abs in manifests_outside.chain(outer_inputs.iter().cloned()) {
-        let text = fsx::read_utf8(Path::new(&abs))?;
+    for abs in manifests_outside.chain(frontend.outer_files()) {
+        let hash = sha256(&fsx::read_utf8(Path::new(&abs))?);
         outer.push(format!(
             "[{},{}]",
             js::quote(&npath::relative(&ws.root, &abs)),
-            js::quote(&sha256(&text))
+            js::quote(&hash)
         ));
+        name_text(named, abs, &hash);
+    }
+    // whether a config lists a declaration file is read from the disk, not from the listing
+    let loose = frontend.loose_files();
+    if !loose.is_empty() {
+        outer.push(json_strings(&loose));
     }
     let mut hashed = Vec::new();
     for f in &inputs {
-        let text = fsx::read_utf8(Path::new(&wp.abs_path(&f[wp.prefix.len()..])))?;
-        hashed.push(format!("[{},{}]", js::quote(f), js::quote(&sha256(&text))));
+        let abs = wp.abs_path(&f[wp.prefix.len()..]);
+        let hash = sha256(&fsx::read_utf8(Path::new(&abs))?);
+        hashed.push(format!("[{},{}]", js::quote(f), js::quote(&hash)));
+        name_text(named, abs, &hash);
     }
     // LSP server identities are folded per language into each file's key node so changing one language's
     // server binary only invalidates files of that language, while keeping the empty slot in the global salt
@@ -471,14 +518,8 @@ fn plan_project<'a>(
     js::sort_strings(&mut files);
     let layout = PackageLayout::new(&all);
     let manifests = ManifestIndex::new(ws);
-    let salt = global_salt(
-        wp,
-        &frontend.ambient_files(),
-        &frontend.outer_files(),
-        &all,
-        ws,
-        &manifests,
-    )?;
+    let mut named = BTreeMap::new();
+    let salt = global_salt(wp, &*frontend, &mut named, &all, ws, &manifests)?;
     let deps_key = sha256(&format!(
         "[{},{},{}]",
         js::quote(&salt),
@@ -535,6 +576,7 @@ fn plan_project<'a>(
             }
             _ => Vec::new(),
         };
+        name_text(&mut named, abs, &hash);
         content_hashes.insert(file.clone(), hash);
         imports.insert(file.clone(), deps.clone());
         stats.push(FileStat {
@@ -615,9 +657,14 @@ fn plan_project<'a>(
         .filter(|d| modules::outside_file(d).is_some() || modules::is_unresolved_import(d))
         .collect();
     for &d in &outside {
-        let text = modules::outside_file(d)
-            .and_then(|f| fsx::read_utf8(Path::new(&outside_path(&wp.root, &wp.prefix, f))).ok());
-        let hash = text.map_or(String::new(), |t: String| sha256(&t));
+        let mut hash = String::new();
+        if let Some(f) = modules::outside_file(d) {
+            let abs = outside_path(&wp.root, &wp.prefix, f);
+            if let Ok(text) = fsx::read_utf8(Path::new(&abs)) {
+                hash = sha256(&text);
+            }
+            name_text(&mut named, abs, &hash);
+        }
         nodes.insert(d.clone(), hash.clone());
         interface.insert(d.clone(), hash);
     }
@@ -660,6 +707,7 @@ fn plan_project<'a>(
         stats,
         read,
         keys,
+        named,
         facts_key,
     };
     Ok((plan, frontend))
@@ -670,6 +718,7 @@ fn plan<'a>(
     store: &Store,
     fe: &'a dyn Frontends,
 ) -> Result<(Plan<'a>, PlanFrontends<'a>), String> {
+    let started = now_ms();
     let rows = store.list_files().map_err(se)?;
     let stored = Stored {
         merkle: rows
@@ -706,6 +755,7 @@ fn plan<'a>(
     others.extend(&env);
     let others = Others::of(ws, store, others)?;
     let plan = Plan {
+        started,
         projects,
         removed,
         stored: stored.stats,
@@ -1086,9 +1136,12 @@ pub fn read_current(
     store: &Store,
     fe: &dyn Frontends,
 ) -> Result<Option<IndexReport>, String> {
-    Ok(match plan_changes(ws, store, fe)? {
-        Planned::Clean(report) => Some(report),
-        Planned::Dirty(..) => None,
+    Ok(match plan_changes(ws, store, fe) {
+        Ok(Planned::Clean(report)) => Some(report),
+        Ok(Planned::Dirty(..)) => None,
+        // a listed file went away: something differs
+        Err(e) if fsx::is_gone(&e) => None,
+        Err(e) => return Err(e),
     })
 }
 
@@ -1099,6 +1152,9 @@ pub fn read_current(
 ///
 /// The plan is made in a read snapshot and only a plan that found a difference takes the write lock, in one
 /// transaction that starts by checking that no other connection committed since the plan (else it is made again).
+///
+/// It is made again, too, when a file it lists is gone, and when what was read is not what its keys name: facts of other
+/// texts under those keys would be taken for current by every later run.
 pub fn index_workspace(
     ws: &Workspace,
     store: &Store,
@@ -1106,17 +1162,26 @@ pub fn index_workspace(
 ) -> Result<IndexReport, String> {
     // what an earlier run had to leave
     store.remove_old_pages();
-    for _ in 0..PLAN_ATTEMPTS {
-        match plan_changes(ws, store, fe)? {
+    let mut gone = None;
+    let mut unnamed = Unnamed::new();
+    for attempt in 1..=PLAN_ATTEMPTS {
+        let done = plan_changes(ws, store, fe).and_then(|planned| match planned {
             Planned::Clean(report) => {
                 look_at_revisions(ws, store, None)?;
-                return Ok(report);
+                Ok(Some(report))
             }
             Planned::Dirty(p, frontends, version) => {
-                if let Some(report) = write_plan(ws, store, fe, p, frontends, version)? {
-                    return Ok(report);
-                }
+                write_plan(ws, store, fe, p, frontends, version, &mut unnamed)
             }
+        });
+        match done {
+            Ok(Some(report)) => return Ok(report),
+            Ok(None) => {}
+            // the next listing is without it; the same again is no file that just went away
+            Err(e) if fsx::is_gone(&e) && attempt < PLAN_ATTEMPTS && gone.as_ref() != Some(&e) => {
+                gone = Some(e);
+            }
+            Err(e) => return Err(e),
         }
     }
     Err(format!(
@@ -1317,9 +1382,13 @@ fn look_at_revisions(ws: &Workspace, store: &Store, c: Option<&Concealer>) -> Re
     Ok(())
 }
 
+/// The listing of each project under the last plan and the files read then that ProjectPlan::unnamed tells.
+type Unnamed = HashMap<String, (Vec<String>, BTreeMap<String, String>)>;
+
 /// Writes a plan made at the given version of the index file; None when another connection committed since, or when
-/// a file to extract no longer has the text the plan hashed (nothing is written: the facts, docs and content hash of
-/// a file are of one version of it).
+/// a file that was read no longer has the text the plan hashed (nothing is written: the facts, docs and content hash
+/// of a file are of one version of it, and its facts are of the texts its key names). Files read that no key names
+/// make it None once: when the next plan has the same listing and reads the same ones, they are such as no key names.
 ///
 /// Extraction (TS compiler, tree-sitter, LSP IPC) and doc-comment parsing run outside the SQLite write lock so
 /// concurrent readers and writers are not blocked on long compiler/LSP work. The write transaction (BEGIN IMMEDIATE)
@@ -1333,6 +1402,7 @@ fn write_plan(
     mut p: Plan,
     frontends: PlanFrontends,
     version: i64,
+    unnamed: &mut Unnamed,
 ) -> Result<Option<IndexReport>, String> {
     let mut caveats: Vec<String> = Vec::new();
     for pp in &p.projects {
@@ -1361,6 +1431,7 @@ fn write_plan(
         js::sort_strings(&mut pp.changed);
     }
     let mut staged_files: Vec<StagedFile> = Vec::new();
+    let mut settled = true;
     for (pp, mut frontend) in p.projects.iter_mut().zip(frontends) {
         loop {
             let round = std::mem::take(&mut pp.changed);
@@ -1376,7 +1447,11 @@ fn write_plan(
                 &round,
                 lsp_enabled,
                 &secrets.learnt,
-            )?;
+            );
+            if r.is_err() && frontend.reads().is_some_and(|r| r.differ(&pp.named)) {
+                return Ok(None);
+            }
+            let r = r?;
             if r.changed.is_some() {
                 return Ok(None);
             }
@@ -1394,6 +1469,20 @@ fn write_plan(
             pp.facts_key = pp.keys.hashes().facts_key;
             pp.changed = pp.keys.pending(&pp.facts_key, &pp.files, &pp.extracted);
         }
+        if let Some(reads) = frontend.reads() {
+            if reads.differ(&pp.named) {
+                return Ok(None);
+            }
+            let found = pp.unnamed(reads, p.started - RACY_MS);
+            if !found.is_empty() {
+                let now = (pp.discovered.clone(), found);
+                settled &= unnamed.get(&pp.wp.name) == Some(&now);
+                unnamed.insert(pp.wp.name.clone(), now);
+            }
+        }
+    }
+    if !settled {
+        return Ok(None);
     }
     // the index is of other secrets than before
     let changed = !secrets.same || secrets.lost || !secrets.fresh.is_empty();
@@ -1463,6 +1552,10 @@ fn write_plan(
         // links span services and re-extracting a file removes the link edges of its symbols: rebuilt from the
         // stored facts whenever anything was written
         let l = build_links(ws, store, &discovered, &concealer)?;
+        if links_inputs_key(ws, &discovered)? != inputs_key {
+            raced = true;
+            return Err(StoreError::Failed("a linked document changed".into()));
+        }
         let key = l.key();
         relinked = store.meta("links")?.as_deref() != Some(key.as_str());
         store.replace_links(&l.services, &l.routes, &l.edges)?;

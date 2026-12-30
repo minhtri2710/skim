@@ -18,6 +18,12 @@ impl ProjectFrontend for NoCodeProject {
     fn outer_files(&self) -> Vec<String> {
         Vec::new()
     }
+    fn loose_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn reads(&self) -> Option<&Reads> {
+        None
+    }
     fn imported_files(
         &mut self,
         file: &str,
@@ -183,6 +189,12 @@ fn a_failure_during_the_update_keeps_the_previous_index() {
         fn outer_files(&self) -> Vec<String> {
             Vec::new()
         }
+        fn loose_files(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn reads(&self) -> Option<&Reads> {
+            None
+        }
         fn imported_files(
             &mut self,
             _: &str,
@@ -316,6 +328,12 @@ fn a_frontend_is_dropped_when_its_project_is_extracted() {
         }
         fn outer_files(&self) -> Vec<String> {
             Vec::new()
+        }
+        fn loose_files(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn reads(&self) -> Option<&Reads> {
+            None
         }
         fn imported_files(
             &mut self,
