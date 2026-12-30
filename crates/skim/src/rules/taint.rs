@@ -744,3 +744,95 @@ pub fn taint_findings(
         analyzed: cache.analyzed,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{frontend::Native, index_workspace};
+    use crate::store::open_database;
+    use crate::tmpdir::TmpDir;
+
+    /// Every column of the files, symbols and calls is in the digest or is named here as one the analysis does not
+    /// read, a new one too.
+    #[test]
+    fn every_column_an_analysis_reads_is_in_the_digest() {
+        let root = TmpDir::new("taint-digest");
+        for (name, text) in [
+            (
+                "run.py",
+                "class Box:\n    pass\n\ndef run(q):\n    return q\n",
+            ),
+            (
+                "app.py",
+                "from run import run, Box\n\ndef view(q):\n    Box()\n    run(q)\n",
+            ),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let ws = crate::workspace::load_workspace(root.str()).unwrap();
+        let store = open_database(":memory:").unwrap();
+        index_workspace(&ws, &store, &Native).unwrap();
+        // without the constraints that refuse some of the changes
+        store.db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        for t in ["files", "symbols", "edges"] {
+            store
+                .db
+                .execute_batch(&format!(
+                    "CREATE TABLE loose AS SELECT * FROM {t}; DROP TABLE {t}; ALTER TABLE loose RENAME TO {t};"
+                ))
+                .unwrap();
+        }
+        let before = analysis_inputs(&store).unwrap();
+        assert_eq!(before.len(), 2);
+        let mut unread = Vec::new();
+        for (t, rows) in [
+            ("files", "path = 'app.py'"),
+            ("symbols", "name = 'run' AND kind = 'function'"),
+            ("edges", "kind = 'calls'"),
+            ("edges", "kind = 'instantiates'"),
+        ] {
+            let columns: Vec<String> = store
+                .db
+                .prepare(&format!("SELECT name FROM pragma_table_info('{t}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for c in columns {
+                store.db.execute_batch("SAVEPOINT one").unwrap();
+                let n = store
+                    .db
+                    .execute(
+                        &format!(
+                            "UPDATE {t} SET {c} = CASE typeof({c}) WHEN 'integer' THEN 1 - {c} WHEN 'real' THEN {c} / 2
+                             WHEN 'null' THEN 'z' ELSE {c} || 'z' END WHERE {rows}"
+                        ),
+                        [],
+                    )
+                    .unwrap();
+                assert!(n > 0, "{t} {rows}");
+                if analysis_inputs(&store).unwrap() == before {
+                    unread.push(format!("{t}.{c}"));
+                }
+                store
+                    .db
+                    .execute_batch("ROLLBACK TO one; RELEASE one")
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            unread,
+            [
+                "files.project",
+                "files.merkle_hash",
+                "files.secrets",
+                "files.concealed",
+                // of imports only
+                "edges.dependency_types",
+                "edges.dependency_types",
+            ]
+        );
+        assert_eq!(analysis_inputs(&store).unwrap(), before);
+    }
+}
