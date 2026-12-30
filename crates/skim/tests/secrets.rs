@@ -1606,8 +1606,15 @@ fn a_secret_inside_an_env_value_is_neither_stored_nor_shown() {
         ] {
             let r = skim(&fx.root, args);
             assert!(
-                !r.stdout.is_empty() && !r.stdout.contains(part),
-                "{line} {args:?}: {}",
+                r.code == 0 && !r.stdout.is_empty(),
+                "{line} {args:?} gives no answer: exit {}, stdout {:?}, stderr {}",
+                r.code,
+                r.stdout,
+                r.stderr
+            );
+            assert!(
+                !r.stdout.contains(part),
+                "{line} {args:?} prints {part}: {}",
                 r.stdout
             );
         }
@@ -1617,15 +1624,55 @@ fn a_secret_inside_an_env_value_is_neither_stored_nor_shown() {
             ("skim_discover", json!({"query": "quote", "in": "all"})),
         ] {
             let a = mcp.call(tool, args);
+            assert!(!Mcp::is_error(&a), "{line} {tool} gives no answer: {a}");
             assert!(
-                !Mcp::is_error(&a) && !a.to_string().contains(part),
-                "{line} {tool}: {a}"
+                !a.to_string().contains(part),
+                "{line} {tool} prints {part}: {a}"
             );
         }
         mcp.finish();
         indexed(&fx);
         unstored(&fx, &[part], &line);
         as_fresh(&fx, &line);
+    }
+}
+
+/// secrets.allow lets a part through alone; where it matches the whole value, that and its parts.
+#[test]
+fn an_allowed_env_value_shows_its_parts_and_an_allowed_part_only_itself() {
+    let fx = project();
+    let whole = format!("postgres://user:{WORDY}@db/app");
+    write_file(
+        &fx.root,
+        ".env",
+        &format!("A={whole}\nB=redis://:{WORDY2}@cache\n"),
+    );
+    write_file(
+        &fx.root,
+        "src/parts.ts",
+        &format!(
+            "export const one = \"{WORDY}\";\nexport const all = \"{whole}\";\nexport const other = \"{WORDY2}\";\n"
+        ),
+    );
+    for (allow, part, all) in [
+        (format!("^{WORDY}$"), true, false),
+        ("^postgres://".to_string(), true, true),
+        ("^none$".to_string(), false, false),
+    ] {
+        write_file(
+            &fx.root,
+            ".skim-rules.yaml",
+            &format!("secrets:\n  allow: [\"{allow}\"]\n"),
+        );
+        let r = skim(&fx.root, &["show", "src/parts.ts"]);
+        assert!(r.stdout.contains("const other"), "{allow}: {}", r.stderr);
+        let shown = |v: &str| r.stdout.contains(&format!("\"{v}\""));
+        assert_eq!(
+            (shown(WORDY), shown(&whole), shown(WORDY2)),
+            (part, all, false),
+            "{allow}: {}",
+            r.stdout
+        );
     }
 }
 

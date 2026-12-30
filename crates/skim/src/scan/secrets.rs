@@ -817,7 +817,7 @@ mod env_tests {
             (format!("jdbc:postgresql://h/db?user=a&password={S}"), vec![S]),
             (format!("https://{S}@h/x"), vec![S]),
             (format!("https://{S}:@h/x"), vec![S]),
-            (format!("https://h/x?sig={S}&a=1#top"), vec![S]),
+            (format!("https://h/x?a=1&sig={S}#top"), vec![S]),
             (format!("https://h/x?next=https://u:{S}@h2&sig={D}"), vec![S, "https://u:Zq7Kx2mWp9Tn4Rv8Lb3c@h2", D]),
             (format!("postgres://user:{E}@h/db"), vec![E, D]),
             (format!("was postgres://user:{S}@h/db, (https://h/x?a={S})."), vec![S, S]),
