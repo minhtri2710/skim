@@ -429,6 +429,38 @@ fn a_refresh_after_another_sessions_write_advances_the_generation() {
     }
 }
 
+/// A declaration file no config lists is an input of the files that import it: added, edited or removed, the index
+/// equals a fresh one.
+#[test]
+fn a_declaration_no_config_lists_is_an_input() {
+    const USE: &str = "import { late } from '../types/late';\nexport function total(n: number) {\n  return late(n);\n}\n";
+    for config in [false, true] {
+        let root = TmpDir::canonical(&format!("inc-declaration-{config}"));
+        if config {
+            write(&root, FILES[0].0, FILES[0].1);
+        }
+        write(&root, "src/use.ts", USE);
+        let store = open_database(":memory:").unwrap();
+        index(&root, &store);
+        for returns in [Some("number"), Some("string"), None] {
+            match returns {
+                Some(t) => write(
+                    &root,
+                    "types/late.d.ts",
+                    &format!("export declare function late(n: number): {t};\n"),
+                ),
+                None => std::fs::remove_file(root.join("types/late.d.ts")).unwrap(),
+            }
+            index(&root, &store);
+            assert_eq!(
+                store.dump().unwrap().to_json(),
+                fresh_dump(&root),
+                "config {config}: late returns {returns:?}"
+            );
+        }
+    }
+}
+
 /// Runs another index of the same file inside the plan of the first: the plan is stale when it comes to write.
 struct Racing<'a> {
     inner: Native,

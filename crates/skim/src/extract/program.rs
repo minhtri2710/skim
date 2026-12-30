@@ -497,6 +497,10 @@ impl Project {
                 }
             }
         }
+        // an import reaches a declaration file no config lists, and what it declares can be global
+        if !owners.is_empty() {
+            ambient.extend(known.iter().filter(|f| is_declaration(f)).cloned());
+        }
         // the configs extend other configs (a sibling, a package's, one above the project): every file read so far is a
         // config or one it extends
         let mut outer_files: Vec<String> = Vec::new();
