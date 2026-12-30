@@ -421,6 +421,9 @@ struct History {
     digest: String,
     /// Per repo-relative path its git attributes, which decide how the file compares with the committed one.
     attributes: HashMap<String, String>,
+    /// Per repo-relative path its blobs in HEAD and in the index. A path that is not in both has none: what blame says
+    /// of it depends on the rest of the index, where git looks for a rename.
+    blobs: HashMap<String, String>,
 }
 
 /// A path of another repository or none.
@@ -446,7 +449,17 @@ impl History {
         }
         let git = Hardened::new(&repo.top).ok()?;
         let listed = format!("{}\0", paths.join("\0"));
-        let calls: [(&[&str], &str); 5] = [
+        // one line per question
+        let asked: Vec<&str> = paths
+            .iter()
+            .copied()
+            .filter(|p| !p.contains('\n'))
+            .collect();
+        let specs: String = asked
+            .iter()
+            .map(|p| format!("HEAD:{p}\n:0:{p}\n"))
+            .collect();
+        let calls: [(&[&str], &str); 6] = [
             (&["config", "--list", "-z", "--includes"], ""),
             (
                 &[
@@ -464,13 +477,14 @@ impl History {
             (&["for-each-ref", "refs/replace"], ""),
             (&["version"], ""),
             (&["check-attr", "-z", "-a", "--stdin"], &listed),
+            (&["cat-file", "--batch-check=%(objectname)"], &specs),
         ];
-        let [config, at, replaced, version, listed] = std::thread::scope(|scope| {
+        let [config, at, replaced, version, listed, found] = std::thread::scope(|scope| {
             calls
                 .map(|(args, stdin)| scope.spawn(|| git.git_with(args, &[], stdin.as_bytes()).ok()))
                 .map(|call| call.join().ok().flatten())
         });
-        let (config, at, listed) = (config?, at?, listed?);
+        let (config, at, listed, found) = (config?, at?, listed?, found?);
         if config.split('\0').any(|e| {
             let key = e.split('\n').next().unwrap_or_default();
             ["mailmap.file", "mailmap.blob", "blame.ignorerevsfile"].contains(&key)
@@ -501,23 +515,35 @@ impl History {
                 .or_default()
                 .push_str(&format!("{name}={value}\0"));
         }
+        let found: Vec<&str> = found.lines().collect();
+        if found.len() != 2 * asked.len() {
+            return None;
+        }
+        let blobs = asked
+            .iter()
+            .zip(found.chunks(2))
+            .filter(|(_, two)| two.iter().all(|b| b.bytes().all(|c| c.is_ascii_hexdigit())))
+            .map(|(path, two)| (path.to_string(), two.join(" ")))
+            .collect();
         let all = (config, head, replaced?, version?, contents, variables);
         Some(History {
             digest: sha256_bytes(format!("{all:?}").as_bytes()),
             attributes,
+            blobs,
         })
     }
 
-    /// The key of a file's stored answer; None when the file cannot be read, or a filter, a program of its own, decides
-    /// how it compares.
+    /// The key of a file's stored answer; None when the file cannot be read, is not in both HEAD and the index, or a
+    /// filter, a program of its own, decides how it compares.
     fn key(&self, abs: &str, repo_path: &str) -> Option<String> {
         let attributes = self.attributes.get(repo_path).map_or("", String::as_str);
         if is_outside(repo_path) || attributes.split('\0').any(|a| a.starts_with("filter=")) {
             return None;
         }
+        let blobs = self.blobs.get(repo_path)?;
         let content = sha256_bytes(&std::fs::read(abs).ok()?);
         Some(sha256_bytes(
-            format!("{} {content} {attributes}", self.digest).as_bytes(),
+            format!("{} {content} {blobs} {attributes}", self.digest).as_bytes(),
         ))
     }
 }
@@ -725,5 +751,40 @@ mod tests {
         ask();
         assert!(!store.join(&old).exists() && store.join("notes.json").exists());
         assert_eq!(std::fs::read_dir(&store).unwrap().count(), 2);
+    }
+
+    /// What is staged can change what git blame says while HEAD and the file stay the same.
+    #[test]
+    fn a_stored_owner_is_taken_only_while_the_index_says_the_same() {
+        let root = TmpDir::canonical("owners-index");
+        let dir = root.str().to_string();
+        let run = |args: &[&str]| git(&dir, args).unwrap();
+        let ws = crate::workspace::load_workspace(&dir).unwrap();
+        let ask = |file: &str| Owners::new(&ws).unwrap().of(file).unwrap();
+        let same = |file: &str| {
+            let warm = ask(file);
+            let _ = std::fs::remove_dir_all(root.join(".skim/owners"));
+            assert_eq!(warm, ask(file), "{file}");
+            warm.is_some()
+        };
+        run(&["init", "-q"]);
+        for (k, v) in [("user.name", "Ann"), ("user.email", "Ann@x")] {
+            run(&["config", k, v]);
+        }
+        std::fs::write(root.join("a.py"), "a = 1\r\nb = 2\r\n").unwrap();
+        run(&["add", "a.py"]);
+        run(&["commit", "-qm", "chore: a"]);
+
+        run(&["mv", "a.py", "b.py"]);
+        assert!(same("b.py"), "a staged rename");
+        run(&["reset", "-q"]);
+        assert!(!same("b.py"), "the same file, no longer staged");
+        std::fs::rename(root.join("b.py"), root.join("a.py")).unwrap();
+
+        // git leaves the line ends of a file alone while the staged one has the same
+        run(&["config", "core.autocrlf", "true"]);
+        assert!(same("a.py"), "line ends as staged");
+        run(&["add", "--renormalize", "a.py"]);
+        assert!(!same("a.py"), "other line ends staged");
     }
 }
