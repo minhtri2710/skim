@@ -1,8 +1,10 @@
 //! Git revisions of the workspace: diffs as logical line ranges, and cached indexes of past revisions
 //! (src/blast/git.ts).
 
+use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use crate::cite::lines_of;
 use crate::git::{GitError, Hardened, Repo, git, git_with, try_git};
@@ -742,7 +744,7 @@ fn link_dependencies(ws: &Workspace, repo: &Repo, tree: &str) {
 /// The most revision indexes kept in .skim, and the most bytes they take together; the least recently used go first.
 const MAX_REVISIONS: usize = 24;
 const MAX_REVISION_BYTES: u64 = 512 << 20;
-/// A partial file of a build older than this belongs to a process that died.
+/// A partial file without a lock (see hold) that is older than this belongs to a process that died.
 const STALE_PARTIAL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// What a revision is made of: the commit, or the exact staged listing (mode, blob and path of every entry), read
@@ -911,6 +913,74 @@ fn builder_of(name: &str) -> Option<i32> {
     suffix.split_once('-')?.0.parse().ok()
 }
 
+/// Locks what was just made at new and gives it its name at path, by which others look for it: under that name it is
+/// locked for as long as its build runs. The system frees the lock when the process ends, however it ends. None when it
+/// cannot be locked; it then keeps the name new.
+fn hold(new: &Path, path: &Path) -> Option<File> {
+    let file = File::open(new).ok()?;
+    file.try_lock().ok()?;
+    std::fs::rename(new, path).ok()?;
+    Some(file)
+}
+
+/// The lock of what a dead build left at path (see hold); None when its build runs or that cannot be told. Whoever has
+/// the lock may remove it, the locked file or directory last, so that a removal that is cut short can be finished.
+fn abandoned(path: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    file.try_lock().ok()?;
+    // another process may have removed it before the lock was free, and the name may be in use again
+    let (held, named) = (file.metadata().ok()?, std::fs::symlink_metadata(path).ok()?);
+    ((held.dev(), held.ino()) == (named.dev(), named.ino())).then_some(file)
+}
+
+/// Removes the source copies in temp that dead builds of this user left, of any project. One that a skim without locks
+/// made has another name and stays, as nothing tells whether it is in use.
+fn remove_dead_copies(temp: &Path) {
+    // SAFETY: geteuid has no preconditions and cannot fail
+    let user = unsafe { libc::geteuid() };
+    for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        if skim_core::re!(r"^skim-source-[0-9a-f]{8}-[0-9]+-[0-9]+-[0-9]+$")
+            .test(&e.file_name().to_string_lossy())
+            && std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir() && m.uid() == user)
+            && let Some(_lock) = abandoned(&e.path())
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The lock file of the build a partial file, or a file SQLite keeps beside it, belongs to.
+fn lock_of(partial: &Path) -> Option<PathBuf> {
+    let name = partial.file_name()?.to_str()?;
+    let (stem, _) = name.split_once(".partial")?;
+    Some(partial.with_file_name(format!("{stem}.partial-lock")))
+}
+
+/// Removes a partial file, what SQLite keeps beside it and, last, its lock file.
+fn remove_partial(partial: &str) {
+    for suffix in ["", "-wal", "-shm", "-journal", "-lock"] {
+        let _ = std::fs::remove_file(format!("{partial}{suffix}"));
+    }
+}
+
+/// Removes the partial files in dir whose build is dead by its lock.
+fn remove_dead_partials(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path().to_string_lossy().into_owned();
+        if builder_of(&e.file_name().to_string_lossy()).is_some()
+            && let Some(partial) = path.strip_suffix("-lock")
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && let Some(_lock) = abandoned(Path::new(&path))
+        {
+            remove_partial(partial);
+        }
+    }
+}
+
 fn runs(pid: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process exists
     pid > 0
@@ -920,9 +990,10 @@ fn runs(pid: i32) -> bool {
 
 /// Removes the revision indexes in dir that were made for other secrets than digest stands for, and what a dead process
 /// left of one it built; only regular files of the names index_revision gives. False when one may be left: another
-/// process still builds one, for which it may have asked the live index before the last change. The unfinished ones are
-/// looked for first, as one that is finished meanwhile gets its other name. A process that reads a removed file keeps
-/// its open handle; the next request builds the index again.
+/// process still builds one, for which it may have asked the live index before the last change. A build without a lock
+/// (see hold) counts as running while there is a process of its number. The unfinished ones are looked for first, as
+/// one that is finished meanwhile gets its other name. A process that reads a removed file keeps its open handle; the
+/// next request builds the index again.
 pub fn remove_revisions(dir: &Path, digest: &str) -> bool {
     let files = || {
         std::fs::read_dir(dir)
@@ -936,9 +1007,11 @@ pub fn remove_revisions(dir: &Path, digest: &str) -> bool {
         std::fs::remove_file(path).is_ok() || std::fs::symlink_metadata(path).is_err()
     };
     let mut all = true;
+    remove_dead_partials(dir);
     for (name, path) in files() {
         if let Some(pid) = builder_of(&name) {
-            all &= !runs(pid) && removed(&path);
+            let locked = lock_of(&path).is_some_and(|l| l.exists());
+            all &= !locked && !runs(pid) && removed(&path);
         }
     }
     for (_, path) in files().filter(|(name, _)| is_revision_file(name)) {
@@ -971,7 +1044,7 @@ fn touch(path: &str) {
 
 /// Keeps the revision indexes in dir within the count and byte limits, least recently used first, never the file
 /// named keep. Only regular files named base-*.db and head-*.db are considered (no link is followed, nothing else in
-/// the directory is touched), and the partial build file of a dead process is removed. Another process may be reading
+/// the directory is touched), and an old partial file without a lock is removed. Another process may be reading
 /// an evicted file: it keeps its open handle, and a later request builds the index again. Best effort: a file that
 /// cannot be removed stays.
 fn evict_revisions(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
@@ -990,6 +1063,7 @@ fn evict_revisions(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
             if now
                 .duration_since(modified)
                 .is_ok_and(|age| age > STALE_PARTIAL)
+                && !lock_of(&e.path()).is_some_and(|l| l.exists())
             {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -1024,7 +1098,8 @@ fn evict_revisions(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
 /// A miss materializes the revision into a private temporary directory (see materialize), loads the workspace and
 /// its .skim-rules.yaml from there, indexes it, runs the rules while the sources exist, and builds the cache under a
 /// name of its own before renaming it into place; concurrent builders of one key each publish a complete file, and
-/// every failure removes what this call created and nothing else.
+/// every failure removes what this call created and nothing else. What a build leaves that is killed, the next call
+/// removes (see hold).
 pub fn index_revision(
     ws: &Workspace,
     repo: &Repo,
@@ -1038,6 +1113,8 @@ pub fn index_revision(
         "a worktree revision is the live index"
     );
     let dir = npath::join(&[&ws.root, SKIM_DIR]);
+    remove_dead_copies(&std::env::temp_dir());
+    remove_dead_partials(Path::new(&dir));
     let snap = snapshot(repo, rev).map_err(|e| e.to_string())?;
     let path = npath::join(&[&dir, &format!("{name}-{}.db", snap.key)]);
     let inputs = inputs_key(ws, repo);
@@ -1070,12 +1147,32 @@ pub fn index_revision(
         ))
         .to_string());
     }
-    let suffix = crate::fsx::unique_suffix();
-    let scratch =
-        std::env::temp_dir().join(format!("skim-revision-{}-{suffix}", &sha256(&path)[..8]));
+    // with the time, as a later process can get the number of a dead one
+    let suffix = format!(
+        "{}-{}",
+        crate::fsx::unique_suffix(),
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |since| since.as_nanos())
+    );
+    let named = std::env::temp_dir().join(format!("skim-source-{}-{suffix}", &sha256(&path)[..8]));
+    let unlocked = named.with_extension("new");
+    // the sources may hold secrets and the temporary directory may be shared
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&unlocked)
+        .map_err(|e| e.to_string())?;
+    let copy_lock = hold(&unlocked, &named);
+    let scratch = if copy_lock.is_some() { named } else { unlocked };
     let partial = format!("{path}.{suffix}.partial");
+    let new_lock = format!("{partial}-lock.new");
+    let partial_lock = File::create_new(&new_lock)
+        .ok()
+        .and_then(|_| hold(Path::new(&new_lock), Path::new(&format!("{partial}-lock"))));
+    if partial_lock.is_none() {
+        let _ = std::fs::remove_file(&new_lock);
+    }
     let built = (|| -> Result<Store, String> {
-        std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
         materialize(repo, rev, &snap, &scratch)?;
         let tree = scratch.join("tree").to_string_lossy().into_owned();
         link_dependencies(ws, repo, &tree);
@@ -1127,10 +1224,9 @@ pub fn index_revision(
         std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
         Ok(reader)
     })();
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(format!("{partial}{suffix}"));
-    }
+    remove_partial(&partial);
     let _ = std::fs::remove_dir_all(&scratch);
+    drop((copy_lock, partial_lock));
     let store = built?;
     evict_revisions(
         Path::new(&dir),

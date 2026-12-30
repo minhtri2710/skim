@@ -556,7 +556,7 @@ fn leftovers(r: &Repo) -> Vec<String> {
         .collect();
     let prefixes: Vec<String> = mine
         .iter()
-        .map(|p| format!("skim-revision-{}-", &skim_core::model::sha256(p)[..8]))
+        .map(|p| format!("skim-source-{}-", &skim_core::model::sha256(p)[..8]))
         .collect();
     out.extend(
         std::fs::read_dir(std::env::temp_dir())
