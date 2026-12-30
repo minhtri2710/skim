@@ -492,6 +492,29 @@ fn patience(limit: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
     }
 }
 
+/// Gives a database its write-ahead log and says what it is. A database that is not ours stays as it is. SQLite does not
+/// wait by itself while another process writes to a file without a log, so this tries again for at most limit; the file
+/// is looked at anew each time, as that process may have made anything of it.
+fn use_log(db: &mut Connection, path: &str, limit: Duration) -> Result<Schema> {
+    let mut wait = patience(limit);
+    let mut attempt = 0;
+    loop {
+        let schema = schema_of(db)?;
+        if schema == Schema::Foreign {
+            return Err(not_ours(path, &schema));
+        }
+        // where SQLite would wait, that would add to the limit
+        db.busy_handler(None::<fn(i32) -> bool>)?;
+        let set = db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+        db.busy_handler(Some(patience(WRITE_WAIT)))?;
+        match set.map_err(StoreError::from) {
+            Ok(()) => return Ok(schema),
+            Err(StoreError::Busy) if wait(attempt) => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "skim: {line}");
 }
@@ -499,14 +522,9 @@ fn say(line: &str) {
 impl Store {
     fn new(mut db: Connection, path: &str) -> Result<Store> {
         db.busy_handler(Some(patience(WRITE_WAIT)))?;
-        // before anything is written: a database that is not ours stays as it is
-        let schema = schema_of(&db)?;
         // what is deleted leaves no bytes in the file: a replaced fact may hold a value that is a secret by now
         db.execute_batch("PRAGMA secure_delete = ON; PRAGMA journal_size_limit = 0")?;
-        if schema == Schema::Foreign {
-            return Err(not_ours(path, &schema));
-        }
-        db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        let schema = use_log(&mut db, path, WRITE_WAIT)?;
         if schema != Schema::Current {
             make_schema(&db, path)?;
         }
