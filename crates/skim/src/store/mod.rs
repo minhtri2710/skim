@@ -1985,6 +1985,11 @@ enum Schema {
 }
 
 fn schema_of(db: &Connection) -> Result<Schema> {
+    // all from one state of the file: with a commit in between, a new index would have tables but no version
+    let _state = db
+        .is_autocommit()
+        .then(|| db.unchecked_transaction())
+        .transpose()?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version == SCHEMA_VERSION && master_of(db)? == expected_master() {
         return Ok(Schema::Current);
