@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::decide::provider::{Caps, PROVIDERS, System1, parse_questions};
 use crate::error::{Error, Result};
 use crate::graph::graph::{GraphFormat, GraphLevel, build_graph, graph_packet, render_graph};
+use crate::index::IndexReport;
 use crate::install::{
     BACKUP_SUFFIX, InstallOptions, apply_changes, describe_changes, plan_changes, server_command,
     targets::TARGETS,
@@ -341,8 +342,8 @@ fn reads_only(command: &str) -> bool {
     )
 }
 
-/// Commands that may run a second time after a damaged index was replaced: they write nothing outside the index and its
-/// caches, and send nothing.
+/// Commands that may run a second time, over a refreshed index or after a damaged one was replaced: they write nothing
+/// outside the index and its caches, and send nothing.
 fn repeatable(args: &Args) -> bool {
     let command = args.command.as_deref().unwrap_or_default();
     (reads_only(command) || matches!(command, "check" | "review" | "blast" | "radar"))
@@ -350,30 +351,40 @@ fn repeatable(args: &Args) -> bool {
         && !args.has("embed")
 }
 
-/// Commands index incrementally first, so they never answer from stale facts. A read command answers from one read
-/// snapshot of the index; source text that changed after the refresh is stale (nothing of it is shown), and the
-/// command is answered again once after another refresh.
+/// Commands index incrementally first, so they never answer from stale facts. Source text that changed after the
+/// refresh is stale (nothing of it is shown), and the command is answered again once after another refresh. A read
+/// command answers from one read snapshot of the index. Another repeatable command reads the live index, where a file
+/// saved during the run can also fail it otherwise: after a failure it is answered again if the error is Stale or the
+/// refresh finds other facts.
 fn with_session(args: &Args, f: impl Fn(&Session) -> Result<i32>) -> Result<i32> {
     let mut session = Session::open(&args.root)?;
     session.mending(|| true, |s| s.refresh())?;
     let command = args.command.as_deref().unwrap_or_default();
     let f = |s: &Session| f(s).map_err(|e| conceal_error(s, e));
     let read = |s: &Session| s.store.transaction(|| f(s));
-    session.mending(
-        || repeatable(args) && OUTPUT_TOKENS.load(Ordering::Relaxed) == 0,
-        |session| {
-            if !reads_only(command) {
-                return f(session);
-            }
-            match read(session) {
+    let may_repeat = || repeatable(args) && OUTPUT_TOKENS.load(Ordering::Relaxed) == 0;
+    session.mending(may_repeat, |session| {
+        if reads_only(command) {
+            return match read(session) {
                 Err(Error::Stale(_)) => {
                     session.refresh()?;
                     read(session)
                 }
                 r => r,
-            }
-        },
-    )
+            };
+        }
+        let failed = match f(session) {
+            Err(e) if !matches!(e, Error::Usage(_)) && may_repeat() => e,
+            r => return r,
+        };
+        let generation = session.generation();
+        session.refresh()?;
+        if matches!(failed, Error::Stale(_)) || session.generation() != generation {
+            f(session)
+        } else {
+            Err(failed)
+        }
+    })
 }
 
 fn write_failure(op: &str, path: &str, e: &std::io::Error) -> Error {
@@ -1037,8 +1048,25 @@ fn run_index(args: &Args) -> Result<i32> {
         Some(p) => npath::resolve(&[&args.root, p]),
     };
     let mut session = Session::open(&root)?;
+    index_then(&mut session, |session, report| {
+        emit_plain(args, session, ops::index_packet(report))
+    })
+}
+
+/// Indexes, then answers about that run. A file saved between the two makes the answer stale: both happen once more,
+/// and the second answer describes the second run.
+fn index_then(
+    session: &mut Session,
+    answer: impl Fn(&Session, &IndexReport) -> Result<i32>,
+) -> Result<i32> {
     let report = session.mending(|| true, |s| s.refresh())?;
-    emit_plain(args, &session, ops::index_packet(&report))
+    match answer(session, &report) {
+        Err(Error::Stale(_)) => {
+            let report = session.mending(|| true, |s| s.refresh())?;
+            answer(session, &report)
+        }
+        r => r,
+    }
 }
 
 /// `--version` and `help` answer from the binary alone: no workspace, index or telemetry, and never a command.
@@ -1317,5 +1345,170 @@ mod tests {
             got.dedup();
             assert_eq!(got, want, "{command}");
         }
+    }
+
+    use crate::tmpdir::TmpDir;
+    use std::cell::{Cell, RefCell};
+
+    /// A project with a tainted query, which check reads the source of.
+    fn project(label: &str) -> TmpDir {
+        let root = TmpDir::canonical(label);
+        save_app(&root, 0);
+        root
+    }
+
+    /// Saves app.py with its sink on another line for each n.
+    fn save_app(root: &TmpDir, n: usize) {
+        let text = format!(
+            "from flask import request\n{}\ndef view(cursor):\n    cursor.execute('SELECT ' + request.args.get('n'))\n",
+            "\n".repeat(n)
+        );
+        std::fs::write(root.join("app.py"), text).unwrap();
+    }
+
+    fn session_of(
+        command: &str,
+        root: &TmpDir,
+        f: impl Fn(&Session) -> Result<i32>,
+    ) -> Result<i32> {
+        let argv = [command.to_string()];
+        with_session(&parse_args(&argv, root.str()).unwrap(), f)
+    }
+
+    fn check_all(s: &Session) -> Result<ops::CheckResult> {
+        ops::check(
+            s,
+            &CheckOptions {
+                system1: None,
+                all: false,
+                rule: None,
+                new_since: None,
+                owner: None,
+                min_risk: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn check_answers_about_a_file_saved_before_the_rules_read_it() {
+        let root = project("cli-saved-check");
+        let (failures, shown) = (RefCell::new(vec![]), RefCell::new(String::new()));
+        let code = session_of("check", &root, |s| {
+            if failures.borrow().is_empty() && shown.borrow().is_empty() {
+                save_app(&root, 3);
+            }
+            match check_all(s) {
+                Ok(r) => *shown.borrow_mut() = render_text(&r.packet, Surface::Cli, None),
+                Err(e) => {
+                    // the rules report it as plain text, not as Error::Stale
+                    assert!(matches!(e, Error::Other(_)), "{e:?}");
+                    failures.borrow_mut().push(e.to_string());
+                    return Err(e);
+                }
+            }
+            Ok(0)
+        });
+        assert_eq!(code.unwrap(), 0);
+        let failures = failures.into_inner();
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].contains("status: stale: app.py"),
+            "{failures:?}"
+        );
+        assert!(shown.borrow().contains("app.py:7"), "{}", shown.borrow());
+    }
+
+    #[test]
+    fn a_file_saved_on_every_attempt_is_stale_after_one_repeat() {
+        let root = project("cli-saved-always");
+        let attempts = Cell::new(0);
+        let e = session_of("check", &root, |s| {
+            attempts.set(attempts.get() + 1);
+            save_app(&root, attempts.get());
+            check_all(s).map(|_| 0)
+        })
+        .unwrap_err();
+        assert!(e.to_string().contains("status: stale: app.py"), "{e}");
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn an_error_with_no_file_saved_is_not_answered_again() {
+        let root = project("cli-saved-none");
+        let attempts = Cell::new(0);
+        let e = session_of("check", &root, |_| {
+            attempts.set(attempts.get() + 1);
+            Err(Error::Other("no such thing".into()))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&e, Error::Other(m) if m == "no such thing"),
+            "{e:?}"
+        );
+        assert_eq!(attempts.get(), 1);
+    }
+
+    const SECRET: &str = "Zq7Kx2mWp9Tn4Rv8Lb3c";
+
+    /// A repository whose keys.ts holds a planted secret: concealing an answer reads it again.
+    fn project_with_secret(label: &str) -> TmpDir {
+        let root = TmpDir::canonical(label);
+        save_keys(&root, "");
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "chore: init"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .current_dir(&*root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        root
+    }
+
+    fn save_keys(root: &TmpDir, more: &str) {
+        let text = format!("export const apiToken = \"{SECRET}\";\n{more}");
+        std::fs::write(root.join("keys.ts"), text).unwrap();
+    }
+
+    #[test]
+    fn review_is_answered_again_when_a_file_with_a_secret_is_saved_before_concealing() {
+        let root = project_with_secret("cli-saved-review");
+        let (attempts, stale) = (Cell::new(0), Cell::new(0));
+        let code = session_of("review", &root, |s| {
+            attempts.set(attempts.get() + 1);
+            let r = review(s, ReviewMode::Worktree)?;
+            if attempts.get() == 1 {
+                save_keys(&root, "export const more = 1;\n");
+            }
+            conceal(s, r.packet).inspect_err(|e| {
+                stale.set(stale.get() + u32::from(matches!(e, Error::Stale(_))))
+            })?;
+            Ok(0)
+        });
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!((attempts.get(), stale.get()), (2, 1));
+    }
+
+    #[test]
+    fn index_reports_again_when_a_file_with_a_secret_is_saved_before_the_report() {
+        let root = project_with_secret("cli-saved-index");
+        let mut session = Session::open(root.str()).unwrap();
+        let reports = RefCell::new(vec![]);
+        let code = index_then(&mut session, |s, report| {
+            reports.borrow_mut().push(report.reextracted.clone());
+            if reports.borrow().len() == 1 {
+                save_keys(&root, "export const more = 1;\n");
+            }
+            conceal(s, ops::index_packet(report)).map(|_| 0)
+        });
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(reports.into_inner(), [["keys.ts"], ["keys.ts"]]);
     }
 }
