@@ -4,7 +4,8 @@ Local code intelligence for coding agents and CI. skim indexes a repository into
 (`.skim/skim.db`: symbols, calls, imports, side effects, entry points, services) and answers questions
 from it as a CLI and as an MCP server. Every fact carries its provenance (how it was derived and with
 what confidence). The index updates incrementally before every read. Nothing leaves the machine except
-`skim audit` and System-1 questions you name per command with `--system1`.
+through `skim audit`, and the embeddings and System-1 questions you ask for per command (`skim embed`, `--embed`,
+`--system1`).
 
 ## What it combines
 
@@ -14,11 +15,11 @@ One tool and one index cover work that is usually spread over several tools:
 - A ranked repo map (`map`): files ordered by PageRank over references toward your focus or your uncommitted changes, with their key signatures, within a token budget.
 - Program slices and side-effect maps: which I/O a handler causes, and which entry points reach a function.
 - Blast radius of a change (`blast`, `review`): SAFE, WATCH or BREAKING against a git base, and what the change lost, moved or left unclear.
-- Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability), at parity with dependency-cruiser.
-- Unused code (knip-style): files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references. Monorepos are read statically: workspace packages from `package.json` `workspaces` and `pnpm-workspace.yaml` (an import of one counts as using the dependency), `turbo.json`, `angular.json`, the `run:` steps of GitHub Actions workflows, and the route and config conventions of Astro, SvelteKit, Remix and Cypress. Nothing is executed.
+- Architecture rules (forbidden imports, layers, cycles, allow-lists, reachability).
+- Unused code: files no entry file reaches, exports no other file uses (type-only uses count), package.json dependencies nothing imports or runs, class members and enum members nothing references. Monorepos are read statically: workspace packages from `package.json` `workspaces` and `pnpm-workspace.yaml` (an import of one counts as using the dependency), `turbo.json`, `angular.json`, the `run:` steps of GitHub Actions workflows, and the route and config conventions of Astro, SvelteKit, Remix and Cypress. Nothing is executed.
 - Package hygiene: undeclared, dev-in-prod, deprecated and untyped dependencies.
 - Source-to-sink taint analysis (SQL, shell, eval, paths, redirects, SSRF, XSS, deserialization), like a SAST scanner.
-- Structural pattern rules (code snippets with metavariables, like Semgrep or ast-grep) and a built-in pack: hard-coded JWT secrets, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell subprocesses.
+- Structural pattern rules (code snippets with metavariables) and a built-in pack: hard-coded JWT secrets, disabled TLS verification, weak password hashes, predictable tokens, SQL built from strings, shell subprocesses.
 - Secret scanning (provider keys, private keys, JWTs, high-entropy credentials, committed `.env`).
 - IaC checks for Dockerfile, docker-compose, Kubernetes and Terraform (heuristic).
 - Known vulnerabilities of locked packages from OSV, with reachability.
@@ -27,24 +28,15 @@ One tool and one index cover work that is usually spread over several tools:
 - Risk ranking, CODEOWNERS/blame ownership, triage, SARIF and a CI gate.
 - A self-contained HTML report.
 
-## Compared with
+## Limits
 
-What skim covers from each tool it draws on, what it still lacks, and what it leaves out on purpose.
-Measured results against semgrep, dependency-cruiser, knip, codegraph and srcwalk, including where skim loses: [docs/benchmark.md](docs/benchmark.md).
+What skim does not do. The limits of each analysis are under [Known limits](#known-limits), and measured results, including the misses, in [docs/benchmark.md](docs/benchmark.md).
 
-| Tool | skim covers | skim lacks | Left out on purpose |
-| --- | --- | --- | --- |
-| coderadius | side-effect slices (`slice --forward --effects`), provenance on every fact, Merkle-hashed incremental index, `blast` (exit 0/1/2), MCP (`mcp`), HTTP calls linked to routes and OpenAPI across services, Backstage `catalog-info.yaml` owners and APIs, projects in other repositories via `skim.workspace.yaml` | a dashboard UI | LLM semantic extraction: every fact is derived from code, types or declarations |
-| codegraph | symbol and call graph with interface dispatch (`query callers\|callees`, `refs`), `context` for agents, `watch` and `mcp --watch`, `install` for seven agents, one binary (`cargo build --release`) | about 35 languages (skim: TS/JS plus 16 with tree-sitter), fewer framework route detectors | |
-| dependency-cruiser | `forbidden` (with `couldNotResolve`, `moreThanOneDependencyType` and `from.orphan`), `layers`, `noCircular`, `allowed`, `reachable`, `deprecated`, `undeclared`, `devInProd`, `typesMissing`, every dependency type including `aliased`, `npm-bundled`, `npm-unknown` and `exotic-require`, `graph --format dot\|mermaid\|json`, `report` | dependency types beyond local/unknown for languages other than TS/JS | |
-| semgrep | taint rules `taint:*` (8 built-in, TS/JS, Python, Go, Java, Rust, C#, Kotlin, Ruby, PHP, Swift, Scala, Dart, C/C++), structural `patterns` with metavariables, `any`/`all`/`not`, `inside`/`notInside` and `where`, the `pattern:builtin/*` pack, `secrets:*`, `check --format sarif` | 30+ languages; patterns cover 18 languages, not Perl, CSS or SQL | autofix (skim never edits source); registry scale (skim ships a curated pack of 14 rules) |
-| cubic | per-invocation System-1 verdicts beside findings (`check --system1`), `triage`, `review`, `ci` | | production-log analysis and auto-fix pull requests (a hosted service) |
-| DefinitelyTyped | installed `@types/*` declarations attribute calls and effects to their package; `typesMissing` flags packages without types | | fetching declarations that are not installed (no network) |
-| srcwalk | one target syntax (`file:symbol`, `file:line`, ranges), `--budget`, evidence packets with confidence, caveats and `Next:`, `outline`, `show`, `discover --in code\|comments\|strings`, `context` flow maps, `review --staged` with untracked files, `overview`, `guide`, one binary | answers without an index (skim indexes first, incrementally) | |
-| Serena | navigation through local language servers (`lsp.enabled`: Python, Go, Java, Rust, C#) | | symbol-level editing |
-| knip | `unusedFile`, `unusedExport` (TS/JS, Go across packages, Python across files), `unusedDependency` (TS/JS; files also Python), `unusedClassMember` (TS/JS; non-public members in Python, Java, C#, Kotlin), `unusedEnumMember` (TS), default entry files for Next.js `app/` and `pages/`, Astro, SvelteKit, Remix and Cypress (when installed), middleware, config and rc files, Storybook and migrations; workspace packages (`workspaces`, `pnpm-workspace.yaml`), `turbo.json`, `angular.json` and GitHub Actions `run:` steps; entries and plugin packages read statically from tool configs (Jest, Vitest, Vite, webpack, Rollup, Playwright, Babel, PostCSS, ESLint, Prettier, tsconfig, Nx) with shorthands like `plugin:react/...` or `@nx` expanded | knip's other framework plugins; configs that compute paths at runtime (skim never runs a config) | |
-| ast-grep | structural `patterns` (as for semgrep) | | rewrites |
-| aider | `map`: files ranked by PageRank over references toward a focus or the working-tree changes, within a token budget | | chat and editing |
+- **Languages**: symbols, calls and effects come only from the languages in the [table below](#languages). Perl and CSS files are recorded without them, and files in any other language get none. Pattern rules do not cover SQL, Perl or CSS. The built-in taint rules have no sources or sinks for Bash, Elixir, Lua or SQL.
+- **No source edits**: skim reports findings and has no autofix, rename or rewrite. It writes its index and caches in `.skim/`, and other files only through the commands for that, such as `triage`, `install` and `--out`.
+- **No network by default**: skim sends requests only for `audit` (also the MCP tool `skim_audit`), `embed`, `--embed` and `--system1`. Missing packages and type declarations are reported, never downloaded.
+- **No LLM inference**: facts come from code, types and declarations. A decision model is asked only when you pass `--system1`, and its verdicts never change findings or gates.
+- **Static only**: skim parses your code and tool configs and never runs them, so a path computed at run time is not seen. Language servers (`lsp.enabled`, off by default) are separate local programs that skim starts.
 
 ## Install
 
